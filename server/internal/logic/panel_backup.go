@@ -24,7 +24,7 @@ func (a *App) BackupPanel(ctx context.Context) (model.Config, error) {
 	if a.PanelDir == "" {
 		return nil, errors.New("未设置面板数据目录")
 	}
-	if a.Executor != nil && !a.Development && folder != filepath.Join(a.PanelDir, "backups") {
+	if a.Executor != nil && !a.Development && folder != a.defaultPanelBackupDirectory() {
 		if _, err := a.Executor.Execute(ctx, model.Operation{Name: "schedule.validate-directory", Params: model.Config{"path": filepath.Dir(folder), "panelStorage": true}}, func(string) {}); err != nil {
 			return nil, err
 		}
@@ -407,13 +407,20 @@ func (a *App) PanelBackupDirectory() string {
 	if dir := p.String("backupDirectory"); dir != "" {
 		return filepath.Join(dir, "opsview-panel")
 	}
-	if a.Root != "" && !a.Development {
-		return "/www/backup/opsview-panel"
+	return a.defaultPanelBackupDirectory()
+}
+func (a *App) defaultPanelBackupDirectory() string {
+	if !a.Development && filepath.Clean(a.PanelDir) == "/var/lib/opsview/panel" {
+		// StateDirectory keeps backup files writable and outside the tree exchanged by restore.
+		return "/var/lib/opsview/panel-backups/opsview-panel"
 	}
 	return filepath.Join(a.PanelDir, "backups")
 }
 func (a *App) PanelBackupDirectories() []string {
-	dirs := []string{filepath.Join(a.PanelDir, "backups"), a.PanelBackupDirectory()}
+	dirs := []string{a.PanelBackupDirectory(), a.defaultPanelBackupDirectory(), filepath.Join(a.PanelDir, "backups")}
+	if a.Root != "" && !a.Development {
+		dirs = append(dirs, "/www/backup/opsview-panel")
+	}
 	var history []string
 	_ = a.Store.Setting("panel-backup-directories", &history)
 	dirs = append(dirs, history...)

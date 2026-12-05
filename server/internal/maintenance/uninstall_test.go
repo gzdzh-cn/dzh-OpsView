@@ -157,7 +157,11 @@ func TestUninstallPanelInventoryReadOnly(t *testing.T) {
 	if err := s.Set("panel", model.Config{"backupDirectory": "/srv/backups"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.Set("panel-backup-directories", []string{"/var/lib/opsview/panel-backups/opsview-panel"}); err != nil {
+		t.Fatal(err)
+	}
 	s.DB.Close()
+	uninstallWrite(t, root, "/var/lib/opsview/panel-backups/opsview-panel/private.ovp", "OVB1\nbackup")
 	uninstallWrite(t, root, "/var/lib/opsview/updates/pending-source/index.php", "keep")
 	uninstallWrite(t, root, "/srv/backups/opsview-panel/old.ovp", "OVB1\nbackup")
 	key, _ := os.ReadFile(filepath.Join(dir, "master.key"))
@@ -184,6 +188,9 @@ func TestUninstallPanelInventoryReadOnly(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("panel metadata remains")
+	}
+	if _, err := os.Stat(filepath.Join(root, "var/lib/opsview/panel-backups/opsview-panel/private.ovp")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("private panel backup remains")
 	}
 }
 

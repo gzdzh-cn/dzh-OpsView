@@ -100,8 +100,14 @@ func (u *uninstaller) resources(p *uninstallPlan) ([]model.Resource, error) {
 	if backupDir == "" {
 		backupDir = "/www/backup"
 	}
-	backups = append(backups, filepath.Join(backupDir, "opsview-panel"))
+	backups = append(backups, filepath.Join(backupDir, "opsview-panel"), "/var/lib/opsview/panel-backups/opsview-panel")
+	seen := map[string]bool{}
 	for _, path := range backups {
+		// The old private path is inventoried with the panel data tree.
+		if seen[path] || path == "/var/lib/opsview/panel/backups" {
+			continue
+		}
+		seen[path] = true
 		// Only a dedicated panel-backup directory can be cleaned recursively.
 		if !uninstallPath(path) || filepath.Base(path) != "opsview-panel" {
 			return nil, fmt.Errorf("备份目录归属不明确，请先核对：%s", path)

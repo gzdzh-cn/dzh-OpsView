@@ -18,7 +18,7 @@ HTTP 任务使用 HTTP 客户端，支持 GET/POST、请求头、正文、超时
 
 ## 备份与恢复
 
-默认新存储目录 `/www/backup`，历史备份保留原位置。修改默认目录不移动旧文件。网站和目录支持排除项及容量预检；文件在线副本不保证业务事务一致性。数据库使用对应引擎的逻辑备份；Redis 使用校验后的 RDB。
+未设置存储目录时，面板备份写入私有目录 `/var/lib/opsview/panel-backups/opsview-panel`；业务备份的默认目录仍为 `/www/backup`。已配置的面板备份目录和历史 `/www/backup/opsview-panel` 继续可读。修改默认目录不移动旧文件。网站和目录支持排除项及容量预检；文件在线副本不保证业务事务一致性。数据库使用对应引擎的逻辑备份；Redis 使用校验后的 RDB。
 
 业务备份 `.ovb` 需要原执行器 `/var/lib/opsview/managed/backup.key`；面板 `.ovp` 需要原 `/var/lib/opsview/panel/master.key`。密钥不装入相应归档，须单独离线保管。缺少密钥明确拒绝恢复或完整性检查，不自动生成替代密钥。
 

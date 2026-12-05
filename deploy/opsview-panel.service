@@ -16,5 +16,7 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/var/lib/opsview/panel
+StateDirectory=opsview/panel-backups
+StateDirectoryMode=0700
 [Install]
 WantedBy=multi-user.target

@@ -88,6 +88,33 @@ def authenticated(opener, scheme='https'):
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
+def verify_default_panel_backups(username, password):
+    backup_dir = PANEL.parent / 'panel-backups' / 'opsview-panel'
+    before = set(backup_dir.glob('*.ovp'))
+    run(['ov','backup'])
+    cli, = set(backup_dir.glob('*.ovp')) - before
+    assert cli.stat().st_uid == pwd.getpwnam('opsview').pw_uid
+    assert cli.stat().st_mode & 0o777 == 0o600
+    admin = login(username, password)
+    listed = api('settings/backups', opener=admin)
+    assert any(row['name'] == cli.name and row['storage'] == str(backup_dir) for row in listed)
+    existing = {row['name'] for row in listed}
+    queued = api('settings/backup', {}, admin, csrf=admin.csrf)
+    for _ in range(25):
+        task = api(f'tasks/{queued["id"]}', opener=admin)
+        if task['state'] not in ('running', 'queued'):
+            assert task['state'] == 'succeeded', 'panel backup task failed'
+            break
+        time.sleep(1)
+    else:
+        raise AssertionError('panel backup task did not finish')
+    web, = [row for row in api('settings/backups', opener=admin) if row['name'] not in existing]
+    assert web['storage'] == str(backup_dir)
+    with admin.open(f'https://127.0.0.1:{PORT}{web["url"]}') as response:
+        assert response.read() == (backup_dir / web['name']).read_bytes()
+    print('PASS: default panel backups via CLI and systemd web service')
+    return cli
+
 def assert_saas_settings(username, password):
     assert Path('/usr/local/bin/ov').resolve() == Path('/opt/opsview/bin/opsview')
     assert Path('/usr/local/bin/opsview').resolve() == Path('/opt/opsview/bin/opsview')
@@ -332,8 +359,7 @@ with tempfile.TemporaryDirectory() as stage:
 
     # Root CLI firewall behavior is additionally tested with deterministic command fixtures.
     # Real runner UFW stays disabled unless it was already active: no SSH/firewall assumptions.
-    run(['ov','backup'])
-    archive = max(Path('/www/backup/opsview-panel').glob('*.ovp'), key=lambda path: path.stat().st_mtime_ns)
+    archive = verify_default_panel_backups(username, password)
     root_archive = stage/'root-owned.ovp'
     shutil.copyfile(archive, root_archive)
     root_archive.chmod(0o600)
@@ -343,6 +369,7 @@ with tempfile.TemporaryDirectory() as stage:
     assert (restored[-1]/'master.key').stat().st_uid == pwd.getpwnam('opsview').pw_uid
     assert authenticated(login(username,password))
     run(['ov','restore','--file',root_archive,'--switch','--yes'])
+    assert archive.is_file(), 'restore must not move the private backup directory'
     assert digest(PANEL/'panel.pem') == cert
     assert authenticated(login(username,password))
     run(['ov','panel','off'])
