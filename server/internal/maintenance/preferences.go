@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"opsview/internal/runtimeconfig"
+	"opsview/internal/saasintegration"
 	"os"
 	"os/exec"
 	"os/user"
@@ -68,6 +69,12 @@ func (r *Runner) restore(args []string) error {
 	}
 	if !filepath.IsAbs(file) || filepath.Ext(file) != ".ovp" {
 		return errors.New("请使用 .ovp 备份的绝对路径")
+	}
+	const panel = "/var/lib/opsview/panel"
+	if switchData {
+		if err := saasintegration.CheckPanelRestore(panel); err != nil {
+			return err
+		}
 	}
 	st, err := os.Lstat(file)
 	if err != nil || !st.Mode().IsRegular() {
@@ -139,6 +146,9 @@ func (r *Runner) restore(args []string) error {
 	}
 	if err = r.exec("systemctl", "stop", panelUnit); err != nil {
 		return err
+	}
+	if err = saasintegration.CheckPanelRestore(panel); err != nil {
+		return errors.Join(err, r.exec("systemctl", "start", panelUnit))
 	}
 	previous := "/var/lib/opsview/panel-before-restore-" + time.Now().UTC().Format("20060102T150405.000000000")
 	if err = os.Rename("/var/lib/opsview/panel", previous); err != nil {

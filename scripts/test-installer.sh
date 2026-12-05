@@ -64,17 +64,47 @@ tar -C "$fixture/source" -czf "$fixture/download/$OPSVIEW_ASSET" opsview-linux-a
 (cd "$fixture/download" && checksum "$OPSVIEW_ASSET" > SHA256SUMS)
 
 (
+  latest_release_tag() { return 1; }
   download() {
     [ "$1" = "https://api.github.com/repos/$OPSVIEW_REPOSITORY/releases/latest" ] || return 1
     printf '{\n  "tag_name": "v0.1.0",\n  "draft": false\n}\n' > "$2"
   }
   [ "$(resolve_version "$fixture")" = v0.1.0 ]
 )
-echo 'PASS: latest resolves to concrete version'
-bad_latest() { download() { printf '{"message":"Not Found"}\n' > "$2"; }; resolve_version "$fixture"; }
+echo 'PASS: API fallback resolves to concrete version'
+bad_latest() { latest_release_tag() { return 1; }; download() { printf '{"message":"Not Found"}\n' > "$2"; }; resolve_version "$fixture"; }
 expect_failure 'reject malformed release response' bad_latest
-failed_latest() { download() { return 22; }; resolve_version "$fixture"; }
+failed_latest() { latest_release_tag() { return 1; }; download() { return 22; }; resolve_version "$fixture"; }
 expect_failure 'reject failed release download' failed_latest
+
+(
+  curl() {
+    while [ "$1" != --output ]; do shift; done
+    printf 'HTTP/2 302\r\nlocation: https://github.com/%s/releases/tag/v0.1.6\r\n' "$OPSVIEW_REPOSITORY" > "$2"
+  }
+  download() { return 22; }
+  [ "$(resolve_version "$fixture")" = v0.1.6 ]
+)
+echo 'PASS: latest uses the verified release redirect without the REST API'
+(
+  command() { if [ "${1:-}" = -v ] && [ "${2:-}" = curl ]; then return 1; fi; builtin command "$@"; }
+  wget() {
+    printf '  HTTP/1.1 302 Found\n  Location: /%s/releases/tag/v0.1.6\n' "$OPSVIEW_REPOSITORY" >&2
+    return 8
+  }
+  download() { return 22; }
+  [ "$(resolve_version "$fixture")" = v0.1.6 ]
+)
+echo 'PASS: wget resolves the stable relative release redirect'
+
+foreign_release() {
+  curl() {
+    while [ "$1" != --output ]; do shift; done
+    printf 'HTTP/2 302\r\nlocation: https://example.invalid/%s/releases/tag/v0.1.6\r\n' "$OPSVIEW_REPOSITORY" > "$2"
+  }
+  latest_release_tag "$fixture"
+}
+expect_failure 'reject latest redirect to another origin' foreign_release
 
 # Exercise both real downloader branches without connecting to the network.
 (
@@ -98,6 +128,7 @@ if [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ]; then
   export TEST_OUTPUT_PATH="$fixture/installed"
   (
     check_host() { :; }
+    latest_release_tag() { return 1; }
     download() {
       printf '%s\n' "$1" >> "$fixture/urls"
       case "$1" in

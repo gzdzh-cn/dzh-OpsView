@@ -92,6 +92,15 @@ def assert_saas_settings(username, password):
     assert Path('/usr/local/bin/ov').resolve() == Path('/opt/opsview/bin/opsview')
     assert Path('/usr/local/bin/opsview').resolve() == Path('/opt/opsview/bin/opsview')
     assert os.access('/opt/opsview/bin/opsview-saas-site', os.X_OK)
+    for _ in range(20):
+        try:
+            if api('health')['status'] == 'ok':
+                break
+        except OSError:
+            pass
+        time.sleep(1)
+    else:
+        raise AssertionError('panel was unavailable before checking SaaS settings')
     admin = login(username, password)
     settings = api('settings/saas', opener=admin)
     assert settings['enabled'] is False and settings['listening'] is False
@@ -228,8 +237,6 @@ with tempfile.TemporaryDirectory() as stage:
     assert authenticated(old)
     assert 'ov <命令>' in run(['ov'])  # PIPE is noninteractive; never waits for a menu selection.
     run(['ov','status'])
-    assert_saas_settings(username, password)
-    print('PASS: standard package kept the native CLI and provided independent SaaS settings, credentials and persistence')
     info = run(['ov','info'])
     assert username in info and password not in info and '密码：********' in info
     assert '/' + json.loads(CONFIG.read_text())['entry'] in info
@@ -382,6 +389,10 @@ with tempfile.TemporaryDirectory() as stage:
     run(['ov','logs'])
     run(['ov','restart'])
     print('PASS: failed update restored services, credentials, certificate, port, ov and controlled updater')
+    assert_saas_settings(username, password)
+    assert '已有 SaaS 对接配置' in run(['ov','restore','--file',root_archive,'--switch','--yes'],ok=False)
+    assert authenticated(login(username,password))
+    print('PASS: standard package kept the native CLI and provided SaaS settings, credentials and persistence')
 
     import tarfile
 

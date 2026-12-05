@@ -60,8 +60,40 @@ download() {
   fi
 }
 
+latest_release_tag() {
+  local directory=$1 origin="https://github.com/$OPSVIEW_REPOSITORY" location version
+  # The public release redirect is also used by the installer download.
+  # It has no dependency on the anonymous GitHub REST API quota.
+  if command -v curl >/dev/null 2>&1; then
+    curl --fail --silent --show-error --head --connect-timeout 8 --max-time 20 \
+      --proto '=https' --output "$directory/latest.headers" "$origin/releases/latest" || return 1
+  elif command -v wget >/dev/null 2>&1; then
+    # A redirect is expected: wget writes its headers before stopping.
+    wget --https-only --timeout=10 --tries=1 --spider --server-response --max-redirect=0 \
+      "$origin/releases/latest" > "$directory/latest.headers" 2>&1 || true
+  else
+    return 1
+  fi
+  location=$(awk '
+    $1 ~ /^HTTP\/[0-9.]+$/ { redirect = ($2 == 301 || $2 == 302 || $2 == 303 || $2 == 307 || $2 == 308); loc = "" }
+    redirect && tolower($1) == "location:" { loc = $2; sub(/\r$/, "", loc) }
+    END { print loc }
+  ' "$directory/latest.headers")
+  case "$location" in
+    "$origin/releases/tag/"*) version=${location#"$origin/releases/tag/"} ;;
+    "/$OPSVIEW_REPOSITORY/releases/tag/"*) version=${location#"/$OPSVIEW_REPOSITORY/releases/tag/"} ;;
+    *) return 1 ;;
+  esac
+  [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  printf '%s\n' "$version"
+}
+
 resolve_version() {
   local directory=$1 version
+  if version=$(latest_release_tag "$directory"); then
+    printf '%s\n' "$version"
+    return
+  fi
   download "https://api.github.com/repos/$OPSVIEW_REPOSITORY/releases/latest" "$directory/release.json" || die '无法获取最新 Release，请检查 GitHub 连通性或使用 --version 指定已发布版本。'
   version=$(sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)"[,]\{0,1\}[[:space:]]*$/\1/p' "$directory/release.json")
   validate_version "$version" || die 'GitHub 返回了无效版本号。'

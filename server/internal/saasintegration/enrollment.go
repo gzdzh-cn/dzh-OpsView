@@ -196,6 +196,22 @@ func NewEnrollment(dir, legacyPolicy string, defaults EnrollmentSettings) (*Enro
 	return e, nil
 }
 
+// CheckPanelRestore prevents replacing the node's live registry and pairing
+// identity using a general panel archive, which does not contain SaaS state.
+func CheckPanelRestore(data string) error {
+	p, err := readAllowlist(filepath.Join(data, "saas-integration", "policy.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || p.Enrollment == nil {
+		return errors.New("SaaS 对接状态无法核对，未切换面板数据")
+	}
+	if p.Enrollment.Version != 1 || p.Enrollment.Enabled || len(p.Clients) != 0 {
+		return errors.New("已有 SaaS 对接配置，须使用同一时点的节点备份恢复；普通面板备份仅可验证")
+	}
+	return nil
+}
+
 func (e *Enrollment) PolicyPath() string   { return e.allowlist }
 func (e *Enrollment) ClientCAPath() string { return e.caPath }
 func (e *Enrollment) SetServerIdentity(certFile string) error {
