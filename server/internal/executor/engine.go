@@ -13,6 +13,7 @@ import (
 	"opsview/internal/hostfirewall"
 	"opsview/internal/logic"
 	"opsview/internal/model"
+	"opsview/internal/saasintegration"
 	"opsview/internal/security"
 	"os"
 	"os/exec"
@@ -34,6 +35,7 @@ type Engine struct {
 	fileMu                sync.Mutex
 	mu                    sync.Mutex
 	siteMu                sync.Mutex
+	targetHandoffMu       sync.Mutex
 	siteUsersMu           sync.Mutex
 	runtimeMu             sync.Mutex
 	firewallMu            sync.Mutex
@@ -43,7 +45,8 @@ type Engine struct {
 	sshMu                 sync.Mutex
 	sshConfigPath         string // overridden only by executor tests
 	cancel                context.CancelFunc
-	allowUnverifiedNative bool // only set by disposable native acceptance tests
+	allowUnverifiedNative bool   // only set by disposable native acceptance tests
+	testACMEDirectory     string // only set by isolated ACME protocol tests
 }
 
 func (e *Engine) Initialize() error {
@@ -130,6 +133,14 @@ func (e *Engine) Serve(ctx context.Context, socket string) error {
 	return err
 }
 func (e *Engine) handle(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == saasTargetHandoffUploadPath || r.URL.Path == saasTargetHandoffStatusPath {
+		e.handleSaaSTargetHandoff(w, r)
+		return
+	}
+	if r.URL.Path == saasSourceHandoffDownloadPath {
+		e.handleSaaSSourceHandoffDownload(w, r)
+		return
+	}
 	if r.URL.Path == "/panel-s3" {
 		e.handlePanelS3Upload(w, r)
 		return
@@ -213,10 +224,75 @@ func (e *Engine) Execute(ctx context.Context, op model.Operation, log func(strin
 		return e.scheduleExecute(ctx, op, log)
 	case strings.HasPrefix(op.Name, "archive."):
 		return e.archiveOperation(ctx, op, log)
+	case op.Name == "dbadmin.saas-grant":
+		return e.saasMySQLGrant(ctx, op, log)
+	case op.Name == "dbadmin.saas-rotate":
+		return e.saasMySQLRotate(ctx, op, log)
+	case op.Name == "dbadmin.saas-backup":
+		return e.saasMySQLBackup(ctx, op, log)
+	case op.Name == saasMySQLRecycleOperation || op.Name == saasMySQLRecyclePreflight || op.Name == saasMySQLRestoreOperation || op.Name == saasMySQLPurgeOperation || op.Name == saasMySQLPurgePreflight || op.Name == saasMySQLMigrationOperation || op.Name == saasMySQLMigrationPreflight || op.Name == saasMySQLMigrationCleanupOperation || op.Name == saasMySQLMigrationCleanupPreflight:
+		return e.saasMySQLRecycle(ctx, op, log)
+	case op.Name == "dbadmin.saas-prepare-observe":
+		return e.observeSaaSPreparedDatabase(ctx, op)
+	case op.Name == "dbadmin.saas-connection":
+		return e.saasMySQLConnection(ctx, op)
 	case strings.HasPrefix(op.Name, "dbadmin."):
 		return e.databaseAdmin(ctx, op, log)
 	case strings.HasPrefix(op.Name, "redisdata."):
 		return e.redisData(ctx, op)
+	case op.Name == "instance.saas-local-release":
+		return e.saasLocalRelease(ctx, op, log)
+	case op.Name == "instance.saas-verify-target-domain-admission":
+		return e.saasVerifyTargetDomainAdmission(ctx, op)
+	case op.Name == "instance.saas-preflight":
+		return e.saasNginxPreflight(ctx, op.Resource, op.Params.String("domain"), op.Params.Bool("requireNativeHTTPS"))
+	case op.Name == "instance.saas-nginx-runtime":
+		return e.saasNginxRuntime(ctx, op.Resource)
+	case op.Name == "instance.saas-mysql-preflight":
+		return e.saasMySQLPreflight(ctx, op)
+	case op.Name == "site.saas-prepare-observe":
+		return e.observeSaaSPreparedSite(ctx, op)
+	case op.Name == "site.saas-certificate-renewal" || op.Name == "site.saas-certificate-renewal-observe":
+		return e.saasRenewCertificate(ctx, op, log)
+	case op.Name == "site.saas-prepared-certificate" || op.Name == "site.saas-prepared-certificate-observe":
+		return e.saasPreparedCertificate(ctx, op, log)
+	case op.Name == saasSecondaryCertificateStage:
+		return e.saasStageSecondaryCertificate(ctx, op, log)
+	case op.Name == saasSecondaryChange || op.Name == saasSecondaryRenewalCheck:
+		return e.saasRunSecondaryChange(ctx, op, log)
+	case op.Name == saasTargetHandoffDomainIngressInstall || op.Name == saasTargetHandoffDomainIngressObserve:
+		return e.saasTargetHandoffDomainIngress(ctx, op, log)
+	case op.Name == saasintegration.TargetHandoffDomainRuntimeInstall || op.Name == saasintegration.TargetHandoffDomainRuntimeObserve ||
+		op.Name == saasintegration.TargetHandoffDomainAdoptionVerify:
+		return e.saasTargetHandoffDomainRuntime(ctx, op, log)
+	case op.Name == saasTargetHandoffDomainCertificateSetCheck:
+		return e.saasCheckTargetHandoffCertificateSet(ctx, op)
+	case op.Name == saasTargetHandoffDomainCertificateStage:
+		return e.saasStageTargetHandoffDomainCertificate(ctx, op, log)
+	case op.Name == saasDomainCertificateStage:
+		return e.saasStageDomainCertificate(ctx, op, log)
+	case op.Name == "site.saas-domain-candidate" || op.Name == "site.saas-domain-derivation":
+		return e.saasVerifyDomainCandidate(ctx, op)
+	case op.Name == saasDomainSwitch:
+		return e.saasSwitchDomain(ctx, op, log)
+	case op.Name == "site.saas-health":
+		return e.saasSiteHealth(ctx, op)
+	case op.Name == "site.saas-managed-activate" || op.Name == "site.saas-managed-observe":
+		return e.saasActivationOperation(ctx, op, log)
+	case op.Name == saasSitePolicyApply || op.Name == saasSitePolicyObserve:
+		return e.saasSitePolicy(ctx, op, log)
+	case op.Name == saasSiteBackupSeal:
+		return e.saasSiteBackup(ctx, op, log)
+	case op.Name == saasSiteRecycle || op.Name == saasSiteRecycleObserve || op.Name == saasSiteRecover || op.Name == saasSiteRecoverObserve ||
+		op.Name == saasSourceHandoffSeal || op.Name == saasSourceHandoffObserve || op.Name == saasSourceRecycleObserve ||
+		op.Name == saasSourceDomainObserve || op.Name == saasSourceHandoffRetire || op.Name == saasSourceRetireObserve:
+		return e.saasSiteLifecycle(ctx, op, log)
+	case op.Name == "site.saas-release-reclaim" || op.Name == "site.saas-release-reclaim-check":
+		return e.saasReclaimRelease(ctx, op, log)
+	case op.Name == "site.saas-managed-diff":
+		return e.saasManagedDiff(ctx, op)
+	case op.Name == "site.saas-candidate":
+		return e.saasCandidate(ctx, op)
 	case strings.HasPrefix(op.Name, "instance."):
 		action := strings.TrimPrefix(op.Name, "instance.")
 		if action != "install" && action != "start" && action != "stop" && action != "restart" && action != "uninstall" {

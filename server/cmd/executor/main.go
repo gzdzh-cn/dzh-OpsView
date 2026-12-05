@@ -3,15 +3,48 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"opsview/internal/executor"
+	"os"
 	"os/signal"
 	"os/user"
 	"strconv"
 	"syscall"
+	"time"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "saas-handoff-public-key" {
+		flags := flag.NewFlagSet("saas-handoff-public-key", flag.ExitOnError)
+		root := flags.String("root", "/var/lib/opsview/managed", "节点受管数据目录")
+		_ = flags.Parse(os.Args[2:])
+		if flags.NArg() != 0 {
+			log.Fatal("不接受额外参数")
+		}
+		key, err := (&executor.Engine{Root: *root}).SaaSHandoffPublicKey()
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(key)
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "saas-message-relay" {
+		flags := flag.NewFlagSet("saas-message-relay", flag.ExitOnError)
+		root := flags.String("root", "/var/lib/opsview/managed", "节点受管数据目录")
+		resource := flags.String("resource", "", "本站 OpsView 资源编号")
+		action := flags.String("action", "", "enable 或 disable")
+		_ = flags.Parse(os.Args[2:])
+		if flags.NArg() != 0 || (*action != "enable" && *action != "disable") {
+			log.Fatal("必须指定本站资源编号和 enable 或 disable")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := (&executor.Engine{Root: *root}).SetSaaSMessageRelay(ctx, *resource, *action == "enable"); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	root := flag.String("root", "/var/lib/opsview/managed", "受管理业务数据目录")
 	socket := flag.String("socket", "/run/opsview/executor.sock", "Unix Socket 路径")
 	trust := flag.String("trust-dir", "/etc/opsview/trust.d", "受信任公钥目录")

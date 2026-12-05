@@ -16,6 +16,7 @@ build:
 	cd server && go build -trimpath -o ../dist/local/opsview-executor ./cmd/executor
 	cd server && go build -trimpath -o ../dist/local/opsview-plugin-worker ./cmd/plugin-worker
 	cd server && go build -trimpath -o ../dist/local/opsview-pack ./cmd/pack
+	cd server && CGO_ENABLED=0 GOOS=linux go build -trimpath -o ../dist/local/opsview-saas-site ./cmd/saas-site
 release: build
 	./scripts/release.sh
 test: assets

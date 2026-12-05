@@ -7,12 +7,17 @@ import (
 	"errors"
 	"fmt"
 	_ "modernc.org/sqlite"
+	"net/url"
 	"opsview/internal/model"
+	"opsview/internal/saasintegration"
 	"opsview/internal/security"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
+
+const PanelSchemaVersion = 39
 
 type Store struct {
 	DB        *sql.DB
@@ -38,7 +43,7 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, e
 	}
-	if schemaVersion > 6 {
+	if schemaVersion > PanelSchemaVersion {
 		db.Close()
 		return nil, errors.New("面板数据库来自较新版本，禁止降级打开")
 	}
@@ -57,26 +62,23 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, e
 	}
-	if e = s.migrateV2(); e != nil {
-		db.Close()
-		return nil, e
+	for idx, migrate := range []func() error{s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7, s.migrateV8, s.migrateV9, s.migrateV10, s.migrateV11, s.migrateV12, s.migrateV13, s.migrateV14, s.migrateV15, s.migrateV16, s.migrateV17, s.migrateV18, s.migrateV19, s.migrateV20, s.migrateV21, s.migrateV22, s.migrateV23, s.migrateV24, s.migrateV25, s.migrateV26, s.migrateV27, s.migrateV28, s.migrateV29, s.migrateV30, s.migrateV31, s.migrateV32, s.migrateV33, s.migrateV34, s.migrateV35, s.migrateV36, s.migrateV37, s.migrateV38, s.migrateV39} {
+		if idx != 0 && schemaVersion >= idx+2 {
+			continue
+		}
+		if e = migrate(); e != nil {
+			db.Close()
+			return nil, e
+		}
 	}
-	if e = s.migrateV3(); e != nil {
-		db.Close()
-		return nil, e
+
+	if schemaVersion >= 5 {
+		if e = s.backfillScheduleRuns(); e != nil {
+			db.Close()
+			return nil, e
+		}
 	}
-	if e = s.migrateV4(); e != nil {
-		db.Close()
-		return nil, e
-	}
-	if e = s.migrateV5(); e != nil {
-		db.Close()
-		return nil, e
-	}
-	if e = s.migrateV6(); e != nil {
-		db.Close()
-		return nil, e
-	}
+
 	return s, nil
 }
 func Now() string                    { return time.Now().UTC().Format(time.RFC3339) }
@@ -145,9 +147,13 @@ func (s *Store) Resources(kind string) ([]model.Resource, error) {
 	return out, rows.Err()
 }
 func (s *Store) Resource(id string) (model.Resource, error) {
+	return s.ResourceContext(context.Background(), id)
+}
+
+func (s *Store) ResourceContext(ctx context.Context, id string) (model.Resource, error) {
 	var r model.Resource
 	var c string
-	e := s.DB.QueryRow(`SELECT id,kind,name,status,config,revision,created_at,updated_at FROM resources WHERE id=?`, id).Scan(&r.ID, &r.Kind, &r.Name, &r.Status, &c, &r.Revision, &r.CreatedAt, &r.UpdatedAt)
+	e := s.DB.QueryRowContext(ctx, `SELECT id,kind,name,status,config,revision,created_at,updated_at FROM resources WHERE id=?`, id).Scan(&r.ID, &r.Kind, &r.Name, &r.Status, &c, &r.Revision, &r.CreatedAt, &r.UpdatedAt)
 	if e == nil {
 		e = s.decode(c, &r.Config)
 	}
@@ -168,6 +174,11 @@ func (s *Store) Create(r *model.Resource) error {
 		return e
 	}
 	defer tx.Rollback()
+	if r.Kind == "site" {
+		if err := fenceSaaSDomainBindings(tx, *r); err != nil {
+			return err
+		}
+	}
 	sw, ver := instanceVersion(r)
 	if sw != "" && ver != "" {
 		var existing string
@@ -210,6 +221,38 @@ func (s *Store) Update(r *model.Resource) error {
 		return e
 	}
 	defer tx.Rollback()
+	if r.Kind == "site" || r.Kind == "database" {
+		if err := fenceSaaSDomainPreparation(context.Background(), tx, r.ID); err != nil {
+			return err
+		}
+		if err := fenceSaaSSiteLifecycle(context.Background(), tx, r.ID); err != nil {
+			return err
+		}
+	}
+	if r.Kind == "site" {
+		if err := fenceSaaSSiteEdit(context.Background(), tx, r.ID, ""); err != nil {
+			return err
+		}
+		if err := fenceSaaSDomainSite(context.Background(), tx, r.ID); err != nil {
+			return err
+		}
+		if err := fenceSaaSBoundAliases(context.Background(), tx, r.ID); err != nil {
+			return err
+		}
+		if err := fenceSaaSDomainBindings(tx, *r); err != nil {
+			return err
+		}
+	}
+	if r.Kind == "database" || r.Kind == "site" || r.Kind == "instance" {
+		if err := fenceSaaSDatabaseMutation(context.Background(), tx, r.ID); err != nil {
+			return err
+		}
+	}
+	if r.Kind == "database" {
+		if err := fenceSaaSMigratedBinding(context.Background(), tx, r.ID); err != nil {
+			return err
+		}
+	}
 	if r.Kind == "schedule" {
 		var n int
 		if e = tx.QueryRow(`SELECT COUNT(*) FROM schedule_runs JOIN tasks ON tasks.id=schedule_runs.task_id WHERE schedule_id=? AND state IN ('queued','running')`, r.ID).Scan(&n); e != nil {
@@ -257,6 +300,29 @@ func (s *Store) Delete(id string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := fenceSaaSSiteLifecycle(context.Background(), tx, id); err != nil {
+		return err
+	}
+	if err := fenceSaaSSiteEdit(context.Background(), tx, id, ""); err != nil {
+		return err
+	}
+	if err := fenceSaaSDomainSite(context.Background(), tx, id); err != nil {
+		return err
+	}
+	if err := fenceSaaSBoundAliases(context.Background(), tx, id); err != nil {
+		return err
+	}
+	if err := fenceSaaSDatabaseMutation(context.Background(), tx, id); err != nil {
+		return err
+	}
+	if held, err := retiredMigrationInstance(context.Background(), tx, id); err != nil {
+		return err
+	} else if held {
+		return errors.New("该实例保留有 SaaS 迁移源库，需先通过独立清理流程核对")
+	}
+	if err := fenceSaaSMigratedBinding(context.Background(), tx, id); err != nil {
+		return err
+	}
 	var n int
 	if err = tx.QueryRow(`SELECT COUNT(*) FROM schedule_runs JOIN tasks ON tasks.id=schedule_runs.task_id WHERE schedule_id=? AND state IN ('queued','running')`, id).Scan(&n); err != nil {
 		return err
@@ -339,6 +405,26 @@ func (s *Store) Enqueue(op model.Operation) (model.Task, error) {
 	return t, tx.Commit()
 }
 func (s *Store) enqueueTx(tx *sql.Tx, op model.Operation) (model.Task, error) {
+	return s.enqueueTxWithRecycleHold(tx, op, "", "")
+}
+
+// Only recycle follow-up admission can pass an already-verified recycled
+// site/database pair. All other resource fences and queue locks still apply.
+func (s *Store) enqueueTxWithRecycleHold(tx *sql.Tx, op model.Operation, restoreSite, restoreDatabase string) (model.Task, error) {
+	return s.enqueueTxWithHolds(tx, op, restoreSite, restoreDatabase, "", "")
+}
+
+func (s *Store) enqueueTxWithHolds(tx *sql.Tx, op model.Operation, restoreSite, restoreDatabase, lifecycleRestore, targetHandoff string) (model.Task, error) {
+	return s.enqueueTxWithDomainPreparation(tx, op, restoreSite, restoreDatabase, lifecycleRestore, targetHandoff, "")
+}
+
+func (s *Store) enqueueTxWithDomainPreparation(tx *sql.Tx, op model.Operation, restoreSite, restoreDatabase, lifecycleRestore, targetHandoff, domainResource string) (model.Task, error) {
+	if (op.Name == saasintegration.TargetHandoffDomainCertificateOperation || op.Name == saasintegration.TargetHandoffDomainIngressOperation ||
+		op.Name == saasintegration.TargetHandoffDomainRuntimeInstall) != (domainResource != "") ||
+		domainResource != "" && (op.Resource.ID != domainResource || op.Resource.Kind != "site") {
+		return model.Task{}, saasintegration.ErrActivationDenied
+	}
+
 	t := model.Task{ScheduleID: op.Params.String("scheduleId"), ID: security.ID(), ResourceID: op.Resource.ID, Operation: op.Name, State: "queued", CreatedAt: Now(), UpdatedAt: Now()}
 	var e error
 	var n int
@@ -349,6 +435,12 @@ func (s *Store) enqueueTx(tx *sql.Tx, op model.Operation) (model.Task, error) {
 			return t, errors.New("删除范围无效")
 		}
 		for _, item := range items {
+			if err := fenceSaaSDomainPreparation(context.Background(), tx, item.ID); err != nil {
+				return t, err
+			}
+			if err := fenceSaaSBoundAliases(context.Background(), tx, item.ID); err != nil {
+				return t, err
+			}
 			var rev int
 			if e = tx.QueryRow(`SELECT revision FROM resources WHERE id=? AND kind='site'`, item.ID).Scan(&rev); e != nil {
 				return t, e
@@ -373,8 +465,41 @@ func (s *Store) enqueueTx(tx *sql.Tx, op model.Operation) (model.Task, error) {
 	if n > 0 {
 		return t, errors.New("该资源已有待执行或运行中的任务")
 	}
+	if op.Name == "instance.uninstall" || op.Name == "instance.switch-version" || op.Name == "instance.move-storage" {
+		if held, err := retiredMigrationInstance(context.Background(), tx, op.Resource.ID); err != nil {
+			return t, err
+		} else if held {
+			return t, errors.New("该实例保留有 SaaS 迁移源库，需先通过独立清理流程核对")
+		}
+	}
+	if op.Resource.Kind == "database" && !saasDatabaseTaskOperation(op.Name) {
+		if err := fenceSaaSMigratedBinding(context.Background(), tx, op.Resource.ID); err != nil {
+			return t, err
+		}
+	}
 	keys := s.taskKeys(tx, op)
 	for _, key := range keys {
+		if strings.HasPrefix(op.Name, "site.saas-") || strings.HasPrefix(op.Name, "dbadmin.saas-") {
+			if err := fenceSaaSSiteDetached(context.Background(), tx, key); err != nil {
+				return t, err
+			}
+		}
+		if err := fenceSaaSSiteEdit(context.Background(), tx, key, ""); err != nil {
+			return t, err
+		}
+		if err := fenceSaaSSiteLifecycleWithTarget(context.Background(), tx, key, lifecycleRestore, targetHandoff); err != nil {
+			return t, err
+		}
+		allowedDomainPreparation := domainResource != "" && (key == domainResource || key == op.Resource.Config.String("databaseId"))
+		if err := fenceSaaSDomainSiteExceptPreparation(context.Background(), tx, key, allowedDomainPreparation); err != nil {
+			return t, err
+		}
+		validatedRestore := usesRecycledDatabase(op.Name) && (key == restoreSite || key == restoreDatabase)
+		if !validatedRestore {
+			if e = fenceSaaSDatabaseMutation(context.Background(), tx, key); e != nil {
+				return t, e
+			}
+		}
 		if e = tx.QueryRow(`SELECT count(*) FROM task_resource_locks JOIN tasks ON tasks.id=task_resource_locks.task_id WHERE resource_key=? AND state IN ('queued','running')`, key).Scan(&n); e != nil {
 			return t, e
 		}
@@ -449,6 +574,49 @@ func (s *Store) Claim() (model.Task, model.Operation, error) {
 	if e != nil {
 		return t, op, e
 	}
+	if t.Operation == "site.saas-prepare" {
+		var n int64
+		claimed, err := tx.Exec(`UPDATE saas_provisions SET execution_started=1 WHERE task_id=? AND execution_started=?`, t.ID, op.Params.Bool("saasVerifyOnly"))
+		if err != nil {
+			return t, op, err
+		}
+		if n, err = claimed.RowsAffected(); err != nil || n != 1 {
+			return t, op, errors.New("SaaS 建站任务没有可领取的原请求")
+		}
+	}
+
+	if t.Operation == saasSiteAliasOperation {
+		if err := activationWriteOne(tx.Exec(`UPDATE saas_site_alias_requests SET state='started',updated_at=? WHERE task_id=? AND state IN ('reserved','started')`, Now(), t.ID)); err != nil {
+			return t, op, err
+		}
+	}
+	if t.Operation == saasActivationOperation {
+		if err := activationWriteOne(tx.Exec(`UPDATE saas_activations SET started=1 WHERE task_id=? AND result_version=0`, t.ID)); err != nil {
+			return t, op, err
+		}
+	}
+	if t.Operation == saasCertificateOperation || t.Operation == saasRenewCertificateOperation {
+		if err := activationWriteOne(tx.Exec(`UPDATE saas_certificates SET started=1 WHERE task_id=? AND result_version=0`, t.ID)); err != nil {
+			return t, op, err
+		}
+	}
+
+	if t.Operation == saasReleaseReclaimOperation {
+		if err := activationWriteOne(tx.Exec(`UPDATE saas_release_reclaims SET started=1 WHERE task_id=? AND held=1 AND reclaimed_at=''`, t.ID)); err != nil {
+			return t, op, err
+		}
+	}
+	if t.Operation == saasSiteRecycleOperation || t.Operation == saasSiteRestoreOperation || t.Operation == saasSourceHandoffOperation {
+		if err := activationWriteOne(tx.Exec(`UPDATE saas_site_lifecycle_requests SET started=1 WHERE task_id=? AND archive_sha='' AND operation=?`, t.ID, t.Operation)); err != nil {
+			return t, op, err
+		}
+	}
+
+	if saasDatabaseTaskOperation(t.Operation) {
+		if err := activationWriteOne(tx.Exec(`UPDATE saas_database_mutations SET started=1 WHERE task_id=? AND result_version=0 AND operation=?`, t.ID, t.Operation)); err != nil {
+			return t, op, err
+		}
+	}
 	return t, op, tx.Commit()
 }
 func (s *Store) Finish(id, state, msg string) error {
@@ -517,4 +685,22 @@ func (s *Store) Snapshot(ctx context.Context, path string) error {
 	}
 	_, e := s.DB.ExecContext(ctx, `VACUUM INTO ?`, path)
 	return e
+}
+
+// SnapshotSchema reads existing backup bytes without opening them as a Store,
+// which would run migrations and invalidate the archive digest.
+func SnapshotSchema(ctx context.Context, path string) (int, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return 0, err
+	}
+	address := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: "mode=ro&immutable=1"}
+	db, err := sql.Open("sqlite", address.String())
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	var version int
+	err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
+	return version, err
 }

@@ -102,6 +102,9 @@ func (e *Engine) scalar(ctx context.Context, inst model.Resource, db, sql string
 	}
 	return strconv.ParseInt(strings.TrimSpace(value), 10, 64)
 }
+
+var errDatabasePresent = errors.New("数据库或用户已存在，拒绝覆盖已有数据；请使用新的名称和用户名")
+
 func (e *Engine) databaseVacant(ctx context.Context, inst, r model.Resource) error {
 	query := fmt.Sprintf("SELECT (SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name=%s)+(SELECT COUNT(*) FROM mysql.user WHERE User=%s);", sqlLiteral(r.Name), sqlLiteral(r.Config.String("username")))
 	if inst.Config.String("software") == "postgresql" {
@@ -112,7 +115,7 @@ func (e *Engine) databaseVacant(ctx context.Context, inst, r model.Resource) err
 		return err
 	}
 	if count != 0 {
-		return errors.New("数据库或用户已存在，拒绝覆盖已有数据；请使用新的名称和用户名")
+		return errDatabasePresent
 	}
 	return nil
 }

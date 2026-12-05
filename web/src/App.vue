@@ -211,17 +211,6 @@ onUnmounted(() => {
           <b v-if="running">{{ running }}</b>
           <el-icon v-else><ArrowRight /></el-icon>
         </router-link>
-        <el-dropdown class="sidebar-account" @command="logout">
-          <button class="account-button" aria-label="账号菜单">
-            <span>{{ panel.auth.username }}</span>
-            <span>⌄</span>
-          </button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="logout">退出登录</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
         <div class="sidebar-server">
           <span class="status-dot"></span>
           <div>
@@ -255,11 +244,11 @@ onUnmounted(() => {
           </a>
           <ThemeSwitcher />
           <div class="topbar-divider"></div>
-          <el-dropdown @command="logout">
-            <div class="profile">
-              <span class="avatar">{{ (panel.auth.username || 'A')[0]?.toUpperCase() }}</span>
+          <el-dropdown trigger="click" @command="logout">
+            <button type="button" class="profile" aria-label="账号菜单">
+              <span class="avatar" aria-hidden="true">{{ (panel.auth.username || 'A')[0]?.toUpperCase() }}</span>
               <span>{{ panel.auth.username }}</span>
-            </div>
+            </button>
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="logout">退出登录</el-dropdown-item>

@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"opsview/internal/logic"
 	"opsview/internal/model"
+	"opsview/internal/saasintegration"
 	"opsview/internal/security"
 	"os"
 	"path/filepath"
@@ -62,7 +63,18 @@ func (e *Engine) nginx(ctx context.Context, inst model.Resource, log func(string
 func (e *Engine) site(ctx context.Context, op model.Operation, log func(string)) (result model.Config, retErr error) {
 	e.siteMu.Lock()
 	defer e.siteMu.Unlock()
+
 	r := op.Resource
+	switch op.Name {
+	case "site.delete", "site.apply", "site.stop", "site.resume", "site.certificate", "site.renew", "site.saas-prepare":
+		if prepared, err := e.load(r.ID); err == nil && prepared.Config.String("saasPrepareDomainGroup") != "" {
+			return nil, errors.New("域名组准备入口须通过原迁移任务处理")
+		}
+		managed, err := e.saasIngressManaged(r.ID)
+		if err != nil || managed {
+			return nil, errors.New("SaaS 受管入口须通过发布或站点运维回执处理，请先核对当前操作")
+		}
+	}
 	if op.Name == "site.delete-preview" {
 		return e.inspectSiteDeletion(op.Resource)
 	}
@@ -82,6 +94,72 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 	base := filepath.Join(e.Root, "sites", r.ID)
 	confpath := filepath.Join(e.Root, "instances", inst.ID, "conf", "sites", r.ID+".conf")
 	action := strings.TrimPrefix(op.Name, "site.")
+	if action == "certificate" || action == "renew" {
+		if prior, err := e.load(r.ID); err == nil && prior.Config.String("saasPrepareProof") != "" {
+			actual, readErr := os.ReadFile(confpath)
+			if readErr != nil || !prior.Config.Bool("disabled") || !r.Config.Bool("disabled") ||
+				prior.Config.String("domains") != r.Config.String("domains") || prior.Config.String("instanceId") != inst.ID ||
+				prior.Config.String("configHash") != r.Config.String("configHash") || saasHash(actual) != prior.Config.String("configHash") {
+				return nil, errors.New("已准备的 SaaS 站点入口发生变化，请先核对")
+			}
+			r.Config["saasPrepareProof"] = prior.Config.String("saasPrepareProof")
+			r.Config["saasPrepareOwner"] = prior.Config.String("saasPrepareOwner")
+			r.Config["saasPreparedIPv6"] = prior.Config.Bool("saasPreparedIPv6")
+		}
+	}
+	if action == "saas-prepare" {
+		if !saasID.MatchString(r.ID) || !saasID.MatchString(inst.ID) || !saasDigest.MatchString(op.Params.String("proof")) || inst.Config.String("mode") != "native" || r.Kind != "site" || r.Status != "pending" ||
+			!r.Config.Bool("disabled") || r.Config.String("type") != "static" || r.Config.String("documentRoot") != "" || r.Config.String("rootDirectory") != "" ||
+			r.Config.Bool("tls") || r.Config.String("advanced") != "" {
+			return nil, errors.New("无效的机器建站准备请求")
+		}
+		if _, err := safePath("/", strings.TrimPrefix(base, "/")); err != nil {
+			return nil, err
+		}
+		if _, err := os.Lstat(confpath); !os.IsNotExist(err) {
+			return nil, errors.New("已有网站入口配置，需先核对")
+		}
+		if _, err := e.load(r.ID); !errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("已有执行器建站记录，需先核对")
+		}
+		names := []string{r.Config.String("domains")}
+		if group := op.Params.String("saasDomainGroup"); group != "" {
+			names = strings.Fields(group)
+			deadline, ok := saasintegration.DomainHandoffDeadline(op.Params.String("saasSiteExpiresAt"))
+			if !ok || !deadline.After(time.Now()) || r.Config.String("expiresAt") != op.Params.String("saasSiteExpiresAt") || len(names) < 2 || names[0] != r.Config.String("domains") || !saasDigest.MatchString(op.Params.String("saasAdmissionSHA")) {
+				return nil, errSaaSConflict
+			}
+			r.Config["saasPrepareDomainGroup"] = group
+			r.Config["saasPrepareAdmissionSHA"] = op.Params.String("saasAdmissionSHA")
+		}
+		for _, name := range names {
+			if !logic.Domain.MatchString(name) {
+				return nil, errSaaSConflict
+			}
+			if err := e.checkPreparedDomainAuthority(inst, name, ""); err != nil {
+				return nil, err
+			}
+		}
+		if request := r.Config.String("saasMySQLTargetRequest"); request != "" {
+			if request != op.Params.String("saasRequest") || !saasID.MatchString(request) {
+				return nil, errSaaSConflict
+			}
+			if err := e.verifyEmptySaaSMySQLTarget(ctx, r, op.Params.String("saasSite"), request); err != nil {
+				return nil, err
+			}
+		} else if r.Config.Bool("saasMySQLMessages") {
+			if err := e.saasPrepareMySQLMessages(ctx, r, op.Params.String("saasSite")); err != nil {
+				return nil, err
+			}
+		}
+		r.Config["rootDirectory"] = filepath.Join(base, "www")
+		r.Config["saasPrepareProof"] = op.Params.String("proof")
+		if owner := saasPreparedOwnerDigest(op.Params.String("saasNode"), op.Params.String("saasPrincipal"), op.Params.String("saasSite"), r.ID); owner != "" {
+			r.Config["saasPrepareOwner"] = owner
+		}
+		r.Config["saasPreparedIPv6"] = op.Params.Bool("preparedIPv6")
+		action = "apply"
+	}
 	if action == "security" {
 		return e.siteSecurity(r)
 	}
@@ -461,6 +539,11 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 	}
 
 	runtimeApplied = true
+	if op.Name == "site.saas-prepare" {
+		if err = probeSaaSDisabled(ctx, inst, r.Config.String("domains")); err != nil {
+			return nil, err
+		}
+	}
 	if prior, er := e.load(r.ID); er == nil && prior.Config.String("type") == "php" && r.Config.String("type") == "static" {
 		if err = run(ctx, log, "", nil, nil, "systemctl", "disable", "--now", phpSiteUnit(prior)); err != nil {
 			_ = e.applyNginx(context.Background(), inst, confpath, old, candidate, log)
@@ -544,6 +627,45 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 	}
 	return result, nil
 }
+
+// The target provision only reserves an empty dedicated database. The
+// activation request binds a runtime credential after the signed restore.
+func (e *Engine) verifyEmptySaaSMySQLTarget(ctx context.Context, site model.Resource, siteID, request string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ref, err := e.load(site.Config.String("databaseId"))
+	if err != nil || ref.Config.String("saasMySQLTargetRequest") != request ||
+		site.Config.Bool("saasMySQLMessages") != ref.Config.Bool("saasMySQLMessages") {
+		return errSaaSConflict
+	}
+	return e.verifyEmptySaaSMySQLTargetDatabase(ctx, ref, siteID, request)
+}
+
+func (e *Engine) verifyEmptySaaSMySQLTargetDatabase(ctx context.Context, ref model.Resource, siteID, request string) error {
+	db, instance, ok := e.saasMySQLLocalDatabase(ref, siteID)
+	if !ok || !saasID.MatchString(request) || db.Config.String("saasMySQLTargetRequest") != request ||
+		ref.Config.String("saasMySQLTargetRequest") != request ||
+		db.Config.String("password") != ref.Config.String("password") || db.Config.String("privilege") != ref.Config.String("privilege") ||
+		db.Config.String("encoding") != ref.Config.String("encoding") || db.Config.String("collation") != ref.Config.String("collation") ||
+		db.Config.Bool("saasMySQLMessages") != ref.Config.Bool("saasMySQLMessages") ||
+		db.Config.Bool("saasMySQLMessages") && !saasLocalMySQLMessageInstance(instance) {
+		return errSaaSConflict
+	}
+	if e.saasProbeMySQLAccount(ctx, instance, db.Name, db.Config.String("username"), db.Config.String("password")) != "verified" ||
+		e.saasReadMySQLGrant(ctx, instance, siteID, db) != db.Config.String("privilege") ||
+		e.saasMySQLIsolatedRecycle(ctx, instance, db) != nil {
+		return errSaaSConflict
+	}
+	tables, err := e.saasMySQLRestoreTables(ctx, instance, db.Name)
+	if err != nil || len(tables) != 0 {
+		return errSaaSConflict
+	}
+	seen, err := e.saasMySQLRecycleSnapshot(ctx, instance, db)
+	if err != nil || seen.Charset != db.Config.String("encoding") || seen.Collation != db.Config.String("collation") {
+		return errSaaSConflict
+	}
+	return ctx.Err()
+}
 func (e *Engine) renderSiteServer(r, inst model.Resource, base string, tlsOnly bool) string {
 	hostnames := strings.Fields(r.Config.String("domains"))
 	for i, h := range hostnames {
@@ -556,15 +678,22 @@ func (e *Engine) renderSiteServer(r, inst model.Resource, base string, tlsOnly b
 	if tlsOnly {
 		listen = ""
 	}
-	if !tlsOnly {
-		for _, host := range strings.Fields(domains) {
-			if net.ParseIP(strings.Trim(host, "[]")) != nil && strings.Contains(host, ":") {
-				listen += fmt.Sprintf(" listen [::]:%d;\n", inst.Config.Int("port"))
-				break
-			}
+	prepared := r.Config.Bool("disabled") && saasDigest.MatchString(r.Config.String("saasPrepareProof"))
+	preparedIPv6 := prepared && r.Config.Bool("saasPreparedIPv6")
+	listenIPv6 := preparedIPv6
+	for _, host := range hostnames {
+		if net.ParseIP(strings.Trim(host, "[]")) != nil && strings.Contains(host, ":") {
+			listenIPv6 = true
+			break
 		}
 	}
+	if !tlsOnly && listenIPv6 {
+		listen += fmt.Sprintf(" listen [::]:%d;\n", inst.Config.Int("port"))
+	}
 	conf := fmt.Sprintf("server {\n%s server_name %s;\n location ^~ /.well-known/acme-challenge/ { auth_basic off; allow all; root %s/acme; }\n", listen, domains, base)
+	if prepared && len(hostnames) == 1 && logic.Domain.MatchString(hostnames[0]) {
+		conf += fmt.Sprintf(" if ($host != %s) { return 404; }\n", hostnames[0])
+	}
 
 	if r.Config.Bool("accessLogDisabled") {
 		conf += " access_log off;\n"
@@ -582,11 +711,8 @@ func (e *Engine) renderSiteServer(r, inst model.Resource, base string, tlsOnly b
 		if r.Config.Bool("clientAuthEnabled") {
 			conf += " ssl_client_certificate " + filepath.Join(base, "auth", r.Config.String("probeToken"), "client-ca.pem") + ";\n ssl_verify_client optional;\n ssl_verify_depth 3;\n"
 		}
-		for _, host := range hostnames {
-			if strings.Contains(host, ":") {
-				conf += " listen [::]:443 ssl;\n"
-				break
-			}
+		if listenIPv6 {
+			conf += " listen [::]:443 ssl;\n"
 		}
 
 	}
@@ -770,8 +896,11 @@ func (e *Engine) issueCertificateProvider(ctx context.Context, r model.Resource,
 		_ = json.Unmarshal(b, &user.Registration)
 	}
 	cfg := lego.NewConfig(user)
+	if e.testACMEDirectory != "" {
+		cfg.CADirURL = e.testACMEDirectory
+	}
 	cfg.Certificate.KeyType = certcrypto.EC256
-	cfg.HTTPClient = &http.Client{Timeout: 45 * time.Second}
+	cfg.HTTPClient = &http.Client{Timeout: 45 * time.Second, Transport: acmeTaskTransport{task: ctx, base: http.DefaultTransport}}
 	client, err := lego.NewClient(cfg)
 	if err != nil {
 		return err
@@ -803,6 +932,9 @@ func (e *Engine) issueCertificateProvider(ctx context.Context, r model.Resource,
 	}
 	result, err := client.Certificate.Obtain(certificate.ObtainRequest{Domains: logic.SiteDomainNames(r.Config), Bundle: true, Profile: profile})
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err = security.WriteAtomic(base+"/cert/fullchain.pem", result.Certificate, 0644); err != nil {

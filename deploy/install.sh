@@ -13,9 +13,7 @@ public_host=''
 while [ "$#" -gt 0 ]; do
   case "$1" in --public-host) [ "$#" -ge 2 ] || deploy_error '--public-host 缺少地址'; public_host=$2; shift 2;; *) deploy_error "未知参数：$1";; esac
 done
-for binary in opsview opsview-executor opsview-plugin-worker opsview-pack opsview-install.sh; do
-  [ -f "$release_root/bin/$binary" ] || deploy_error "缺少发布文件 $binary"
-done
+check_release_binaries "$release_root"
 if [ -e /opt/opsview/bin/opsview ] || [ -e /etc/systemd/system/opsview-panel.service ] || [ -e /var/lib/opsview/panel/opsview.db ]; then
   deploy_error '检测到已有安装，请使用 --update；不会覆盖已有数据。'
 fi

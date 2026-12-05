@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"opsview/internal/model"
+	"opsview/internal/saasintegration"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,6 +30,27 @@ func (e *Engine) database(ctx context.Context, op model.Operation, log func(stri
 		return nil, errors.New("关联实例不是数据库")
 	}
 	action := strings.TrimPrefix(op.Name, "database.")
+	if op.Params.String("saasDedicatedSite") != "" && (action != "create" || software != "mysql") {
+		return nil, errors.New("SaaS 专属数据库仅支持本站 MySQL 初始化")
+	}
+	dedicatedLevel, dedicatedGrant := "admin", "ALL PRIVILEGES"
+	if op.Params.Bool("saasMessageStore") {
+		if action != "create" || software != "mysql" || op.Params.String("saasDedicatedSite") == "" {
+			return nil, errors.New("本站留言库只能与受管站点一起初始化")
+		}
+		dedicatedLevel, dedicatedGrant = "readwrite", saasMySQLPrivilegeSQL("readwrite")
+		r.Config["privilege"] = dedicatedLevel
+		r.Config["saasMySQLMessages"] = true
+	}
+	targetRequest := op.Params.String("saasMySQLTargetRequest")
+	if action == "create" && (targetRequest != "" || r.Config.String("saasMySQLTargetRequest") != "") {
+		settings := saasintegration.MySQLHandoffPreparation{Charset: r.Config.String("encoding"), Collation: r.Config.String("collation"), Privilege: r.Config.String("privilege")}
+		if software != "mysql" || !saasID.MatchString(targetRequest) || !saasID.MatchString(op.Params.String("saasDedicatedSite")) ||
+			targetRequest != r.Config.String("saasMySQLTargetRequest") || !settings.Valid(op.Params.Bool("saasMessageStore")) {
+			return nil, errSaaSConflict
+		}
+		dedicatedLevel, dedicatedGrant = settings.Privilege, saasMySQLPrivilegeSQL(settings.Privilege)
+	}
 	username := r.Config.String("username")
 	source := r.Config.String("source")
 	if source == "" {
@@ -78,6 +100,17 @@ func (e *Engine) database(ctx context.Context, op model.Operation, log func(stri
 							return nil, er
 						}
 					}
+					if site := op.Params.String("saasDedicatedSite"); site != "" {
+						if software != "mysql" || stored.Config.Bool("imported") || stored.Config.Bool("allowRemote") ||
+							stored.Config.String("saasMySQLTargetRequest") != targetRequest ||
+							e.saasReadMySQLGrant(ctx, inst, site, stored) != dedicatedLevel {
+							return nil, errors.New("SaaS 专属数据库授权待核对")
+						}
+					}
+					if targetRequest != "" && (stored.Config.String("encoding") != encoding || stored.Config.String("collation") != collation ||
+						stored.Config.String("password") != r.Config.String("password") || stored.Config.Bool("saasMySQLMessages") != op.Params.Bool("saasMessageStore")) {
+						return nil, errSaaSConflict
+					}
 					if er = e.dbRun(ctx, inst, r.Name, "SELECT 1"); er != nil {
 						return nil, er
 					}
@@ -90,7 +123,15 @@ func (e *Engine) database(ctx context.Context, op model.Operation, log func(stri
 			return nil, err
 		}
 		if software == "mysql" {
-			sqlText = fmt.Sprintf("CREATE DATABASE `%s` CHARACTER SET utf8mb4;\nCREATE USER %s@%s IDENTIFIED BY %s;\nGRANT ALL PRIVILEGES ON `%s`.* TO %s@%s;", r.Name, sqlLiteral(username), sqlLiteral(mysqlAccountHost(source)), sqlLiteral(r.Config.String("password")), r.Name, sqlLiteral(username), sqlLiteral(mysqlAccountHost(source)))
+			schemaGrant := dbQuote(r.Name, false)
+			if site := op.Params.String("saasDedicatedSite"); site != "" {
+				literal, known := e.saasMySQLLiteralGrants(ctx, inst)
+				schemaGrant = saasMySQLGrantSchema(site, r.Name, username, source, literal)
+				if !known || schemaGrant == "" || remote || r.Config.Bool("imported") || r.Config.Bool("allowRemote") {
+					return nil, errors.New("SaaS 专属数据库归属无效")
+				}
+			}
+			sqlText = fmt.Sprintf("CREATE DATABASE `%s` CHARACTER SET utf8mb4;\nCREATE USER %s@%s IDENTIFIED BY %s;\nGRANT %s ON %s.* TO %s@%s;", r.Name, sqlLiteral(username), sqlLiteral(mysqlAccountHost(source)), sqlLiteral(r.Config.String("password")), dedicatedGrant, schemaGrant, sqlLiteral(username), sqlLiteral(mysqlAccountHost(source)))
 			sqlText = strings.Replace(sqlText, "CHARACTER SET utf8mb4", "CHARACTER SET "+encoding, 1)
 			if collation != "" {
 				sqlText = strings.Replace(sqlText, "CHARACTER SET "+encoding+";", "CHARACTER SET "+encoding+" COLLATE "+collation+";", 1)
@@ -128,6 +169,10 @@ func (e *Engine) database(ctx context.Context, op model.Operation, log func(stri
 	if err = e.dbRun(ctx, inst, "", sqlText); err != nil {
 		return nil, err
 	}
+	if site := op.Params.String("saasDedicatedSite"); site != "" && action == "create" &&
+		(software != "mysql" || e.saasReadMySQLGrant(ctx, inst, site, r) != dedicatedLevel) {
+		return nil, errors.New("SaaS 专属数据库授权待核对")
+	}
 	if action == "delete" {
 		if _, err := e.firewall(ctx, model.Operation{Name: "firewall.delete", Resource: databaseFirewall(r, inst), Params: model.Config{}}, log); err != nil {
 			log("关联防火墙规则可能已回退或不存在，请在安全页面核对")
@@ -153,6 +198,13 @@ func (e *Engine) database(ctx context.Context, op model.Operation, log func(stri
 		}
 	}
 	result := model.Config{"engine": software, "encoding": r.Config["encoding"], "collation": r.Config["collation"], "owner": r.Config["owner"], "managedAccount": r.Config["managedAccount"]}
+	if op.Params.Bool("saasMessageStore") {
+		result["privilege"] = dedicatedLevel
+		result["saasMySQLMessages"] = true
+	}
+	if targetRequest != "" {
+		result["privilege"] = dedicatedLevel
+	}
 	if remote {
 		fw := databaseFirewall(r, inst)
 		data, err := e.firewall(ctx, model.Operation{Name: "firewall.apply", Resource: fw, Params: model.Config{}}, log)

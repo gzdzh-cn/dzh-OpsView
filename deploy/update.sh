@@ -12,6 +12,7 @@ public_host=''
 while [ "$#" -gt 0 ]; do
   case "$1" in --public-host) [ "$#" -ge 2 ] || deploy_error '--public-host 缺少地址'; public_host=$2; shift 2;; *) deploy_error "未知参数：$1";; esac
 done
+check_release_binaries "$release_root"
 [ -x /opt/opsview/bin/opsview ] && [ -d /var/lib/opsview/panel ] || deploy_error '未找到已有安装，请先运行安装程序。'
 # Share the executor/ov configuration lock before checking the reconnect transaction.
 command -v flock >/dev/null 2>&1 || deploy_error '缺少 flock，无法锁定运行配置。'
@@ -25,7 +26,6 @@ done
 stage_start 5 预检及备份现有服务
 ensure_dependencies
 check_ov_conflict
-for binary in opsview opsview-executor opsview-plugin-worker opsview-pack opsview-install.sh; do [ -f "$release_root/bin/$binary" ] || deploy_error "发布文件缺失：$binary"; done
 # The release binary understands legacy ExecStart; never remove the user's drop-ins.
 "$release_root/bin/opsview" runtime-config check-overrides
 backup_root="/var/lib/opsview/updates/$(date -u +%Y%m%dT%H%M%SZ)-$$"

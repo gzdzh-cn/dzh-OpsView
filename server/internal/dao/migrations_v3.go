@@ -1,6 +1,7 @@
 package dao
 
 import (
+	"context"
 	"opsview/internal/model"
 )
 
@@ -57,6 +58,36 @@ func (s *Store) ApplyDatabaseResources(resources []model.Resource) error {
 	for _, r := range resources {
 		if r.Kind != "database" && r.Kind != "instance" && r.Kind != "backup" && r.Kind != "firewall" {
 			continue
+		}
+		if r.Kind == "instance" {
+			if pending, err := databaseMigrationPending(context.Background(), tx, r.ID); err != nil {
+				return err
+			} else if pending {
+				continue
+			}
+		}
+		if r.Kind == "database" {
+			if migrated, err := hasSaaSMigratedBinding(context.Background(), tx, r.ID); err != nil {
+				return err
+			} else if migrated {
+				continue
+			}
+			pending, err := databaseMutationPending(context.Background(), tx, r.ID)
+			if err != nil {
+				return err
+			}
+			if pending {
+				// A startup inventory refresh may observe an intermediate live
+				// grant. Preserve the original revision for reconciliation.
+				continue
+			}
+			if held, err := managedRecycleHolds(context.Background(), tx, r.ID); err != nil {
+				return err
+			} else if held || r.Config.String("saasRecycleRequest") != "" {
+				// Machine recovery remains tied to its independent binding.
+				// Generic inventory cannot expire or unbind this reservation.
+				continue
+			}
 		}
 		var current string
 		if er := tx.QueryRow(`SELECT config FROM resources WHERE id=?`, r.ID).Scan(&current); er == nil {

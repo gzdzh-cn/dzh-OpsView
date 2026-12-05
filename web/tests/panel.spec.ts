@@ -101,6 +101,39 @@ test('sidebar navigates all embedded management pages without missing assets', a
   expect(missingAssets).toEqual([])
   expect(errors).toEqual([])
 })
+test('SaaS settings issue an independent read-only connection credential', async ({ page }) => {
+  const node = {
+    enabled: true, listening: true, listen: '127.0.0.1:19443',
+    endpoint: 'https://node.example.com:19447', publish: false,
+    sources: ['127.0.0.1/32'], version: 2, domains: [], exact_domains: [],
+    node: 'fixture-node', identities: [],
+  }
+  await page.route('**/api/v1/settings/saas', (route) => route.fulfill({ json: node }))
+  await page.route('**/api/v1/settings/saas/credentials', async (route) => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().postDataJSON()).toMatchObject({ action: 'generate', mode: 'read' })
+    await route.fulfill({ json: { credential: 'ovsaas1.test-fixture' } })
+  })
+  for (const width of [1440, 1280, 390]) {
+    await page.setViewportSize({ width, height: 820 })
+    await page.goto('/settings?tab=saas')
+    await expect(page.getByRole('tab', { name: 'SaaS 配置', exact: true })).toHaveAttribute(
+      'aria-selected', 'true',
+    )
+    await expect(page.getByLabel('本机监听端口')).toHaveValue('19443')
+    await expect(page.getByLabel('SaaS 可达地址')).toHaveValue(node.endpoint)
+    await page.getByRole('button', { name: '生成连接凭证', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByRole('radio', { name: '发布管理' })).toBeDisabled()
+    await dialog.getByLabel('管理员密码').fill(password)
+    await dialog.getByRole('button', { name: '确认', exact: true }).click()
+    await expect(dialog.getByLabel('SaaS 连接凭证')).toHaveValue('ovsaas1.test-fixture')
+    await expect(dialog.getByRole('button', { name: '复制凭证' })).toBeInViewport()
+    await dialog.getByRole('button', { name: '关闭', exact: true }).last().click()
+    await expect(dialog).toBeHidden()
+  }
+})
+
 test('invalid site never becomes a deployed resource', async ({ page }) => {
   await page.route('**/api/v1/resources', (route) =>
     route.request().method() === 'GET' ? route.fulfill({ json: [nginxFixture] }) : route.continue(),
@@ -401,7 +434,7 @@ test('software settings show version context and configuration conflict', async 
   await dialog.getByRole('button', { name: '关闭', exact: true }).click()
   await expect(dialog).toBeHidden()
 })
-test('panel settings have five tabs and stage HTTPS changes inline', async ({ page }) => {
+test('panel access is in common settings and legacy links still stage HTTPS changes', async ({ page }) => {
   await page.route('**/api/v1/settings/runtime', async (route) => {
     if (route.request().method() === 'PUT') {
       const payload = route.request().postDataJSON()
@@ -422,15 +455,15 @@ test('panel settings have five tabs and stage HTTPS changes inline', async ({ pa
         },
       })
   })
-  await page.goto('/settings')
+  await page.goto('/settings?tab=panel')
   await expect(page.getByRole('tab')).toHaveText([
     '常用设置',
-    '面板设置',
     '安全设置',
+    'SaaS 配置',
     '告警通知',
     '备份恢复',
   ])
-  await page.getByRole('tab', { name: '面板设置', exact: true }).click()
+  await expect(page.getByRole('tab', { name: '常用设置', exact: true })).toHaveAttribute('aria-selected','true')
   await page
     .locator('.preference-row')
     .filter({ has: page.getByText('面板访问', { exact: true }) })
@@ -1117,7 +1150,20 @@ test('compact shell preserves account access, tabs and per-list filters across n
     'true',
   )
   await expect(page.getByPlaceholder('搜索名称')).toHaveValue('keep-filter')
-  await page.locator('.sidebar-account button').hover()
+  await page.locator('.sidebar a[href="/"]').first().click()
+  const account = page.getByRole('button', { name: '账号菜单' })
+  for (const width of [1440, 1280, 390]) {
+    await page.setViewportSize({ width, height: 820 })
+    if (width === 390) await page.getByRole('button', { name: '打开导航菜单' }).click()
+    const sidebar = page.locator('.sidebar')
+    await expect(sidebar.getByRole('link', { name: '任务中心' })).toBeVisible()
+    await expect(sidebar.locator('.sidebar-server')).toBeVisible()
+    await expect(sidebar.getByText(username, { exact: true })).toHaveCount(0)
+    await expect(sidebar.getByRole('button', { name: '账号菜单' })).toHaveCount(0)
+    if (width === 390) await page.locator('.nav-shade').click({ position: { x: 370, y: 80 } })
+    await expect(account).toBeVisible()
+  }
+  await account.press('Enter')
   await page.getByRole('menuitem', { name: '退出登录', exact: true }).click()
   await expect(page.getByRole('button', { name: '进入控制台' })).toBeVisible()
 })
@@ -2803,7 +2849,7 @@ test('overview theme dropdown persists modes and preserves the saved mode on fai
   await page.goto('/settings')
   await expect(page.getByRole('tab', { name: '界面设置', exact: true })).toHaveCount(0)
   await expect(page.getByText('面板名称', { exact: true })).toHaveCount(0)
-  await page.getByRole('tab', { name: '面板设置', exact: true }).click()
+  await page.getByRole('tab', { name: '常用设置', exact: true }).click()
   await expect(page.getByText('侧栏标题', { exact: true })).toHaveCount(0)
 })
 
@@ -2909,7 +2955,7 @@ test('settings edit values inline, preserve siblings, and clear secret forms whe
     .filter({ has: page.getByText('管理员密码', { exact: true }) })
   await passwordRow.getByRole('button', { name: '修改管理员密码', exact: true }).click()
   await passwordRow.getByRole('textbox', { name: '当前密码', exact: true }).fill('draft-secret')
-  await page.getByRole('tab', { name: '面板设置', exact: true }).click()
+  await page.getByRole('tab', { name: '常用设置', exact: true }).click()
   await page.getByRole('tab', { name: '安全设置', exact: true }).click()
   await passwordRow.getByRole('button', { name: '修改管理员密码', exact: true }).click()
   await expect(passwordRow.getByRole('textbox', { name: '当前密码', exact: true })).toHaveValue('')
@@ -2965,7 +3011,7 @@ test('login requests a verifier code only after a correct password and supports 
   await expect(page.getByRole('textbox', { name: '密码', exact: true })).toHaveValue('')
 })
 
-test('security entrance edits inline and stages a reconnect confirmation without changing other access values', async ({
+test('common access form stages a security entrance change without changing other values', async ({
   page,
 }) => {
   const config = {
@@ -2992,20 +3038,17 @@ test('security entrance edits inline and stages a reconnect confirmation without
     return r.fulfill({ json: { config } })
   })
   await page.goto('/settings')
-  await page.getByRole('tab', { name: '面板设置', exact: true }).click()
-  const row = page
-    .locator('.preference-item')
-    .filter({ has: page.getByText('安全入口', { exact: true }) })
-  await row.getByRole('button', { name: '修改安全入口', exact: true }).click()
-  await row.getByRole('textbox', { name: '安全入口', exact: true }).fill('new_entrance_2026')
-  await row.getByRole('button', { name: '保存', exact: true }).click()
+  await page.locator('.preference-row').filter({ has: page.getByText('面板访问', { exact: true }) })
+    .getByRole('button', { name: '修改', exact: true }).click()
+  const entrance = page.getByPlaceholder('8–64 位字母、数字、横线或下划线')
+  await entrance.fill('new_entrance_2026')
+  await page.getByRole('button', { name: '保存并重新连接', exact: true }).click()
   await page.getByRole('button', { name: '确认修改', exact: true }).click()
   await page.getByRole('textbox', { name: '请输入当前管理员密码', exact: true }).fill(password)
   await page.getByRole('button', { name: '验证', exact: true }).click()
   await expect(
     page.getByRole('link', { name: '打开新地址并确认（120 秒内）', exact: true }),
   ).toHaveAttribute('href', /^https:.*new_entrance_2026#runtime-confirm=/)
-  await expect(row.getByRole('textbox')).toHaveCount(0)
 })
 
 test('closing an inline read does not leave subsequent settings busy and security managers expand in place', async ({

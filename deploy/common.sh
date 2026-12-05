@@ -16,6 +16,13 @@ deploy_preflight() {
   fi
 }
 
+check_release_binaries() {
+  local release_root="$1" binary
+  for binary in opsview opsview-executor opsview-plugin-worker opsview-pack opsview-saas-site opsview-install.sh; do
+    [ -f "$release_root/bin/$binary" ] && [ ! -L "$release_root/bin/$binary" ] || deploy_error "发布文件缺失或无效：$binary"
+  done
+}
+
 ensure_dependencies() {
   local tool missing=false
   for tool in curl ss getent useradd groupadd runuser flock getfacl setfacl unshare find; do

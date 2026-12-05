@@ -6,7 +6,7 @@
 
 使用 GoFrame 2、Vue 3、TypeScript 和 Vite 构建的中文单机服务器运维面板。面板服务与特权执行器分离，元数据存放 SQLite，前端随 Go 二进制发布。
 
-当前版本为 **v0.1.5**，默认安装和 `ov update` 获取最新正式版。本版统一全站首次加载与重新登录显示，修复网站页面错误闪现“Nginx 未安装”，保留会话缓存并隔离旧请求。详见 [发布说明](docs/releases/v0.1.5.md) 和 [加载回归记录](docs/first-load-regression.md)；公开安装和线上结果见 [v0.1.5 验收记录](docs/releases/v0.1.5-acceptance.md)。
+本版本为 **v0.1.6**。正式发布后，默认安装和 `ov update` 获取 GitHub 最新正式版。新增独立的「SaaS 配置」与配对凭证；保留原生 `ov` 终端菜单。详见 [发布说明](docs/releases/v0.1.6.md)。
 
 本轮增加概览右上角主题下拉（跟随系统、亮色、黑色），亮色侧栏采用浅灰蓝背景。设置点击当前值行内保存，复杂认证就地展开，隐藏面板名称、侧栏标题及界面设置标签；修正告警子标签布局。登录仅在密码验证后按需显示验证码。新安装生成随机安全入口；`ov` 使用双列菜单，支持入口开关、轮换及脱敏登录信息。
 
@@ -50,9 +50,9 @@ if command -v curl >/dev/null 2>&1; then curl -fL --retry 3 -o install_opsview.s
 固定安装本版（root 执行；通常直接使用上面的最新版命令）：
 
 ```bash
-if command -v curl >/dev/null 2>&1; then curl -fL --retry 3 -o install_opsview.sh https://github.com/gzdzh-cn/dzh-OpsView/releases/download/v0.1.5/install.sh; else wget -O install_opsview.sh https://github.com/gzdzh-cn/dzh-OpsView/releases/download/v0.1.5/install.sh; fi && bash install_opsview.sh --version v0.1.5
+if command -v curl >/dev/null 2>&1; then curl -fL --retry 3 -o install_opsview.sh https://github.com/gzdzh-cn/dzh-OpsView/releases/download/v0.1.6/install.sh; else wget -O install_opsview.sh https://github.com/gzdzh-cn/dzh-OpsView/releases/download/v0.1.6/install.sh; fi && bash install_opsview.sh --version v0.1.6
 # 已安装面板：
-ov update --version v0.1.5
+ov update --version v0.1.6
 ```
 
 成功后终端显示实际 HTTPS 地址、随机用户名和随机强密码，可直接登录；密码仅显示一次，不保存明文。输入 `ov` 打开中文维护菜单，忘记密码使用 `ov password`。安装脚本需要联网访问 GitHub 和发行版软件源。GitHub 无法连接时可以使用下方离线传包方式。

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"opsview/internal/model"
+	"opsview/internal/saasintegration"
 	"opsview/internal/security"
 )
 
@@ -36,6 +37,28 @@ func (s *Store) CreateSiteProvision(site *model.Resource, db *model.Resource, re
 			return model.Task{}, er
 		}
 	}
+	t, err := s.insertSiteProvision(tx, site, db, "site.provision", provisionRequest(request))
+	if err != nil {
+		return t, err
+	}
+
+	if requestID != "" {
+		if _, err = tx.Exec(`INSERT INTO settings(key,value) VALUES(?,?)`, "site-request:"+requestID, s.encode(model.Config{"siteId": site.ID, "taskId": t.ID})); err != nil {
+			return t, err
+		}
+	}
+	return t, tx.Commit()
+}
+
+// Shared registration for the panel and the machine preparation queue.
+func (s *Store) insertSiteProvision(tx *sql.Tx, site *model.Resource, db *model.Resource, operation string, params model.Config) (model.Task, error) {
+	return s.insertSiteProvisionWithClaim(tx, site, db, operation, params, nil)
+}
+
+func (s *Store) insertSiteProvisionWithClaim(tx *sql.Tx, site *model.Resource, db *model.Resource, operation string, params model.Config, own *saasintegration.ProvisionKey) (model.Task, error) {
+	if err := fenceSaaSDomainBindingsExceptClaim(tx, *site, own); err != nil {
+		return model.Task{}, err
+	}
 	insert := func(r *model.Resource) error {
 		if r.ID == "" {
 			r.ID = security.ID()
@@ -48,30 +71,25 @@ func (s *Store) CreateSiteProvision(site *model.Resource, db *model.Resource, re
 		return er
 	}
 	if db != nil {
-		if err = insert(db); err != nil {
+		if err := insert(db); err != nil {
 			return model.Task{}, err
 		}
-		if _, err = tx.Exec(`INSERT INTO database_bindings VALUES(?,?,?,?,?)`, db.ID, db.Config.String("instanceId"), db.Name, db.Config.String("username"), false); err != nil {
+		if _, err := tx.Exec(`INSERT INTO database_bindings VALUES(?,?,?,?,?)`, db.ID, db.Config.String("instanceId"), db.Name, db.Config.String("username"), false); err != nil {
 			return model.Task{}, err
 		}
 		site.Config["databaseId"] = db.ID
 	}
-	if err = insert(site); err != nil {
+	if err := insert(site); err != nil {
 		return model.Task{}, err
 	}
-	if _, err = tx.Exec(`INSERT INTO site_provisions VALUES(?,?,?,?)`, site.ID, site.Config.String("databaseId"), Now(), s.encode(provisionRequest(request))); err != nil {
+	if _, err := tx.Exec(`INSERT INTO site_provisions VALUES(?,?,?,?)`, site.ID, site.Config.String("databaseId"), Now(), s.encode(params)); err != nil {
 		return model.Task{}, err
 	}
-	t, err := s.enqueueTx(tx, model.Operation{Name: "site.provision", Resource: *site, Params: provisionRequest(request)})
+	t, err := s.enqueueTx(tx, model.Operation{Name: operation, Resource: *site, Params: params})
 	if err != nil {
 		return t, err
 	}
-	if requestID != "" {
-		if _, err = tx.Exec(`INSERT INTO settings(key,value) VALUES(?,?)`, "site-request:"+requestID, s.encode(model.Config{"siteId": site.ID, "taskId": t.ID})); err != nil {
-			return t, err
-		}
-	}
-	return t, tx.Commit()
+	return t, nil
 }
 
 func provisionRequest(values []model.Config) model.Config {
@@ -119,7 +137,18 @@ func (s *Store) ResumeSiteProvision(site model.Resource, update bool, params mod
 		return model.Task{}, err
 	}
 	defer tx.Rollback()
+	var isMachine bool
+	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM saas_provisions WHERE resource_id=?)`, site.ID).Scan(&isMachine); err != nil {
+		return model.Task{}, err
+	}
+	if isMachine {
+		return model.Task{}, errors.New("请先核对原 SaaS 建站请求，禁止从面板重复建站")
+	}
+
 	if update {
+		if err := fenceSaaSDomainBindings(tx, site); err != nil {
+			return model.Task{}, err
+		}
 		result, er := tx.Exec(`UPDATE resources SET name=?,config=?,status='pending',revision=revision+1,updated_at=? WHERE id=? AND revision=? AND status IN ('pending','error')`, site.Name, s.encode(site.Config), Now(), site.ID, site.Revision)
 		if er != nil {
 			return model.Task{}, er

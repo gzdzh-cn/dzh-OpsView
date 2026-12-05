@@ -50,6 +50,21 @@ func (s *Store) taskKeys(tx *sql.Tx, op model.Operation) []string {
 	}
 	add(op.Params.String("scheduleId"))
 	visit(op.Resource, 0)
+	if op.Name == saasDatabaseMigrationOperation {
+		add(op.Params.String("targetInstance"))
+	} else if op.Name == saasDatabaseMigrationCleanupOperation {
+		add(op.Params.String("sourceInstance"))
+	}
+	if op.Name == saasDatabaseRecycleOperation || usesRecycledDatabase(op.Name) || op.Name == saasDatabaseMigrationOperation || op.Name == saasDatabaseMigrationCleanupOperation {
+		// This operation is minted only after matching the original provision
+		// and consumed preflight. Use the registered site for the lock graph.
+		var site model.Resource
+		var cfg string
+		if tx.QueryRow(`SELECT id,kind,config FROM resources WHERE id=? AND kind='site'`, op.Params.String("siteResource")).Scan(&site.ID, &site.Kind, &cfg) == nil &&
+			s.decode(cfg, &site.Config) == nil && site.Config.String("databaseId") == op.Resource.ID {
+			visit(site, 0)
+		}
+	}
 	// Exported params cannot supply locks; compute the set exclusively from registered resource relations.
 	if op.Name == "panel.backup" || strings.HasPrefix(op.Name, "panel.archive-") || op.Name == "schedule.execute" && op.Resource.Config.String("operation") == "panel" {
 		add("panel-backup")

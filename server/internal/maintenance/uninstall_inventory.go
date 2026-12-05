@@ -20,6 +20,8 @@ import (
 const uninstallManaged = "/var/lib/opsview/managed"
 const uninstallProgress = "/var/lib/opsview/uninstall-progress.json"
 
+var uninstallBinaries = []string{"opsview-executor", "opsview-plugin-worker", "opsview-pack", "opsview-saas-site", "opsview-install.sh", "opsview"}
+
 var uninstallID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 type uninstallUnit struct {
@@ -490,6 +492,17 @@ func (u *uninstaller) build(ctx context.Context) (*uninstallPlan, error) {
 			return nil, err
 		}
 	}
+	// The ordinary uninstaller does not retire managed SaaS sites. Removing
+	// their shared executable or the enrollment keys would strand them.
+	for _, path := range []string{uninstallManaged + "/saas-managed", uninstallManaged + "/saas-site-backups", "/etc/opsview/saas-relays"} {
+		entries, err := u.fs.entries(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("无法核对 SaaS 运行目录：%s：%w", path, err)
+		}
+		if len(entries) > 0 {
+			return nil, fmt.Errorf("仍有 SaaS 站点、备份或补传配置，请先按站核对并迁移或退役：%s", path)
+		}
+	}
 	p := &uninstallPlan{Version: 1, Done: map[string]bool{}}
 	if err := u.keep(p, "/www/wwwroot"); err != nil {
 		return nil, err
@@ -561,7 +574,7 @@ func (u *uninstaller) build(ctx context.Context) (*uninstallPlan, error) {
 		p.Delete = append(p.Delete, n)
 	}
 	// Known release executables only. Unknown files and source trees survive.
-	for _, name := range []string{"opsview-executor", "opsview-plugin-worker", "opsview-pack", "opsview-install.sh", "opsview"} {
+	for _, name := range uninstallBinaries {
 		if n, err := u.fs.capture("/opt/opsview/bin/"+name, false); err == nil {
 			if !n.Mode.IsRegular() {
 				return nil, fmt.Errorf("安装程序类型异常：%s", n.Path)
@@ -582,7 +595,7 @@ func (u *uninstaller) build(ctx context.Context) (*uninstallPlan, error) {
 // conflicts before confirmation instead of silently skipping required items.
 func (u *uninstaller) checkRetainedOverlap(p *uninstallPlan) error {
 	required := []string{"/var/lib/opsview/panel", "/etc/opsview", uninstallManaged + "/state", uninstallManaged + "/executor.key", uninstallManaged + "/backup.key", "/usr/local/bin/ov", "/usr/local/bin/opsview"}
-	for _, name := range []string{"opsview", "opsview-executor", "opsview-plugin-worker", "opsview-pack", "opsview-install.sh"} {
+	for _, name := range uninstallBinaries {
 		required = append(required, "/opt/opsview/bin/"+name)
 	}
 	for _, unit := range p.Units {

@@ -224,7 +224,7 @@ func (e *Engine) archiveOperation(ctx context.Context, op model.Operation, log f
 	if op.Name == "archive.list" {
 		out := []model.Config{}
 		for _, record := range e.states() {
-			if record.Kind != "backup" && record.Kind != "directory-backup" {
+			if (record.Kind != "backup" && record.Kind != "directory-backup") || saasDatabasePrivateArchive(record) {
 				continue
 			}
 			base, err := e.backupBase(record)
@@ -252,6 +252,9 @@ func (e *Engine) archiveOperation(ctx context.Context, op model.Operation, log f
 	record, err := e.load(id)
 	if err != nil {
 		return nil, err
+	}
+	if saasDatabasePrivateArchive(record) {
+		return nil, errors.New("SaaS 专属库回收归档只能通过原站恢复流程管理")
 	}
 	base, err := e.backupBase(record)
 	if err != nil {

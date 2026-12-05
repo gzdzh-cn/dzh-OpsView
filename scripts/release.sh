@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 release_dir="$PWD/dist/opsview-linux-amd64"
 rm -rf "$release_dir"
 mkdir -p "$release_dir/bin" "$release_dir/deploy" "$release_dir/packages"
-for component in opsview executor plugin-worker pack; do
+for component in opsview executor plugin-worker pack saas-site; do
   binary="opsview-$component"
   [ "$component" != opsview ] || binary=opsview
   (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$release_dir/bin/$binary" "./cmd/$component")
@@ -14,6 +14,8 @@ cp deploy/*.service deploy/*.sh "$release_dir/deploy/"
 cp -R packages/catalog packages/plugins "$release_dir/packages/"
 cp README.md 安装教程.md 软件管理实现说明.md 项目介绍.md "$release_dir/"
 cp -R docs "$release_dir/"
+mkdir -p "$release_dir/contracts"
+cp server/internal/saasintegration/openapi.json "$release_dir/contracts/saas-openapi.json"
 cp packages/README.md "$release_dir/packages/README.md"
 cp -R packages/examples "$release_dir/packages/"
 cp install.sh "$release_dir/bin/opsview-install.sh"

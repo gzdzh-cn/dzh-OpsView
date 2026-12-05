@@ -88,6 +88,7 @@ func main() {
 	file := flags.String("file", "", "公钥文件")
 	trustDir := flags.String("trust-dir", "/etc/opsview/trust.d", "信任公钥目录")
 	configPath := flags.String("config", "", "运行配置文件（root 管理）")
+	saasIntegration := flags.String("saas-integration", "", "独立 SaaS 集成 TLS 监听配置（默认关闭）")
 	_ = flags.Parse(args)
 	explicitListen := false
 	flags.Visit(func(f *flag.Flag) {
@@ -313,11 +314,24 @@ func main() {
 	app := &logic.App{Store: store, Executor: executor.NewClient(*socket), Root: *root, Development: *dev, PanelConfigPath: *configPath}
 	app.Start()
 	defer app.Stop()
+	var integration *saasSettings
+	if !*dev {
+		integration, err = openSaaSSettings(app, *saasIntegration, *data, *addr)
+		if err != nil {
+			log.Printf("SaaS 集成监听未启动：%v", err)
+		}
+		if integration != nil {
+			defer integration.Close()
+		}
+	}
 	var assets fs.FS = public.Files()
 	if *web != "" {
 		assets = os.DirFS(*web)
 	}
 	ctrl := controller.New(app, *data, assets)
+	if integration != nil {
+		ctrl.SaaSSettings = integration
+	}
 	handler := ctrl.Handler()
 	server := ghttp.GetServer("opsview")
 	server.SetAddr(*addr)

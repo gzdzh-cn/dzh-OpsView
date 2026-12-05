@@ -25,7 +25,7 @@ func nginxNeedsPCRE1(version string) bool {
 // Old Nginx requires PCRE1. Compile the fixed source statically inside the
 // instance rather than installing a retired global library on modern systems.
 func (e *Engine) nginxConfigureArgs(ctx context.Context, version, base, builder string, log func(string)) ([]string, error) {
-	args := []string{"./configure", "--prefix=" + base + "/runtime", "--with-http_ssl_module", "--with-http_v2_module", "--with-http_stub_status_module", "--with-threads", "--with-cc-opt=-Wno-error=deprecated-declarations"}
+	args := []string{"./configure", "--prefix=" + base + "/runtime", "--with-http_ssl_module", "--with-http_v2_module", "--with-http_stub_status_module", "--with-http_auth_request_module", "--with-threads", "--with-cc-opt=-Wno-error=deprecated-declarations"}
 	if !nginxNeedsPCRE1(version) {
 		return args, nil
 	}

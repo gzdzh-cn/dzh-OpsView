@@ -1,0 +1,43 @@
+{
+  "public_key": "bnoc3Smwt4_ROvTFWY_v9O8qlxZuPKby5Pv8zYBQW_E",
+  "sqlite_bytes": "example sqlite companion",
+  "dump_bytes": "example dedicated database transport",
+  "attestation": {
+    "source_node_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "site_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "source_request_id": "cccccccccccccccccccccccccccccccc",
+    "target_node_id": "dddddddddddddddddddddddddddddddd",
+    "target_request_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "recycle_request_id": "ffffffffffffffffffffffffffffffff",
+    "archive_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "entrance_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+    "source_resource_version": 5,
+    "source_installed_revision": "99999999999999999999999999999999",
+    "source_manifest_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+    "sqlite": {
+      "format": 1,
+      "site_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "bytes": 24,
+      "sha256": "5ce60dcd09477c3f4b0ff836db5fbe6f0a7e46886b1424af310aaf1ba01bdca1"
+    },
+    "sealed_at": "2026-12-03T06:00:00Z",
+    "handoff_format": 2,
+    "mysql": {
+      "source_database_id": "77777777777777777777777777777777",
+      "source_mysql_instance_id": "88888888888888888888888888888888",
+      "source_mysql_server_uuid": "12345678-1234-4321-abcd-1234567890ab",
+      "lower_case_table_names": 0,
+      "source_database_version": 2,
+      "source_snapshot_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "content_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "charset": "utf8mb4",
+      "collation": "utf8mb4_unicode_ci",
+      "site_privilege": "readwrite",
+      "mysql_messages": true,
+      "dump_sha256": "bc21a6bc002f00427f6af7ce15d8466c1043f0af24015b4b1987399ae5460939",
+      "dump_bytes": 36,
+      "target_mysql_instance_id": "66666666666666666666666666666666"
+    },
+    "signature": "vZsnETZRW3-WG1dY3FvYOp9g8HzU4AQB_RJlUrmp4V3VNyKQ4LIUhQExhVuQjywERl8i-ya8-Q6DPfGpCgdECA"
+  }
+}

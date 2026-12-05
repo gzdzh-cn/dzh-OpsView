@@ -54,10 +54,11 @@ def run(args, *, ok=True, data=None, user=None, env=None):
         raise AssertionError(f'command exit mismatch: {Path(args[0]).name}, status {result.returncode}, phase {phase}')
     return result.stdout + result.stderr
 
-def api(path, payload=None, opener=None, scheme='https'):
+def api(path, payload=None, opener=None, scheme='https', *, method=None, csrf=None):
     req = urllib.request.Request(f'{scheme}://127.0.0.1:{PORT}/api/v1/{path}',
         data=json.dumps(payload).encode() if payload is not None else None,
-        headers={'Content-Type': 'application/json'})
+        headers={'Content-Type': 'application/json', **({'X-CSRF-Token': csrf} if csrf else {})},
+        method=method)
     if opener:
         response = opener.open(req)
     else:
@@ -78,7 +79,7 @@ def login(username, password, scheme='https'):
     jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=CTX), urllib.request.HTTPCookieProcessor(jar))
     enter(opener, scheme)
-    assert api('auth/login', dict(username=username, password=password, code=''), opener, scheme).get('csrf')
+    opener.csrf = api('auth/login', dict(username=username, password=password, code=''), opener, scheme)['csrf']
     return opener
 
 def authenticated(opener, scheme='https'):
@@ -86,6 +87,47 @@ def authenticated(opener, scheme='https'):
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+def assert_saas_settings(username, password):
+    assert Path('/usr/local/bin/ov').resolve() == Path('/opt/opsview/bin/opsview')
+    assert Path('/usr/local/bin/opsview').resolve() == Path('/opt/opsview/bin/opsview')
+    assert os.access('/opt/opsview/bin/opsview-saas-site', os.X_OK)
+    admin = login(username, password)
+    settings = api('settings/saas', opener=admin)
+    assert settings['enabled'] is False and settings['listening'] is False
+    assert settings['listen'] == '127.0.0.1:19447'
+    assert re.fullmatch(r'[0-9a-f]{32}', settings['node'])
+    content = dict(enabled=True, listen=settings['listen'], endpoint='https://127.0.0.1:19447',
+        sources=['127.0.0.1/32'], domains=[], exact_domains=[], publish=False,
+        version=settings['version'], password=password)
+    try:
+        api('settings/saas', content, admin, method='PUT')
+    except urllib.error.HTTPError as error:
+        assert error.code == 403
+    else:
+        raise AssertionError('SaaS settings accepted a request without CSRF')
+    settings = api('settings/saas', content, admin, method='PUT', csrf=admin.csrf)
+    assert settings['enabled'] and settings['listening']
+    issued = api('settings/saas/credentials', dict(action='generate', mode='read', password=password), admin, csrf=admin.csrf)
+    assert issued['credential'].startswith('ovsaas1.')
+    assert 'credential' not in api('settings/saas', opener=admin)
+    assert issued['credential'] not in run(['journalctl','-u','opsview-panel','--no-pager'])
+    run(['systemctl','restart','opsview-panel.service'])
+    for attempt in range(20):
+        try:
+            persisted = api('settings/saas', opener=admin)
+            break
+        except (OSError, urllib.error.HTTPError):
+            time.sleep(1)
+    else:
+        raise AssertionError('SaaS settings were unavailable after panel restart')
+    assert persisted['listening'] and persisted['node'] == settings['node']
+    content.update(enabled=False, version=persisted['version'])
+    settings = api('settings/saas', content, admin, method='PUT', csrf=admin.csrf)
+    assert not settings['enabled'] and not settings['listening']
+    with socket.socket() as listener:
+        listener.settimeout(2)
+        assert listener.connect_ex(('127.0.0.1', 19447)) != 0
 
 def confirm_access(output, scheme='https'):
     token = re.search(r'#runtime-confirm=([a-f0-9]{64})',output).group(1)
@@ -186,6 +228,8 @@ with tempfile.TemporaryDirectory() as stage:
     assert authenticated(old)
     assert 'ov <命令>' in run(['ov'])  # PIPE is noninteractive; never waits for a menu selection.
     run(['ov','status'])
+    assert_saas_settings(username, password)
+    print('PASS: standard package kept the native CLI and provided independent SaaS settings, credentials and persistence')
     info = run(['ov','info'])
     assert username in info and password not in info and '密码：********' in info
     assert '/' + json.loads(CONFIG.read_text())['entry'] in info
@@ -339,23 +383,26 @@ with tempfile.TemporaryDirectory() as stage:
     run(['ov','restart'])
     print('PASS: failed update restored services, credentials, certificate, port, ov and controlled updater')
 
-    # Upgrade the publicly released v0.1.0 package, both initialized and uninitialized.
     import tarfile
-    base = 'https://github.com/gzdzh-cn/dzh-OpsView/releases/download/v0.1.0/'
-    asset = 'opsview-linux-amd64.tar.gz'
-    with urllib.request.urlopen(base+'SHA256SUMS',timeout=60) as response:
-        sums=response.read().decode()
-    expected=[line.split()[0] for line in sums.splitlines() if line.split()[-1] == asset]
-    assert len(expected)==1
-    package=stage/asset
-    with urllib.request.urlopen(base+asset,timeout=120) as response, package.open('wb') as file:
-        shutil.copyfileobj(response,file)
-    assert digest(package)==expected[0]
-    legacy=stage/'legacy';legacy.mkdir()
-    with tarfile.open(package) as tar:
-        tar.extractall(legacy,filter='data')
-    legacy=legacy/'opsview-linux-amd64'
-    for initialized in (True,False):
+
+    def legacy_release(tag):
+        base = f'https://github.com/gzdzh-cn/dzh-OpsView/releases/download/{tag}/'
+        asset = 'opsview-linux-amd64.tar.gz'
+        with urllib.request.urlopen(base+'SHA256SUMS',timeout=60) as response:
+            sums = response.read().decode()
+        expected = [line.split()[0] for line in sums.splitlines() if line.split()[-1] == asset]
+        assert len(expected) == 1
+        package = stage/f'{tag}.tar.gz'
+        with urllib.request.urlopen(base+asset,timeout=120) as response, package.open('wb') as file:
+            shutil.copyfileobj(response,file)
+        assert digest(package) == expected[0]
+        target = stage/tag
+        target.mkdir()
+        with tarfile.open(package) as tar:
+            tar.extractall(target,filter='data')
+        return target/'opsview-linux-amd64'
+
+    def cleanup_install():
         run(['systemctl','stop','opsview-panel.service','opsview-executor.service'])
         run(['systemctl','disable','opsview-panel.service','opsview-executor.service'])
         for unit in ('opsview-panel.service','opsview-executor.service'):
@@ -367,6 +414,31 @@ with tempfile.TemporaryDirectory() as stage:
             Path('/usr/local/bin',name).unlink(missing_ok=True)
         run(['systemctl','daemon-reload'])
         run(['systemctl','reset-failed'])
+
+    # Upgrade the immediately preceding public version with the real package.
+    previous = legacy_release('v0.1.5')
+    cleanup_install()
+    PORT = 18790
+    output = run(['bash',previous/'deploy/install.sh','--public-host','previous.example.com'])
+    username = re.search(r'用户名：(ov_[a-f0-9]{12})',output).group(1)
+    password = re.search(r'密码：([A-Za-z0-9_-]{32})',output).group(1)
+    del output
+    assert run(['opsview','version']).strip() == '0.1.5'
+    assert not Path('/opt/opsview/bin/opsview-saas-site').exists()
+    previous_entry = json.loads(CONFIG.read_text())['entry']
+    previous_cert = digest(PANEL/'panel.pem')
+    run(['bash',RELEASE/'deploy/update.sh'])
+    assert json.loads(CONFIG.read_text())['entry'] == previous_entry
+    assert json.loads(CONFIG.read_text())['publicHost'] == 'previous.example.com'
+    assert digest(PANEL/'panel.pem') == previous_cert
+    ssl_off_menu('n')  # Exercises option 15 of the original interactive menu.
+    assert_saas_settings(username, password)
+    print('PASS: public v0.1.5 upgraded with its login, HTTPS, secure entrance and native ov menu intact')
+
+    # Preserve the existing coverage of old initialized and uninitialized installs.
+    legacy = legacy_release('v0.1.0')
+    for initialized in (True,False):
+        cleanup_install()
         run(['bash',legacy/'deploy/install.sh'])
         PORT=18790
         if initialized:

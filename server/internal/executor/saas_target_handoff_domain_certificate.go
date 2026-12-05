@@ -1,0 +1,11 @@
+package executor
+
+import "opsview/internal/saasintegration"
+
+const saasTargetHandoffDomainCertificateStage = saasintegration.TargetHandoffDomainCertificateOperation
+const saasTargetDomainCertificateRoot = "saas-target-domain-certificates"
+
+const saasTargetHandoffDomainCertificateSetCheck = "site.saas-target-handoff-domain-certificate-set-check"
+
+const saasTargetHandoffDomainIngressInstall = saasintegration.TargetHandoffDomainIngressOperation
+const saasTargetHandoffDomainIngressObserve = saasintegration.TargetHandoffDomainIngressObserve

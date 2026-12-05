@@ -41,25 +41,6 @@
 .app-shell .sidebar nav a {
   min-height: 40px;
 }
-.sidebar-account {
-  display: block;
-  width: 100%;
-}
-.account-button {
-  display: flex;
-  justify-content: space-between;
-  width: 100%;
-  padding: 8px 12px;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-}
-.account-button span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .app-shell .sidebar-server {
   margin-top: 8px;
   padding-top: 8px;

@@ -40,6 +40,10 @@ func (a *App) BackupPanel(ctx context.Context) (model.Config, error) {
 	if err = a.Store.Snapshot(ctx, stage+"/opsview.db"); err != nil {
 		return nil, err
 	}
+	schema, err := dao.SnapshotSchema(ctx, filepath.Join(stage, "opsview.db"))
+	if err != nil {
+		return nil, err
+	}
 	archive, err := os.OpenFile(stage+"/panel.tar.gz", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return nil, err
@@ -121,7 +125,7 @@ func (a *App) BackupPanel(ctx context.Context) (model.Config, error) {
 			sums[name] = hex.EncodeToString(sum[:])
 		}
 		if err == nil {
-			raw, er := json.Marshal(model.Config{"formatVersion": 2, "opsviewVersion": version.Current, "schemaVersion": 6, "sha256": sums, "keyRequirement": "original master.key; executor backup.key kept separately", "managedRestore": "review-only"})
+			raw, er := json.Marshal(model.Config{"formatVersion": 2, "opsviewVersion": version.Current, "schemaVersion": schema, "sha256": sums, "keyRequirement": "original master.key; executor backup.key kept separately", "managedRestore": "review-only"})
 			if er == nil {
 				er = tw.WriteHeader(&tar.Header{Name: "manifest.json", Mode: 0600, Size: int64(len(raw)), Typeflag: tar.TypeReg})
 			}
@@ -318,7 +322,7 @@ func RestorePanel(data, artifact, destination string) error {
 			Schema int               `json:"schemaVersion"`
 			Hashes map[string]string `json:"sha256"`
 		}
-		if json.Unmarshal(data, &m) != nil || m.Format != 2 || m.Schema > 6 || len(m.Hashes) == 0 {
+		if json.Unmarshal(data, &m) != nil || m.Format != 2 || m.Schema < 0 || m.Schema > dao.PanelSchemaVersion || m.Hashes["opsview.db"] == "" {
 			return errors.New("备份清单版本不支持")
 		}
 		for name, want := range m.Hashes {
@@ -333,6 +337,13 @@ func RestorePanel(data, artifact, destination string) error {
 			if hex.EncodeToString(sum[:]) != want {
 				return errors.New("备份清单摘要不匹配")
 			}
+		}
+		actual, err := dao.SnapshotSchema(context.Background(), filepath.Join(stage, "opsview.db"))
+		// Earlier panel archives declared version 6 even after v7/v8
+		// migrations. Verify hashes and keep those archives restorable.
+		legacy := m.Schema == 6 && actual >= 6 && actual <= 8
+		if err != nil || actual != m.Schema && !legacy {
+			return errors.New("备份清单与数据库版本不一致")
 		}
 	}
 	_ = os.Remove(archive)

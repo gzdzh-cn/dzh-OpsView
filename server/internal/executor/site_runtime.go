@@ -165,6 +165,12 @@ func (e *Engine) enforceSiteExpiry(ctx context.Context) {
 			continue
 		}
 		_, _ = e.siteTraffic(r)
+		// The native SaaS runtime enforces its own published expiry. Legacy
+		// rendering would overwrite the verified managed entrance (including
+		// its 410 tombstone) and make the lifecycle journal impossible to use.
+		if r.Config.String("saasManagedRevision") != "" {
+			continue
+		}
 		if !siteExpired(r, time.Now()) && !r.Config.Bool("disabled") && !r.Config.Bool("expirySuspended") {
 			continue
 		}

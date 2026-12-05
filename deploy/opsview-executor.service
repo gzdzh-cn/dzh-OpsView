@@ -4,7 +4,8 @@ After=network.target docker.service
 [Service]
 Type=simple
 User=root
-Group=opsview
+# Private SaaS state must be root-owned. --group controls socket access.
+Group=root
 RuntimeDirectory=opsview
 RuntimeDirectoryMode=0750
 ExecStart=/opt/opsview/bin/opsview-executor --root /var/lib/opsview/managed --socket /run/opsview/executor.sock --group opsview

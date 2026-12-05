@@ -26,11 +26,12 @@ import (
 )
 
 type Controller struct {
-	App      *logic.App
-	DataDir  string
-	Public   fs.FS
-	auth     authState
-	accessMu sync.Mutex
+	App          *logic.App
+	DataDir      string
+	Public       fs.FS
+	auth         authState
+	accessMu     sync.Mutex
+	SaaSSettings SaaSSettings
 }
 
 func New(app *logic.App, data string, public fs.FS) *Controller {
@@ -71,6 +72,10 @@ func (c *Controller) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/passkeys/login-begin", func(w http.ResponseWriter, r *http.Request) { r.SetPathValue("step", "login-begin"); c.passkeys(w, r) })
 	mux.HandleFunc("POST /api/v1/auth/passkeys/login-finish", func(w http.ResponseWriter, r *http.Request) { r.SetPathValue("step", "login-finish"); c.passkeys(w, r) })
 	routes := map[string]http.HandlerFunc{
+		"GET /api/v1/settings/saas":              c.saasSettings,
+		"PUT /api/v1/settings/saas":              c.saasSettings,
+		"POST /api/v1/settings/saas/credentials": c.saasCredential,
+
 		"GET /api/v1/sites/runtime-users":          c.siteRuntimeUsers,
 		"POST /api/v1/sites/runtime-preview":       c.siteRuntimePreview,
 		"GET /api/v1/sites/provisions/{requestId}": c.siteProvisionStatus,

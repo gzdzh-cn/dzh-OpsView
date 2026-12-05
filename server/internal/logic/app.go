@@ -10,27 +10,48 @@ import (
 	"log"
 	"opsview/internal/dao"
 	"opsview/internal/model"
+	"opsview/internal/saasintegration"
 	"opsview/internal/scheduling"
 	"opsview/internal/security"
 	"opsview/internal/service"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 type App struct {
-	Store           *dao.Store
-	Executor        service.Executor
-	PanelDir        string
-	PanelConfigPath string
-	Root            string
-	Development     bool
-	cancel          context.CancelFunc
-	wg              sync.WaitGroup
-	taskMu          sync.Mutex
-	taskCancels     map[string]context.CancelFunc
-	schedule        *cron.Cron
-	scheduleMu      sync.Mutex
+	Store                              *dao.Store
+	Executor                           service.Executor
+	PanelDir                           string
+	PanelConfigPath                    string
+	Root                               string
+	Development                        bool
+	cancel                             context.CancelFunc
+	wg                                 sync.WaitGroup
+	taskMu                             sync.Mutex
+	saasProvisionPolicy                atomic.Pointer[saasProvisionPolicy]
+	saasActivationPolicy               atomic.Pointer[saasActivationPolicy]
+	saasReleaseReclaim                 atomic.Pointer[saasActivationPolicy]
+	saasDomainSwitchPolicy             atomic.Pointer[saasCertificatePolicy]
+	saasSiteAliasPolicy                atomic.Pointer[saasCertificatePolicy]
+	saasSitePolicy                     atomic.Pointer[saasActivationPolicy]
+	saasSiteLifecycle                  atomic.Pointer[saasActivationPolicy]
+	saasSiteSourceHandoff              atomic.Pointer[saasActivationPolicy]
+	saasCertificatePolicy              atomic.Pointer[saasCertificatePolicy]
+	saasRenewCertificatePolicy         atomic.Pointer[saasCertificatePolicy]
+	saasDatabaseGrantPolicy            atomic.Pointer[string]
+	saasDatabaseRotationPolicy         atomic.Pointer[string]
+	saasDatabaseBackupPolicy           atomic.Pointer[string]
+	saasDatabaseRecyclePolicy          atomic.Pointer[saasActivationPolicy]
+	saasDatabaseRestorePolicy          atomic.Pointer[saasActivationPolicy]
+	saasDatabasePurgePolicy            atomic.Pointer[saasActivationPolicy]
+	saasDatabaseMigrationPolicy        atomic.Pointer[saasActivationPolicy]
+	saasDatabaseMigrationCleanupPolicy atomic.Pointer[saasActivationPolicy]
+	saasImportCertificatePolicy        atomic.Pointer[saasCertificatePolicy]
+	taskCancels                        map[string]context.CancelFunc
+	schedule                           *cron.Cron
+	scheduleMu                         sync.Mutex
 }
 
 func (a *App) Start() {
@@ -133,28 +154,34 @@ func (a *App) ReloadSchedules() {
 		}
 		for _, db := range databases {
 			expires, err := time.Parse(time.RFC3339, db.Config.String("expiresAt"))
-			if db.Status == "recycled" && err == nil && time.Now().After(expires) {
+			if db.Status == "recycled" && db.Config.String("saasRecycleRequest") == "" && err == nil && time.Now().After(expires) {
 				_, _ = a.Store.Enqueue(model.Operation{Name: "dbadmin.purge", Resource: db, Params: model.Config{"confirmed": true}})
 			}
 		}
 	})
 	_, _ = a.schedule.AddFunc("17 * * * *", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
 		sites, err := a.Store.Resources("site")
 		if err != nil {
 			return
 		}
 		for _, site := range sites {
+			if ctx.Err() != nil {
+				return
+			}
 			if site.Config.String("certificateProvider") != "acme" {
 				continue
 			}
-			expires, err := time.Parse(time.RFC3339, site.Config.String("certificateExpires"))
-			threshold := 30 * 24 * time.Hour
-			if start, er := time.Parse(time.RFC3339, site.Config.String("certificateNotBefore")); er == nil && expires.Sub(start) > 0 && expires.Sub(start)/3 < threshold {
-				threshold = expires.Sub(start) / 3
+			now := time.Now()
+			if site.Config.String("saasManagedRevision") != "" {
+				_, _ = a.QueueSaaSScheduledRenewal(ctx, site, now)
+				continue
 			}
-			if err == nil && time.Until(expires) < threshold {
+			if certificateRenewalDue(site, now) {
 				_, _ = a.Queue(site, "renew", model.Config{})
 			}
+
 		}
 	})
 }
@@ -311,6 +338,75 @@ func (a *App) runNext(ctx context.Context) {
 			_ = a.Store.Set("task-log-truncated:"+t.ID, true)
 		}
 	}()
+	if op.Name == "site.saas-prepare" {
+		a.runSaaSPreparation(ctx, t, op, emit)
+		return
+	}
+	if op.Name == saasintegration.TargetHandoffDomainRuntimeInstall {
+		a.runSaaSTargetDomainRuntime(ctx, t, op, emit)
+		return
+	}
+	if op.Name == saasintegration.TargetHandoffDomainIngressOperation {
+		a.runSaaSTargetDomainIngress(ctx, t, op, emit)
+		return
+	}
+	if op.Name == saasintegration.TargetHandoffDomainCertificateOperation {
+		a.runSaaSTargetDomainCertificate(ctx, t, op, emit)
+		return
+	}
+	if op.Name == "site.saas-alias-change" {
+		a.runSaaSSiteAlias(ctx, t, op, emit)
+		return
+	}
+	if op.Name == "dbadmin.saas-grant-job" || op.Name == "dbadmin.saas-rotate-job" || op.Name == "dbadmin.saas-backup-job" || op.Name == "dbadmin.saas-recycle-job" || op.Name == "dbadmin.saas-restore-job" || op.Name == "dbadmin.saas-purge-job" || op.Name == "dbadmin.saas-migrate-job" || op.Name == "dbadmin.saas-migrate-cleanup-job" {
+		a.runSaaSDatabaseMutation(ctx, t, op, emit)
+		return
+	}
+	if op.Name == "site.saas-managed-activate" {
+		if op.Params.Bool("saasDomainSwitch") {
+			a.runSaaSDomainSwitch(ctx, t, op, emit)
+		} else {
+			a.runSaaSActivation(ctx, t, op, emit)
+		}
+		return
+	}
+	if op.Name == "site.saas-release-reclaim" {
+		a.runSaaSReleaseReclaim(ctx, t, op, emit)
+		return
+	}
+	if op.Name == "site.saas-recycle" || op.Name == "site.saas-recover" || op.Name == "site.saas-source-handoff" {
+		a.runSaaSSiteLifecycle(ctx, t, op, emit)
+		return
+	}
+	if op.Name == "site.saas-policy-apply" {
+		a.runSaaSSitePolicy(ctx, t, op, emit)
+		return
+	}
+	if op.Name == "site.saas-prepared-certificate" || op.Name == "site.saas-certificate-renewal" {
+		a.runSaaSCertificate(ctx, t, op, emit)
+		return
+	}
+	if op.Name == "site.certificate" || op.Name == "site.renew" {
+		managed, err := a.Store.SaaSPreparedTLS(ctx, op.Resource)
+		if err != nil || managed {
+			if err == nil {
+				var result model.Config
+				result, err = a.Executor.Execute(ctx, op, emit)
+				if err == nil {
+					err = a.Store.CompleteSaaSPreparedTLS(ctx, op.Resource, t.ID, result)
+				}
+			}
+			if err != nil {
+				const message = "证书操作未确认完成，请核对原任务和停用入口"
+				_ = a.Store.Finish(t.ID, "interrupted", message)
+				emit(message)
+			} else {
+				emit("证书已安装，站点保持停用并等待首次发布")
+			}
+			return
+		}
+	}
+
 	var data model.Config
 	if op.Name == "sites.delete" {
 		op.Params["resultKey"] = t.ID

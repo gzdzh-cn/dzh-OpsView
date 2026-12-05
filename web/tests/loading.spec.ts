@@ -62,8 +62,11 @@ test('same-route login immediately shows loading, never missing Nginx, without a
   await expect(
     page.getByRole('button', { name: 'loading.example.test', exact: true }),
   ).toBeVisible()
-  await page.locator('.sidebar-account button').hover()
+  await page.locator('.sidebar a[href="/"]').first().click()
+  await page.getByRole('button', { name: '账号菜单' }).click()
   await page.getByRole('menuitem', { name: '退出登录', exact: true }).click()
+  await expect(page.getByRole('button', { name: '进入控制台', exact: true })).toBeVisible()
+  await page.goto('/sites')
   await expect(page.getByRole('button', { name: '进入控制台', exact: true })).toBeVisible()
   const data = gate(),
     prefs = gate()

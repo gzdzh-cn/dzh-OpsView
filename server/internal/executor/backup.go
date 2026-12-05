@@ -35,6 +35,9 @@ func (e *Engine) backupUnlocked(ctx context.Context, op model.Operation, log fun
 	r := op.Resource
 	action := strings.TrimPrefix(op.Name, "backup.")
 	if stored, err := e.load(r.ID); err == nil && stored.Config.Bool("recycleOnly") {
+		if saasDatabasePrivateArchive(stored) {
+			return nil, errors.New("SaaS 专属库回收归档只能通过原站恢复流程管理")
+		}
 		r = stored
 		op.Resource = stored
 	}
@@ -215,86 +218,126 @@ func archiveDirectory(root, path string) error {
 	return archiveDirectoryOptions(context.Background(), root, path, nil)
 }
 func archiveDirectoryOptions(ctx context.Context, root, path string, excludes []string) error {
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-	gz := gzip.NewWriter(out)
-	tw := tar.NewWriter(gz)
-
 	scoped, err := os.OpenRoot(root)
 	if err != nil {
 		return err
 	}
 	defer scoped.Close()
-	estimated, err := preflightArchive(ctx, scoped, excludes, nil)
+	return archiveScopes(ctx, path, []archiveScope{{root: scoped, excludes: excludes}})
+}
+
+type archiveScope struct {
+	root     *os.Root
+	prefix   string
+	excludes []string
+}
+
+func archiveScopes(ctx context.Context, path string, scopes []archiveScope) error {
+	var estimated int64
+	for _, scope := range scopes {
+		if scope.prefix != "" {
+			if clean, err := archiveName(scope.prefix); err != nil || clean != scope.prefix {
+				return errors.New("备份目录前缀无效")
+			}
+		}
+		size, err := preflightArchive(ctx, scope.root, scope.excludes, nil)
+		if err != nil {
+			return err
+		}
+		if size > fileArchiveLimit-estimated {
+			return errors.New("归档超过 8 GiB 限制")
+		}
+		estimated += size
+	}
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
+	defer out.Close()
 	if err = ensureFileSpace(out, 3*estimated); err != nil {
 		return err
 	}
-	err = fs.WalkDir(scoped.FS(), ".", func(rel string, entry fs.DirEntry, walkErr error) error {
+	gz := gzip.NewWriter(out)
+	tw := tar.NewWriter(gz)
+	var size int64
+	var count int
+	for _, scope := range scopes {
+		if err := writeArchiveScope(ctx, tw, scope, &size, &count); err != nil {
+			return err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	if err := gz.Close(); err != nil {
+		return err
+	}
+	return out.Sync()
+}
+
+func writeArchiveScope(ctx context.Context, tw *tar.Writer, scope archiveScope, total *int64, count *int) error {
+	return fs.WalkDir(scope.root.FS(), ".", func(rel string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if rel == "." {
+		if rel == "." && scope.prefix == "" {
 			return nil
 		}
-		if archiveExcluded(rel, excludes) {
+		if rel != "." && archiveExcluded(rel, scope.excludes) {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		st, err := scoped.Lstat(rel)
+		st, err := scope.root.Lstat(rel)
 		if err != nil {
 			return err
 		}
 		if st.Mode()&os.ModeSymlink != 0 || (!st.IsDir() && !st.Mode().IsRegular()) {
 			return errors.New("备份目录含符号链接或特殊文件，请移除后重试")
 		}
+		*count += 1
+		if *count > 1000000 || st.Mode().IsRegular() && st.Size() > fileArchiveLimit-*total {
+			return errors.New("归档大小或条目超过限制")
+		}
 		var in *os.File
 		if st.Mode().IsRegular() {
-			in, err = scoped.Open(rel)
+			in, err = scope.root.Open(rel)
 			if err != nil {
 				return err
 			}
 			defer in.Close()
-			st, err = in.Stat()
+			opened, err := in.Stat()
 			if err != nil {
 				return err
 			}
-			if !st.Mode().IsRegular() {
+			if !opened.Mode().IsRegular() || !os.SameFile(st, opened) || st.Size() != opened.Size() {
 				return errors.New("备份期间文件类型发生变化")
 			}
+			*total += st.Size()
 		}
 		h, err := tar.FileInfoHeader(st, "")
 		if err != nil {
 			return err
 		}
-		h.Name = filepath.ToSlash(rel)
+		h.Name = filepath.ToSlash(filepath.Join(scope.prefix, rel))
 		if err = tw.WriteHeader(h); err != nil {
 			return err
 		}
 		if in != nil {
 			_, err = io.CopyN(tw, &contextReader{ctx: ctx, r: in}, st.Size())
+			if err == nil {
+				after, statErr := in.Stat()
+				if statErr != nil || after.Size() != st.Size() || !after.ModTime().Equal(st.ModTime()) {
+					return errors.New("备份期间文件内容发生变化")
+				}
+			}
 		}
 		return err
 	})
-	ce := tw.Close()
-	ge := gz.Close()
-	if err != nil {
-		return err
-	}
-	if ce != nil {
-		return ce
-	}
-	return ge
 }
 func (e *Engine) dumpDatabase(ctx context.Context, inst, target model.Resource, path string, log func(string)) error {
 	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)

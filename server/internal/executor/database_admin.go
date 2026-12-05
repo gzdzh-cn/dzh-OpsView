@@ -93,6 +93,9 @@ func (e *Engine) databaseAdmin(ctx context.Context, op model.Operation, log func
 	pg := sw == "postgresql"
 	p := op.Params
 	a := strings.TrimPrefix(op.Name, "dbadmin.")
+	if r.Kind == "database" && r.Config.String("saasRecycleRequest") != "" {
+		return nil, errors.New("SaaS 专属库已回收，请通过原站任务核对与恢复")
+	}
 	if r.Kind == "database" && r.Status == "recycled" && a != "restore" && a != "purge" {
 		return nil, errors.New("数据库已回收")
 	}
@@ -132,7 +135,7 @@ func (e *Engine) databaseAdmin(ctx context.Context, op model.Operation, log func
 					return nil, er
 				}
 			}
-			if db.Status != "recycled" {
+			if db.Status != "recycled" && db.Status != "purged" {
 				for _, actual := range rows {
 					if actual.String("name") != db.Name {
 						continue
@@ -149,7 +152,7 @@ func (e *Engine) databaseAdmin(ctx context.Context, op model.Operation, log func
 				}
 			}
 			changed = append(changed, db)
-			if b, er := e.load(db.Config.String("recycleBackupId")); er == nil {
+			if b, er := e.load(db.Config.String("recycleBackupId")); er == nil && !saasDatabasePrivateArchive(b) {
 				changed = append(changed, b)
 			}
 		}
@@ -175,8 +178,16 @@ func (e *Engine) databaseAdmin(ctx context.Context, op model.Operation, log func
 				continue
 			}
 			for _, known := range e.states() {
-				if known.Kind == "database" && known.Status != "recycled" && known.Name == v.String("name") && known.Config.String("instanceId") == i.ID {
-					return dbResult(known), nil
+				if known.Kind == "migration-source" && known.Name == v.String("name") && known.Config.String("instanceId") == i.ID {
+					return nil, errors.New("此库为已登记的 SaaS 迁库源库，请通过原迁移任务核对")
+				}
+				if known.Kind == "database" && known.Name == v.String("name") && known.Config.String("instanceId") == i.ID {
+					if known.Config.String("saasRecycleRequest") != "" {
+						return nil, errors.New("该库名仍由 SaaS 专属库登记保留")
+					}
+					if known.Status != "recycled" && known.Status != "purged" {
+						return dbResult(known), nil
+					}
 				}
 			}
 			if v.String("username") == "" {

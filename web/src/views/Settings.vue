@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useRoute, useRouter } from 'vue-router'
+import SaaSIntegrationSettings from '../components/SaaSIntegrationSettings.vue'
 import { usePageState } from '../composables/pageState'
 import LoadingContent from '../components/LoadingContent.vue'
 import SettingRow from '../components/SettingRow.vue'
@@ -251,13 +253,11 @@ const groupRevisions = ref<Record<string, number>>({}),
   securityMode = ref(''),
   mode = ref(''),
   confirmToken = ref('')
+const route = useRoute(), router = useRouter()
 const shownFields = computed(() =>
   fields.filter((f) =>
     tab.value === 'common'
-      ? ['refreshSeconds', 'siteDirectory', 'backupDirectory', 'sessionMinutes'].includes(f.key)
-      : tab.value === 'panel'
-        ? f.group === 'panel' && f.key !== 'refreshSeconds'
-        : f.group === tab.value,
+      ? f.group === 'panel' : f.group === tab.value,
   ),
 )
 function valueLabel(f: Field) {
@@ -432,13 +432,6 @@ const extraRows = computed(() => {
     link?: string
   }[] = []
   if (tab.value === 'common')
-    rows.push({
-      label: '管理员',
-      value: panel.auth.username || '—',
-      help: '修改后旧会话失效',
-      mode: 'username',
-    })
-  if (tab.value === 'panel')
     rows.push(
       {
         label: '面板访问',
@@ -449,16 +442,6 @@ const extraRows = computed(() => {
             : '正在加载…',
         help: runtimeError.value || '公网地址、IPv4/IPv6、端口及协议；120 秒连接确认',
         mode: 'runtime',
-      },
-      {
-        label: '安全入口',
-        value: runtimeReady.value
-          ? runtime.value.entry || '未开启'
-          : runtimeError.value
-            ? '读取失败'
-            : '正在加载…',
-        help: '8–64 位字母、数字、横线或下划线；留空关闭',
-        mode: 'entry',
       },
       {
         label: '面板证书',
@@ -472,16 +455,7 @@ const extraRows = computed(() => {
     )
   if (tab.value === 'security')
     rows.push(
-      {
-        label: '安全入口及来源',
-        value: runtimeReady.value
-          ? runtime.value.entry || '未设置安全入口'
-          : runtimeError.value
-            ? '读取失败'
-            : '正在加载…',
-        help: '安全入口、访问域名及 IP/CIDR 限制',
-        mode: 'runtime',
-      },
+      { label: '面板访问', value: '安全入口、访问域名及来源限制', link:'/settings?tab=common&section=access' },
       { label: '管理员用户名', value: panel.auth.username || '—', mode: 'username' },
       { label: '管理员密码', value: '已设置', mode: 'password' },
       {
@@ -641,12 +615,26 @@ async function backup() {
     if (!reads.signal.aborted) ElMessage.error(errorText(e))
   }
 }
-if (tab.value === 'appearance') tab.value = 'common'
+const validTabs = ['common','security','saas','notifications','backup']
+function selectURLTab(){
+  const raw=Array.isArray(route.query.tab)?route.query.tab[0]:route.query.tab
+  if(raw==='panel'||raw==='appearance'){
+    tab.value='common'
+    void router.replace({query:{...route.query,tab:'common'}})
+  }else if(raw&&validTabs.includes(raw))tab.value=raw
+  if(tab.value==='common'&&route.query.section==='access')openMode('runtime')
+}
+selectURLTab()
+watch(()=>route.fullPath,selectURLTab)
+function changeTab(value: string|number){
+  const name=String(value)
+  if(name!==route.query.tab)void router.push({query:{tab:name}})
+}
 onBeforeUnmount(cancelEdits)
 watch(tab, (value) => {
   cancelEdits()
   if (value === 'backup') void loadBackups()
-  if (['common', 'panel', 'security'].includes(value)) void loadRuntime()
+  if (['common'].includes(value)) void loadRuntime()
 })
 async function loadSettings() {
   settingsLoading.value = !settingsReady.value
@@ -666,14 +654,14 @@ async function loadSettings() {
 onMounted(() => {
   void loadSettings()
   if (tab.value === 'backup') void loadBackups()
-  if (['common', 'panel', 'security'].includes(tab.value)) void loadRuntime()
+  if (['common'].includes(tab.value)) void loadRuntime()
 })
 </script>
 <template>
-  <el-tabs v-model="tab" class="panel-tabs">
+  <el-tabs v-model="tab" class="panel-tabs" @tab-change="changeTab">
     <el-tab-pane label="常用设置" name="common" />
-    <el-tab-pane label="面板设置" name="panel" />
     <el-tab-pane label="安全设置" name="security" />
+    <el-tab-pane label="SaaS 配置" name="saas" />
     <el-tab-pane label="告警通知" name="notifications" />
     <el-tab-pane label="备份恢复" name="backup" />
   </el-tabs>
@@ -687,12 +675,13 @@ onMounted(() => {
     <a :href="accessConfirmURL()" target="_blank" rel="noopener">重新打开并确认</a>
   </el-alert>
   <NotificationManager v-if="tab === 'notifications'" />
+  <SaaSIntegrationSettings v-else-if="tab === 'saas'" />
   <template v-else>
     <el-alert v-if="settingsError" :title="settingsError" type="error" :closable="false">
       <el-button link @click="loadSettings">重试</el-button>
     </el-alert>
     <el-alert
-      v-if="runtimeError && ['common', 'panel', 'security'].includes(tab)"
+      v-if="runtimeError && ['common'].includes(tab)"
       :title="runtimeError"
       type="error"
       :closable="false"
@@ -861,7 +850,7 @@ onMounted(() => {
             />
           </template>
           <template #action>
-            <router-link v-if="row.link" :to="row.link">计划任务</router-link>
+            <router-link v-if="row.link" :to="row.link">{{ row.link.startsWith('/settings') ? '前往设置' : '计划任务' }}</router-link>
             <el-button
               v-else
               link

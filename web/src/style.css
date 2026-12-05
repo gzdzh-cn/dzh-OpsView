@@ -297,8 +297,17 @@ svg {
   display: flex;
   gap: 9px;
   align-items: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   font-size: 11px;
   cursor: pointer;
+}
+.profile:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
 }
 .avatar {
   display: flex;
@@ -1589,6 +1598,11 @@ svg {
   }
   .server-chip {
     display: none;
+  }
+  .profile {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
   }
   .profile > span:last-child {
     display: none;

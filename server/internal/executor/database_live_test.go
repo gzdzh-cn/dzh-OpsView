@@ -21,11 +21,15 @@ import (
 // Disposable containers only. No discovery of or connection to existing services.
 func liveDatabase(t *testing.T, software, image string, modes ...string) (*Engine, model.Resource) {
 	t.Helper()
+	return liveDatabaseWithID(t, software, image, "dbtest-"+security.ID(), modes...)
+}
+
+func liveDatabaseWithID(t *testing.T, software, image, id string, modes ...string) (*Engine, model.Resource) {
+	t.Helper()
 	if os.Getenv("OPSVIEW_DATABASE_INTEGRATION") != "1" {
 		t.Skip("set OPSVIEW_DATABASE_INTEGRATION=1 for disposable Docker integration")
 	}
 	e, _, _ := softwareFixture(t)
-	id := "dbtest-" + security.ID()
 	r := model.Resource{ID: id, Kind: "instance", Name: id, Status: "ready", Config: model.Config{"software": software, "version": "8.4.8", "mode": "native", "catalogId": "test", "password": "isolated-test-password-2026"}}
 	if len(modes) > 0 {
 		r.Config["mode"] = modes[0]
