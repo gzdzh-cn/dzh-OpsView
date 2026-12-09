@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,9 +10,7 @@ import (
 	"opsview/internal/logic"
 	"opsview/internal/model"
 	"opsview/internal/security"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -117,18 +116,13 @@ func (e *Engine) system(ctx context.Context, op model.Operation, log func(string
 		if state.String("status") != "not_installed" {
 			return nil, fmt.Errorf("仅可在未安装 Docker 时执行安装：%s", state.String("reason"))
 		}
-		if err := run(ctx, log, "", []string{"DEBIAN_FRONTEND=noninteractive"}, nil, "apt-get", "update"); err != nil {
-			return nil, fmt.Errorf("更新软件包索引失败：%w", err)
-		}
-		if err := run(ctx, log, "", []string{"DEBIAN_FRONTEND=noninteractive"}, nil, "apt-get", "install", "-y", "ca-certificates", "curl"); err != nil {
-			return nil, fmt.Errorf("安装 Docker 软件源依赖失败：%w", err)
-		}
 		release := parseRelease(readText("/etc/os-release"))
 		osID := release["ID"]
 		codename := release["VERSION_CODENAME"]
 		if osID != "ubuntu" && osID != "debian" || !logic.Name.MatchString(codename) {
 			return nil, errors.New("系统发行标识无效")
 		}
+		log("下载 Docker 官方签名密钥并准备软件源")
 		keyURL := "https://download.docker.com/linux/" + osID + "/gpg"
 		req, err := http.NewRequestWithContext(ctx, "GET", keyURL, nil)
 		if err != nil {
@@ -142,18 +136,18 @@ func (e *Engine) system(ctx context.Context, op model.Operation, log func(string
 		if res.StatusCode != 200 {
 			return nil, fmt.Errorf("Docker 签名密钥下载失败：%d", res.StatusCode)
 		}
-		keyPath := "/etc/apt/keyrings/opsview-docker.asc"
-		if err = os.MkdirAll(filepath.Dir(keyPath), 0755); err != nil {
-			return nil, err
+		var key bytes.Buffer
+		if err = security.Copy(&key, res.Body, 64<<10); err != nil {
+			return nil, fmt.Errorf("读取 Docker 签名密钥失败：%w", err)
 		}
-		file, err := os.OpenFile(keyPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
-		if err != nil {
-			return nil, err
+		if !bytes.HasPrefix(bytes.TrimSpace(key.Bytes()), []byte("-----BEGIN PGP PUBLIC KEY BLOCK-----")) {
+			return nil, errors.New("Docker 软件源返回的签名密钥格式无效")
 		}
-		err = security.Copy(file, res.Body, 64<<10)
-		file.Close()
-		if err != nil {
-			return nil, err
+		// The executor's umask would make a directly created file unreadable
+		// by _apt. Replace the managed source even after a failed earlier setup.
+		keyPath := "/usr/share/keyrings/opsview-docker.asc"
+		if err = security.WriteAtomic(keyPath, key.Bytes(), 0644); err != nil {
+			return nil, fmt.Errorf("保存 Docker 签名密钥失败：%w", err)
 		}
 		source := fmt.Sprintf("Types: deb\nURIs: https://download.docker.com/linux/%s\nSuites: %s\nComponents: stable\nArchitectures: amd64\nSigned-By: %s\n", osID, codename, keyPath)
 		if err = security.WriteAtomic("/etc/apt/sources.list.d/opsview-docker.sources", []byte(source), 0644); err != nil {
@@ -163,7 +157,7 @@ func (e *Engine) system(ctx context.Context, op model.Operation, log func(string
 			return nil, fmt.Errorf("更新软件包索引失败：%w", err)
 		}
 		if err = run(ctx, log, "", []string{"DEBIAN_FRONTEND=noninteractive"}, nil, "apt-get", "install", "-y", "docker-ce", "docker-ce-cli", "containerd.io", "docker-buildx-plugin", "docker-compose-plugin"); err != nil {
-			return nil, fmt.Errorf("安装 Docker Engine 与 Compose失败：%w", err)
+			return nil, fmt.Errorf("安装 Docker Engine 与 Compose 失败：%w", err)
 		}
 		if err = run(ctx, log, "", nil, nil, "systemctl", "enable", "--now", "docker.service"); err != nil {
 			return nil, fmt.Errorf("安装后启动 Docker 服务失败：%w", err)
