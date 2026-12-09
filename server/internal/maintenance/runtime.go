@@ -49,11 +49,10 @@ func Runtime(args []string) error {
 		fmt.Println(c.Port)
 	case "health-url":
 		fmt.Println(c.LocalHealthURL())
-	case "check-repair-data":
-		if err := checkRepairData(); err != nil {
-			return err
-		}
+	case "check-repair-overrides":
 		return checkRepairOverrides()
+	case "check-repair-data":
+		return checkRepairData()
 	case "check-overrides":
 		return CheckOverrides()
 	case "summary":
@@ -127,7 +126,34 @@ func checkRepairData() error {
 	if err != nil {
 		return errors.New("面板密钥损坏")
 	}
-	db, err := sql.Open("sqlite", "file:/var/lib/opsview/panel/opsview.db?mode=ro&_pragma=busy_timeout(5000)")
+	// SQLite can create WAL sidecar files even on a read-only connection.
+	// Check a private copy of the stopped panel's database as root.
+	snapshot, err := os.MkdirTemp("", "opsview-repair-check-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(snapshot)
+	const database = "opsview.db"
+	for _, name := range []string{database, database + "-wal"} {
+		src, err := os.Open(filepath.Join("/var/lib/opsview/panel", name))
+		if name != database && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		dst, err := os.OpenFile(filepath.Join(snapshot, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			src.Close()
+			return err
+		}
+		_, err = io.Copy(dst, src)
+		src.Close()
+		if err = errors.Join(err, dst.Close()); err != nil {
+			return err
+		}
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(snapshot, database)+"?mode=ro&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return err
 	}

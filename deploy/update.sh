@@ -35,14 +35,15 @@ flock -w 5 9 || deploy_error '其他进程正在修改面板访问设置，请�
 for pending in /var/lib/opsview/managed/firewall-admin/pending.json /var/lib/opsview/managed/firewall-admin/feature-pending.json /var/lib/opsview/managed/firewall-mode.json /var/lib/opsview/managed/ssh-pending.json; do
  [ ! -e "$pending" ] || deploy_error "安全修改等待确认或回退：$pending。请先处理事务；防火墙可执行 ov firewall status。"
 done
-if $repair; then
-  "$release_root/bin/opsview" runtime-config check-repair-data
-fi
 stage_start 5 预检及备份现有服务
 ensure_dependencies
 check_ov_conflict
 # The release binary understands legacy ExecStart; never remove the user's drop-ins.
-if ! $repair; then "$release_root/bin/opsview" runtime-config check-overrides; fi
+if $repair; then
+  "$release_root/bin/opsview" runtime-config check-repair-overrides
+else
+  "$release_root/bin/opsview" runtime-config check-overrides
+fi
 backup_root="/var/lib/opsview/updates/$(date -u +%Y%m%dT%H%M%SZ)-$$"
 install -d -m 0700 "$backup_root"
 backup_complete=false
@@ -85,6 +86,7 @@ for unit in "${units[@]}"; do
   fi
   systemctl stop "$unit"
 done
+if $repair; then "$release_root/bin/opsview" runtime-config check-repair-data; fi
 cp -a /var/lib/opsview/panel "$backup_root/panel"
 if [ -e /opt/opsview/bin ]; then cp -a /opt/opsview/bin "$backup_root/bin"; fi
 install -d -m 0700 "$backup_root/units"
