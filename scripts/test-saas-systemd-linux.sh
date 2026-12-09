@@ -115,7 +115,17 @@ if [ "${OPSVIEW_SAAS_SYSTEMD_MYSQL:-0}" = 1 ]; then
     saas_mysql_args+=(-e "OPSVIEW_TEST_MYSQL_HANDOFF_TARGET_PASSWORD=$saas_handoff_mysql_password")
   fi
 fi
-if ! docker exec ${saas_mysql_args[@]+"${saas_mysql_args[@]}"} -e "OPSVIEW_SAAS_FOREIGN_CLIENT_FIXTURE=$saas_foreign_client" -e OPSVIEW_SAAS_TEST_PAIRED_PUBLISH="${OPSVIEW_SAAS_TEST_PAIRED_PUBLISH:-0}" -e "OPSVIEW_SAAS_MANAGED_CDN_FIXTURE=$saas_managed_cdn_fixture" -e OPSVIEW_SAAS_TEST_DOMAIN_PREPARE_MYSQL="${OPSVIEW_SAAS_TEST_DOMAIN_PREPARE_MYSQL:-0}" -e OPSVIEW_SAAS_TEST_DOMAIN_SWITCH="${OPSVIEW_SAAS_TEST_DOMAIN_SWITCH:-0}" -e OPSVIEW_SAAS_TEST_LIVE_MYSQL_SITE="${OPSVIEW_SAAS_TEST_LIVE_MYSQL_SITE:-0}" -e OPSVIEW_SAAS_TEST_DETACH="${OPSVIEW_SAAS_TEST_DETACH:-0}" -e OPSVIEW_SAAS_TEST_LOST_TREE="${OPSVIEW_SAAS_TEST_LOST_TREE:-0}" -e OPSVIEW_SAAS_TEST_SOURCE_DOMAIN_SEAL="${OPSVIEW_SAAS_TEST_SOURCE_DOMAIN_SEAL:-0}" -e OPSVIEW_SAAS_TEST_SOURCE_HANDOFF="${OPSVIEW_SAAS_TEST_SOURCE_HANDOFF:-0}" -e OPSVIEW_SAAS_SITE_SYSTEMD_FIXTURE=isolated-container -e OPSVIEW_SAAS_NGINX_TEST_BINARY=/usr/sbin/nginx \
+saas_bound_args=()
+if [ "${OPSVIEW_SAAS_TEST_BOUND_PAIRING:-0}" = 1 ]; then
+  [ "$saas_foreign_client" = 1 ] && [ "${OPSVIEW_SAAS_TEST_PAIRED_PUBLISH:-0}" = 1 ]
+  saas_bound_args+=(-e OPSVIEW_SAAS_TEST_BOUND_PAIRING=1)
+fi
+if [ -n "${OPSVIEW_SAAS_TEST_CADDY_BINARY:-}" ]; then
+  docker cp "$OPSVIEW_SAAS_TEST_CADDY_BINARY" "$saas_systemd_container:/tmp/caddy-fixture"
+  docker exec "$saas_systemd_container" chmod 0755 /tmp/caddy-fixture
+  saas_bound_args+=(-e OPSVIEW_TEST_SYSTEM_CADDY=/tmp/caddy-fixture)
+fi
+if ! docker exec ${saas_mysql_args[@]+"${saas_mysql_args[@]}"} ${saas_bound_args[@]+"${saas_bound_args[@]}"} -e "OPSVIEW_SAAS_FOREIGN_CLIENT_FIXTURE=$saas_foreign_client" -e OPSVIEW_SAAS_TEST_PAIRED_PUBLISH="${OPSVIEW_SAAS_TEST_PAIRED_PUBLISH:-0}" -e "OPSVIEW_SAAS_MANAGED_CDN_FIXTURE=$saas_managed_cdn_fixture" -e OPSVIEW_SAAS_TEST_DOMAIN_PREPARE_MYSQL="${OPSVIEW_SAAS_TEST_DOMAIN_PREPARE_MYSQL:-0}" -e OPSVIEW_SAAS_TEST_DOMAIN_SWITCH="${OPSVIEW_SAAS_TEST_DOMAIN_SWITCH:-0}" -e OPSVIEW_SAAS_TEST_LIVE_MYSQL_SITE="${OPSVIEW_SAAS_TEST_LIVE_MYSQL_SITE:-0}" -e OPSVIEW_SAAS_TEST_DETACH="${OPSVIEW_SAAS_TEST_DETACH:-0}" -e OPSVIEW_SAAS_TEST_LOST_TREE="${OPSVIEW_SAAS_TEST_LOST_TREE:-0}" -e OPSVIEW_SAAS_TEST_SOURCE_DOMAIN_SEAL="${OPSVIEW_SAAS_TEST_SOURCE_DOMAIN_SEAL:-0}" -e OPSVIEW_SAAS_TEST_SOURCE_HANDOFF="${OPSVIEW_SAAS_TEST_SOURCE_HANDOFF:-0}" -e OPSVIEW_SAAS_SITE_SYSTEMD_FIXTURE=isolated-container -e OPSVIEW_SAAS_NGINX_TEST_BINARY=/usr/sbin/nginx \
   "$saas_systemd_container" /fixture/executor.test -test.v -test.run "$saas_systemd_test"; then
   if [ -n "$saas_systemd_mysql" ]; then docker logs --tail 25 "$saas_systemd_mysql"; fi
   if [ -n "$saas_handoff_mysql_target" ]; then docker logs --tail 25 "$saas_handoff_mysql_target"; fi

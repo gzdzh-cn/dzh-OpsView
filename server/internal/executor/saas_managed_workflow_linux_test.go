@@ -632,6 +632,7 @@ func TestSaaSManagedWorkflowSystemd(t *testing.T) {
 		mysqlHandoff.setGrant = func(enabled bool) { allowMySQLHandoff = enabled; writePolicy(true) }
 	}
 	writePolicy(true)
+	boundPairing := os.Getenv("OPSVIEW_SAAS_TEST_BOUND_PAIRING") == "1"
 	var paired *saasintegration.Enrollment
 	if os.Getenv("OPSVIEW_SAAS_TEST_PAIRED_PUBLISH") == "1" {
 		if fixtureNode != "" || publicFixture || acme == "" || os.Getenv("OPSVIEW_SAAS_FOREIGN_CLIENT_FIXTURE") != "1" {
@@ -645,6 +646,9 @@ func TestSaaSManagedWorkflowSystemd(t *testing.T) {
 		}
 		if err := paired.SetServerIdentity(cert); err != nil {
 			t.Fatal(err)
+		}
+		if boundPairing {
+			paired.EnableBoundPairing()
 		}
 		allow = paired.PolicyPath()
 	}
@@ -792,6 +796,7 @@ func TestSaaSManagedWorkflowSystemd(t *testing.T) {
 		cfg.EnableDatabaseMigrationCleanup, cfg.DatabaseMigrationCleanup, cfg.DatabaseMigrationCleanupPreflight = true, store.SaaSDedicatedDatabaseMigrationCleanup, app.PreflightSaaSDatabaseMigrationCleanup
 	}
 	if acme != "" {
+		cfg.UsePanelACME = boundPairing
 		cfg.EnablePreparedCertificates = true
 		cfg.ACMEContact = contact
 		cfg.ACMETermsAccepted = true
@@ -871,7 +876,10 @@ func TestSaaSManagedWorkflowSystemd(t *testing.T) {
 			"SAAS_MANAGED_NODE="+node, "SAAS_MANAGED_DOMAIN="+domain, "SAAS_MANAGED_CA="+ca,
 			"SAAS_MANAGED_INGRESS_CA="+caForVerification, "SAAS_MANAGED_SERVER_CERT="+cert,
 			"SAAS_MANAGED_MACHINE_CERT="+filepath.Join(p, "machine.crt"), "SAAS_MANAGED_MACHINE_KEY="+filepath.Join(p, "machine.key"))
-		if paired != nil {
+		if boundPairing && paired != nil {
+			dir := startSaaSBoundWorkflowFixture(t, ctx, paired, srv, store, contact)
+			cmd.Env = append(cmd.Env, "SAAS_MANAGED_BOUND_DIR="+dir)
+		} else if paired != nil {
 			view, err := paired.View()
 			if err != nil {
 				t.Fatal(err)

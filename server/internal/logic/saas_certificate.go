@@ -214,8 +214,14 @@ func (b *SaaSPreparedCertificates) Cancel(ctx context.Context, key saasintegrati
 }
 
 func (b *SaaSPreparedCertificates) Continue(ctx context.Context, key saasintegration.ActivationKey, resource string, grant saasintegration.ProvisionGrant, ip string, authorize func() bool) (saasintegration.CertificateReceipt, error) {
-	if b.App.certificatePolicy(b.Renew, b.Import) == nil {
+	policy := b.App.certificatePolicy(b.Renew, b.Import)
+	if policy == nil {
 		return saasintegration.CertificateReceipt{}, saasintegration.ErrActivationDenied
+	}
+	if !b.Import {
+		if _, err := b.App.saasACMEContact(policy.Allowlist, key.Principal, policy.Contact); err != nil {
+			return saasintegration.CertificateReceipt{}, err
+		}
 	}
 	return b.App.Store.ContinueSaaSCertificate(ctx, key, resource, b.Renew || b.Import, b.Import, grant, ip, authorize)
 }

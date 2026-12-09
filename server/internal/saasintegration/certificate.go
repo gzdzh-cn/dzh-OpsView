@@ -253,6 +253,8 @@ func serveCertificateTask(cfg Config, node string, w http.ResponseWriter, r *htt
 	}
 	if err != nil {
 		switch {
+		case errors.Is(err, ErrACMEEmailRequired), errors.Is(err, ErrACMETermsRequired):
+			writeActivationError(w, err)
 		case errors.Is(err, ErrActivationMissing):
 			failure(w, http.StatusNotFound, "CERTIFICATE_NOT_FOUND")
 		case errors.Is(err, ErrActivationConflict):
