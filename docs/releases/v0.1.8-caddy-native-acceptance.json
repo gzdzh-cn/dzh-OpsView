@@ -1,0 +1,258 @@
+{
+  "softwareTag": "software-caddy-v0.1.8",
+  "commit": "bd8c0cd7e5392adac8a8c5c5fcd900004d386c40",
+  "reports": [
+    {
+      "architecture": "amd64",
+      "binaryVerified": true,
+      "buildPrefix": "/var/lib/opsview/fast-acceptance/instances/05f80a2787a0b7b2f4d27db0ecea783e/runtime",
+      "catalogId": "caddy-2.11.9",
+      "liveVersionSwitchVerified": true,
+      "official": false,
+      "protocolVerified": true,
+      "recipeRevision": "3",
+      "runtimePackages": [
+        "ca-certificates"
+      ],
+      "runtimeVerified": true,
+      "sha256": "d97b0023e5aee7907ce27961a2e0cf12505667c716c563075196a61f69f6d21c",
+      "software": "caddy",
+      "switchPackageSHA256": "c61d6e2a4d95489660dd2a39309ef69af93e00f6301e229cfdc17e66c71b730d",
+      "system": "ubuntu:22.04",
+      "systemdVerified": true,
+      "verifiedAt": "2026-12-09T09:58:17Z",
+      "version": "2.11.9"
+    },
+    {
+      "architecture": "amd64",
+      "binaryVerified": true,
+      "buildPrefix": "/var/lib/opsview/fast-acceptance/instances/87e775dd4d89d97ed294b4e89b6b59b3/runtime",
+      "catalogId": "caddy-2.10.2",
+      "liveVersionSwitchVerified": true,
+      "official": false,
+      "protocolVerified": true,
+      "recipeRevision": "5",
+      "runtimePackages": [
+        "ca-certificates"
+      ],
+      "runtimeVerified": true,
+      "sha256": "526635aa8f91cc45025352019e8a61a0d931ada4f83c16c7baa22e53fd76bf99",
+      "software": "caddy",
+      "switchPackageSHA256": "d48557ab3bd0964a301fcc6e11d5c377a47794d14a5ecdd72bed146f4bcfa6f4",
+      "system": "ubuntu:22.04",
+      "systemdVerified": true,
+      "verifiedAt": "2026-12-09T09:58:15Z",
+      "version": "2.10.2"
+    },
+    {
+      "architecture": "amd64",
+      "binaryVerified": true,
+      "buildPrefix": "/var/lib/opsview/fast-acceptance/instances/a8dcec01997983f6c45638867ca9be97/runtime",
+      "catalogId": "caddy-2.10.2",
+      "liveVersionSwitchVerified": true,
+      "official": false,
+      "protocolVerified": true,
+      "recipeRevision": "5",
+      "runtimePackages": [
+        "ca-certificates"
+      ],
+      "runtimeVerified": true,
+      "sha256": "5cef20e49c4180dac785ec05ce27f83a9586bc6ea155a0571f7c53665ade5495",
+      "software": "caddy",
+      "switchPackageSHA256": "6381a36c1e1534f07bd299414f1d07076b19d19870292f2203c815124793e5bb",
+      "system": "debian:13",
+      "systemdVerified": true,
+      "verifiedAt": "2026-12-09T09:54:33Z",
+      "version": "2.10.2"
+    },
+    {
+      "architecture": "amd64",
+      "binaryVerified": true,
+      "buildPrefix": "/var/lib/opsview/fast-acceptance/instances/2118ca46c4d7f5822cf344c76cfb8a02/runtime",
+      "catalogId": "caddy-2.9.1",
+      "liveVersionSwitchVerified": true,
+      "official": false,
+      "protocolVerified": true,
+      "recipeRevision": "5",
+      "runtimePackages": [
+        "ca-certificates"
+      ],
+      "runtimeVerified": true,
+      "sha256": "e2be7eeec95dc9109e6ec81f86c9e9166ecda3b4d1314e0607f93f2faa7f88d3",
+      "software": "caddy",
+      "switchPackageSHA256": "bf4e92b486aac5dc3714c735559aac11fdd4e368882f43b4ab676049cc65615d",
+      "system": "ubuntu:22.04",
+      "systemdVerified": true,
+      "verifiedAt": "2026-12-09T09:56:10Z",
+      "version": "2.9.1"
+    },
+    {
+      "architecture": "amd64",
+      "binaryVerified": true,
+      "buildPrefix": "/var/lib/opsview/fast-acceptance/instances/9be679c9f7ed92e8f2e59c67f383feff/runtime",
+      "catalogId": "caddy-2.11.9",
+      "liveVersionSwitchVerified": true,
+      "official": false,
+      "protocolVerified": true,
+      "recipeRevision": "3",
+      "runtimePackages": [
+        "ca-certificates"
+      ],
+      "runtimeVerified": true,
+      "sha256": "b778b8dfb7e78d171e101ea4cf5d127334b1e6901d91e89aa966b617baeb3902",
+      "software": "caddy",
+      "switchPackageSHA256": "dadcc3bc0523e91acebac4ed38912f7cbd07c1ca4c3d3f10e22c0a5f4fbc1df3",
+      "system": "ubuntu:24.04",
+      "systemdVerified": true,
+      "verifiedAt": "2026-12-09T09:56:22Z",
+      "version": "2.11.9"
+    },
+    {
+      "architecture": "amd64",
+      "binaryVerified": true,
+      "buildPrefix": "/var/lib/opsview/fast-acceptance/instances/cc23d719a68688b7c51d89d50c9449db/runtime",
+      "catalogId": "caddy-2.9.1",
+      "liveVersionSwitchVerified": true,
+      "official": false,
+      "protocolVerified": true,
+      "recipeRevision": "5",
+      "runtimePackages": [
+        "ca-certificates"
+      ],
+      "runtimeVerified": true,
+      "sha256": "84373976e780f7508a9a7b81b43ef2d4ad639b93019fe4cc1c30b962d61539a6",
+      "software": "caddy",
+      "switchPackageSHA256": "fce991bdc61e21e4c8f1579e0382de49094a1fe7ef31edb540d76a6d7097745b",
+      "system": "ubuntu:24.04",
+      "systemdVerified": true,
+      "verifiedAt": "2026-12-09T09:57:18Z",
+      "version": "2.9.1"
+    },
+    {
+      "architecture": "amd64",
+      "binaryVerified": true,
+      "buildPrefix": "/var/lib/opsview/fast-acceptance/instances/1dd7ce0dfc760afd451ec823d473b6ae/runtime",
+      "catalogId": "caddy-2.10.2",
+      "liveVersionSwitchVerified": true,
+      "official": false,
+      "protocolVerified": true,
+      "recipeRevision": "5",
+      "runtimePackages": [
+        "ca-certificates"
+      ],
+      "runtimeVerified": true,
+      "sha256": "19a1b305d0b3a9d347c9eebc8c04622ed3e60940620532bf40100895794f8c87",
+      "software": "caddy",
+      "switchPackageSHA256": "fce991bdc61e21e4c8f1579e0382de49094a1fe7ef31edb540d76a6d7097745b",
+      "system": "ubuntu:24.04",
+      "systemdVerified": true,
+      "verifiedAt": "2026-12-09T09:57:19Z",
+      "version": "2.10.2"
+    },
+    {
+      "architecture": "amd64",
+      "binaryVerified": true,
+      "buildPrefix": "/var/lib/opsview/fast-acceptance/instances/79148ade6330f7b9cf81357e8dc94481/runtime",
+      "catalogId": "caddy-2.9.1",
+      "liveVersionSwitchVerified": true,
+      "official": false,
+      "protocolVerified": true,
+      "recipeRevision": "5",
+      "runtimePackages": [
+        "ca-certificates"
+      ],
+      "runtimeVerified": true,
+      "sha256": "faced5f4eb4ea4b4d7447d6a8bc8f18e69ebc36fe202491bd90fbc6ccc964158",
+      "software": "caddy",
+      "switchPackageSHA256": "f89e5ca2a76e4624faf93ed9979648f50164fad2401662069e3be9f6527a85a8",
+      "system": "debian:13",
+      "systemdVerified": true,
+      "verifiedAt": "2026-12-09T09:53:25Z",
+      "version": "2.9.1"
+    },
+    {
+      "architecture": "amd64",
+      "binaryVerified": true,
+      "buildPrefix": "/var/lib/opsview/fast-acceptance/instances/123858a60d286c6eb6ef9511a39210b9/runtime",
+      "catalogId": "caddy-2.11.9",
+      "liveVersionSwitchVerified": true,
+      "official": false,
+      "protocolVerified": true,
+      "recipeRevision": "3",
+      "runtimePackages": [
+        "ca-certificates"
+      ],
+      "runtimeVerified": true,
+      "sha256": "8b4c29cf573566c9f4caa87222e6efce4ff97fa6ffd5271efaceea430c2283d8",
+      "software": "caddy",
+      "switchPackageSHA256": "5b5e6dd6532ea1e1d5b9b99ed65dbcdd4d5aeb89364a737a6706d7569c4d8eb9",
+      "system": "debian:12",
+      "systemdVerified": true,
+      "verifiedAt": "2026-12-09T09:54:40Z",
+      "version": "2.11.9"
+    },
+    {
+      "architecture": "amd64",
+      "binaryVerified": true,
+      "buildPrefix": "/var/lib/opsview/fast-acceptance/instances/6ac1951bdcbdf2a0ab1415624d8a1d9e/runtime",
+      "catalogId": "caddy-2.10.2",
+      "liveVersionSwitchVerified": true,
+      "official": false,
+      "protocolVerified": true,
+      "recipeRevision": "5",
+      "runtimePackages": [
+        "ca-certificates"
+      ],
+      "runtimeVerified": true,
+      "sha256": "ca738bbd1b85aff0d0b10b776c6d68fa7a69906ec0234499a7b96182e2803645",
+      "software": "caddy",
+      "switchPackageSHA256": "537be5c2f02f26d6733ae546668140b7492adf96d879f83e01b052170fcd8231",
+      "system": "debian:12",
+      "systemdVerified": true,
+      "verifiedAt": "2026-12-09T09:54:43Z",
+      "version": "2.10.2"
+    },
+    {
+      "architecture": "amd64",
+      "binaryVerified": true,
+      "buildPrefix": "/var/lib/opsview/fast-acceptance/instances/d79dd175fb182a376481e3c3006cdf1c/runtime",
+      "catalogId": "caddy-2.11.9",
+      "liveVersionSwitchVerified": true,
+      "official": false,
+      "protocolVerified": true,
+      "recipeRevision": "3",
+      "runtimePackages": [
+        "ca-certificates"
+      ],
+      "runtimeVerified": true,
+      "sha256": "8b4c29cf573566c9f4caa87222e6efce4ff97fa6ffd5271efaceea430c2283d8",
+      "software": "caddy",
+      "switchPackageSHA256": "5b5e6dd6532ea1e1d5b9b99ed65dbcdd4d5aeb89364a737a6706d7569c4d8eb9",
+      "system": "debian:13",
+      "systemdVerified": true,
+      "verifiedAt": "2026-12-09T09:54:42Z",
+      "version": "2.11.9"
+    },
+    {
+      "architecture": "amd64",
+      "binaryVerified": true,
+      "buildPrefix": "/var/lib/opsview/fast-acceptance/instances/25cc6a0d571c856caa5c5c7c10c59319/runtime",
+      "catalogId": "caddy-2.9.1",
+      "liveVersionSwitchVerified": true,
+      "official": false,
+      "protocolVerified": true,
+      "recipeRevision": "5",
+      "runtimePackages": [
+        "ca-certificates"
+      ],
+      "runtimeVerified": true,
+      "sha256": "78c487591ed357eb1efd09e4a258e25949019fc5e3b2ce5d818972e1c309293f",
+      "software": "caddy",
+      "switchPackageSHA256": "ca8d58889f39fc8dbc96f08d7d43c8c73316d178a600830728e2739999428a99",
+      "system": "debian:12",
+      "systemdVerified": true,
+      "verifiedAt": "2026-12-09T09:53:09Z",
+      "version": "2.9.1"
+    }
+  ]
+}
