@@ -85,8 +85,9 @@ func TestLinuxPanelUninstall(t *testing.T) {
 	command("/opt/opsview/bin/opsview", "admin-init") // Newly generated test credentials remain in memory only.
 	command("systemctl", "daemon-reload")
 	command("systemctl", "enable", "--now", executorUnit, panelUnit)
+	healthURL := strings.TrimSpace(string(command("/opt/opsview/bin/opsview", "runtime-config", "health-url")))
 	for i := 0; i < 60; i++ {
-		if err := HealthForTest(); err == nil {
+		if err := checkUninstallPanelHealth(healthURL); err == nil {
 			break
 		}
 		if i == 59 {
@@ -317,10 +318,10 @@ print('PTY uninstall succeeded')
 	t.Log("real CLI/systemd uninstall passed; MySQL/PostgreSQL/Redis data restarted; owned container removed; volume/source/site/external container retained")
 }
 
-func HealthForTest() error {
+func checkUninstallPanelHealth(healthURL string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	b, err := exec.CommandContext(ctx, "curl", "--silent", "--fail", "--insecure", "https://127.0.0.1:18790/api/v1/health").Output()
+	b, err := exec.CommandContext(ctx, "curl", "--silent", "--fail", "--insecure", healthURL).Output()
 	if err != nil {
 		return err
 	}
