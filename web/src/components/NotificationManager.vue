@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ToolbarSearch from './ToolbarSearch.vue'
+import { usePageState } from '../composables/pageState'
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { usePageQuery } from '../composables/pageQuery'
@@ -127,6 +129,7 @@ async function test(row: Resource) {
     if (tab.value === 'records') void records.load(true)
   }
 }
+const search = usePageState(() => 'notification-query:' + tab.value, '')
 </script>
 <template>
   <div class="surface notification-manager">
@@ -139,7 +142,7 @@ async function test(row: Resource) {
       <el-button v-if="tab !== 'records'" type="primary" @click="edit()">
         {{ tab === 'rules' ? '添加告警规则' : '添加通知渠道' }}
       </el-button>
-      <el-button v-else @click="records.load(true)">重新加载记录</el-button>
+      <ToolbarSearch v-model="search" label="搜索告警通知" :loading="active.busy.value" @refresh="active.load(true)" />
     </div>
     <el-alert v-if="active.error.value" :title="active.error.value" type="error" :closable="false">
       <el-button link @click="active.load(true)">重试</el-button>
@@ -149,7 +152,7 @@ async function test(row: Resource) {
         v-if="tab !== 'records'"
         :rows="active.data.value"
         :state-key="'notification-' + tab"
-        searchable
+        :search-query="search"
       >
         <el-table-column prop="name" label="名称" min-width="180" />
         <el-table-column label="类型" min-width="150">
@@ -179,7 +182,7 @@ async function test(row: Resource) {
           </template>
         </el-table-column>
       </DataList>
-      <DataList v-else :rows="records.data.value" state-key="notification-records" searchable>
+      <DataList v-else :rows="records.data.value" state-key="notification-records" :search-query="search">
         <el-table-column prop="title" label="摘要" min-width="180" />
         <el-table-column label="结果" width="100">
           <template #default="{ row }">{{ states[row.state] || row.state }}</template>

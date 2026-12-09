@@ -160,9 +160,6 @@ func dockerLocalState(ctx context.Context) (status, reason string) {
 	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	unit, err := output(probe, "systemctl", "show", "--no-pager", "--property=LoadState,ActiveState", "docker.service")
-	if err != nil {
-		return "error", "无法核对 Docker 系统服务，请检查 systemd 后重新检测"
-	}
 	var load, active string
 	for _, line := range strings.Split(unit, "\n") {
 		key, value, _ := strings.Cut(line, "=")
@@ -172,6 +169,9 @@ func dockerLocalState(ctx context.Context) (status, reason string) {
 		case "ActiveState":
 			active = value
 		}
+	}
+	if err != nil && load != "not-found" {
+		return "error", "无法核对 Docker 系统服务，请检查 systemd 后重新检测"
 	}
 	_, daemonErr := exec.LookPath("dockerd")
 	switch load {

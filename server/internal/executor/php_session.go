@@ -108,8 +108,8 @@ func (e *Engine) phpSession(ctx context.Context, r model.Resource, p model.Confi
 		}
 	case "redis":
 		inst, er := e.load(p.String("instanceId"))
-		if er != nil || inst.Config.String("software") != "redis" || inst.Config.String("mode") != "native" {
-			return nil, errors.New("请选择受管原生 Redis 实例")
+		if er != nil || inst.Config.String("software") != "redis" || inst.Config.String("mode") != "native" || !inst.Installed() {
+			return nil, errors.New("请选择已安装的受管原生 Redis 实例")
 		}
 		if _, er = e.redisCommand(ctx, inst, "PING"); er != nil {
 			return nil, er

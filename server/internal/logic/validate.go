@@ -203,3 +203,14 @@ func ValidateNginxAdvanced(text string) error {
 	}
 	return nil
 }
+
+func ValidateInstancePassword(config model.Config) error {
+	switch config.String("software") {
+	case "mysql", "postgresql", "redis":
+		password := config.String("password")
+		if len(password) < 12 || len(password) > 128 || strings.ContainsAny(password, "\x00\r\n") {
+			return errors.New("数据库管理员密码须为 12–128 个 UTF-8 字节，不能包含 NUL 或换行")
+		}
+	}
+	return nil
+}

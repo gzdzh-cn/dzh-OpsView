@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ToolbarSearch from './ToolbarSearch.vue'
+
 import { computed, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { usePanel } from '../stores/panel'
@@ -306,22 +308,18 @@ function more(command: string) {
           <el-option value="enabled" label="已启用" />
           <el-option value="paused" label="已暂停" />
         </el-select>
-        <el-input
-          v-model="search"
-          clearable
-          placeholder="搜索任务、分类或目标"
-          aria-label="搜索任务"
-        />
+
       </div>
       <span class="form-help" :title="data.serverTime">
         服务器时区：{{ data.timezone || '—' }} {{ data.zone }}
       </span>
+      <ToolbarSearch v-model="search" label="搜索计划任务" placeholder="搜索任务、分类或目标" :loading="reading" @refresh="load(true)" />
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false">
       <el-button link @click="load(true)">重试</el-button>
     </el-alert>
     <LoadingContent :busy="reading || panel.pending.resources" :ready="hasData && panel.hasData.resources">
-      <DataList :rows="rows" state-key="schedules" @selection-change="selected = $event">
+      <DataList :rows="rows" state-key="schedules" :filter-key="search" @selection-change="selected = $event">
         <el-table-column type="selection" width="40" />
         <el-table-column label="任务名称" min-width="160">
           <template #default="{ row }">

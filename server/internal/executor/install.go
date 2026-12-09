@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"opsview/internal/catalog"
+	"opsview/internal/logic"
 	"opsview/internal/model"
 	"opsview/internal/security"
 	"os"
@@ -33,8 +34,8 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 		if r.Config.Bool("stageRuntime") {
 			return nil, errors.New("禁止外部设置暂存安装参数")
 		}
-		if r.Status == "error" || r.Status == "uninstalled" || r.Config.Bool("retainedData") {
-			return nil, errors.New("请先卸载并清理保留记录后，再新建实例安装")
+		if r.Installed() || r.Status == "uninstalled" || r.Config.Bool("retainedData") {
+			return nil, errors.New("实例已安装或保留数据")
 		}
 		if r.Config.String("mode") != "native" {
 			return nil, errors.New("软件市场仅支持原生安装")
@@ -57,22 +58,20 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		if previous, err := e.load(r.ID); err == nil {
-			if previous.Config.Bool("installationIncomplete") {
-				return nil, errors.New("此实例安装未完成；请先卸载服务（保留现场数据），再新建实例安装，禁止覆盖残留目录")
-			}
-			return nil, errors.New("实例已安装，请使用启动或重启操作")
-		}
 		r.Name = entry.Software + "-" + entry.Version
 		if !e.allowUnverifiedNative {
 			if reason := catalog.InstallationReason(entry, r.Config.String("mode"), r.Config.String("installMethod"), hostSystem()); reason != "" {
 				return nil, errors.New(reason)
 			}
 		}
-		if (entry.Software == "mysql" || entry.Software == "postgresql" || entry.Software == "redis") && (len(r.Config.String("password")) < 12 || strings.ContainsAny(r.Config.String("password"), "\x00\r\n")) {
-			return nil, errors.New("数据库管理员密码至少 12 位且不得包含换行")
+		r.Config["software"] = entry.Software
+		if err := logic.ValidateInstancePassword(r.Config); err != nil {
+			return nil, err
 		}
 		for _, other := range e.states() {
+			if other.ID == r.ID {
+				continue
+			}
 			if other.Kind == "instance" && other.Config.String("software") == entry.Software && other.Config.String("version") == entry.Version {
 				return nil, errors.New("该软件的准确版本已存在")
 			}
@@ -99,6 +98,10 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 			return nil, err
 		}
 		var err error
+		base := filepath.Join(e.Root, "instances", r.ID)
+		if err = e.archiveIncompleteInstallation(ctx, r, base, log); err != nil {
+			return nil, err
+		}
 		if !r.Config.Bool("deferStart") && entry.Software != "nodejs" {
 			conn, er := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(r.Config.Int("port"))))
 			if er != nil {
@@ -124,13 +127,9 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 		r.Config["version"] = entry.Version
 		r.Config["catalogId"] = entry.ID
 		r.Config["bind"] = "127.0.0.1"
-		base := filepath.Join(e.Root, "instances", r.ID)
-		if err = prepareInstanceLayout(base); err != nil {
-			return nil, err
-		}
-
 		log("环境预检通过，开始安装 " + entry.Software + " " + entry.Version)
 		r.Status = "installing"
+		r.Config["installationIncomplete"] = true
 		if err = e.save(r); err != nil {
 			return nil, err
 		}
@@ -138,10 +137,14 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 			if retErr != nil {
 				r.Status = "error"
 				r.Config["installationIncomplete"] = true
+				delete(r.Config, "installedAt")
 				_ = e.save(r)
-				log("安装未完成，已保留现场；请卸载服务并保留数据，再新建实例重试")
+				log("安装未完成，已保留现场，可在插件市场再次安装")
 			}
 		}()
+		if err = prepareInstanceLayout(base); err != nil {
+			return nil, err
+		}
 		if r.Config.String("mode") == "docker" {
 			err = e.installContainer(ctx, r, entry, base, log)
 		} else {
@@ -165,22 +168,15 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 			r.Status = "stopped"
 			log("实例已安装并保持停止；可在设置中启动服务或切换入口")
 		}
-		if err = e.save(r); err != nil {
-			return nil, err
-		}
-		if persisted, er := e.load(r.ID); er == nil {
-			if v, ok := persisted.Config["statusPort"]; ok {
-				r.Config["statusPort"] = v
-			}
-		}
-		_ = e.save(r)
-		result := model.Config{"software": entry.Software, "version": entry.Version, "bind": "127.0.0.1", "runtimeStatus": r.Status, "installedAt": time.Now().UTC().Format(time.RFC3339), "statusPort": r.Config["statusPort"], "installMethod": r.Config["installMethod"]}
+		delete(r.Config, "installationIncomplete")
+		r.Config["installedAt"] = time.Now().UTC().Format(time.RFC3339)
+		result := model.Config{"software": entry.Software, "version": entry.Version, "bind": "127.0.0.1", "runtimeStatus": r.Status, "installedAt": r.Config["installedAt"], "statusPort": r.Config["statusPort"], "installMethod": r.Config["installMethod"]}
 		if entry.Software == "nodejs" {
 			result["executablePath"] = base + "/runtime/bin/node"
 			r.Config["executablePath"] = result["executablePath"]
-			if err = e.save(r); err != nil {
-				return nil, err
-			}
+		}
+		if err = e.save(r); err != nil {
+			return nil, err
 		}
 		return result, nil
 	}
@@ -504,11 +500,16 @@ func (e *Engine) installNative(ctx context.Context, r model.Resource, entry cata
 			return err
 		}
 		password := r.Config.String("password")
-		if len(password) < 12 {
-			return errors.New("数据库管理员密码至少 12 位")
-		}
+		client := runtimePath + "/bin/mysql"
+		connection := []string{"--no-defaults", "--default-character-set=utf8mb4", "--protocol=TCP", "-h127.0.0.1", "-P" + strconv.Itoa(r.Config.Int("port")), "-uroot"}
 		sql := "ALTER USER 'root'@'localhost' IDENTIFIED BY " + sqlLiteral(password) + ";"
-		return run(ctx, log, "", nil, strings.NewReader(sql), runtimePath+"/bin/mysql", "--protocol=TCP", "-h127.0.0.1", "-P"+strconv.Itoa(r.Config.Int("port")), "-uroot")
+		if err = run(ctx, log, "", nil, strings.NewReader(sql), client, connection...); err != nil {
+			return fmt.Errorf("设置 MySQL 管理员密码失败：%w", err)
+		}
+		if err = run(ctx, log, "", []string{"MYSQL_PWD=" + password}, strings.NewReader("DO 1;"), client, connection...); err != nil {
+			return fmt.Errorf("MySQL 管理员登录核验失败：%w", err)
+		}
+		return nil
 	}
 	return errors.New("不支持的原生安装配方")
 }

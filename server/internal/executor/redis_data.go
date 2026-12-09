@@ -97,6 +97,9 @@ func (e *Engine) redisConnect(ctx context.Context, i model.Resource, db int) (*r
 	if i.Kind != "instance" || i.Config.String("software") != "redis" || i.Config.Int("port") < 1 || i.Config.Int("port") > 65535 || db < 0 || db > 65535 {
 		return nil, errors.New("Redis 实例或逻辑库无效")
 	}
+	if !i.Installed() {
+		return nil, errors.New("请先完成 Redis 实例安装")
+	}
 	conn, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(i.Config.Int("port"))))
 	if err != nil {
 		return nil, errors.New("Redis 连接失败，请检查实例状态和本机发布端口")

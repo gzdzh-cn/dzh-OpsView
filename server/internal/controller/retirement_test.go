@@ -25,7 +25,7 @@ func TestApplicationMutationsRetiredAndInstanceNamesGenerated(t *testing.T) {
 	if _, err := c.App.Store.Resource(app.ID); err != nil {
 		t.Fatal("retired service metadata deleted", err)
 	}
-	body := map[string]any{"kind": "instance", "name": "ignored-name", "config": map[string]any{"catalogId": "mysql-8.4.8", "mode": "docker", "port": 3306}}
+	body := map[string]any{"kind": "instance", "name": "ignored-name", "config": map[string]any{"catalogId": "mysql-8.4.8", "mode": "docker", "port": 3306, "password": "fixture-password"}}
 	if w := request(h, "POST", "/api/v1/resources", body, cookie, csrf, ""); w.Code != 400 {
 		t.Fatal("new Docker install accepted", w.Code, w.Body.String())
 	}

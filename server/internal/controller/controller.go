@@ -85,6 +85,7 @@ func (c *Controller) Handler() http.Handler {
 		"POST /api/v1/sites/delete-preview":        c.siteDeletePreview,
 		"POST /api/v1/sites/delete":                c.submitSiteDelete,
 		"GET /api/v1/sites/delete-tasks/{id}":      c.siteDeleteResult,
+		"POST /api/v1/instances/install":           c.installInstance,
 		"POST /api/v1/sites":                       c.createSite, "POST /api/v1/sites/{id}/settings": c.saveSiteSettings, "POST /api/v1/sites/{id}/provision": c.retrySite, "GET /api/v1/site-categories": c.siteCategories, "POST /api/v1/site-categories": c.siteCategories,
 		"GET /api/v1/backups/archives": c.archives, "POST /api/v1/backups/archives/{action}": c.archives, "GET /api/v1/backups/download": c.archiveDownload, "PUT /api/v1/backups/upload": c.uploadArchive,
 		"GET /api/v1/auth/passkeys/{step}": c.passkeys, "POST /api/v1/auth/passkeys/{step}": c.passkeys,
@@ -351,6 +352,14 @@ func (c *Controller) validate(res *model.Resource) error {
 			res.Config["installMethod"] = "source"
 			if catalog.InstallationReason(entry, "native", "binary", catalogSystem()) == "" {
 				res.Config["installMethod"] = "binary"
+			}
+		}
+		if res.ID == "" {
+			for _, key := range []string{"installedAt", "installationIncomplete", "retainedData"} {
+				delete(res.Config, key)
+			}
+			if err := logic.ValidateInstancePassword(res.Config); err != nil {
+				return err
 			}
 		}
 		if res.Config.String("mode") == "native" && entry.Source == "" {
@@ -783,6 +792,9 @@ func (c *Controller) systemAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res := model.Resource{ID: "system-" + action, Kind: "system", Name: "system"}
+	if action == "install-docker" || action == "start-docker" {
+		res.ID = "system-docker"
+	}
 	t, e := c.App.Store.Enqueue(model.Operation{Name: "system." + action, Resource: res, Params: p})
 	if e != nil {
 		fail(w, 409, e.Error())

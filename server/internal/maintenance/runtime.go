@@ -1,14 +1,20 @@
 package maintenance
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"opsview/internal/dao"
 	"opsview/internal/runtimeconfig"
 	"opsview/internal/security"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
 )
 
 // Runtime is the small deployment-script interface. Credentials enter only via stdin.
@@ -43,6 +49,11 @@ func Runtime(args []string) error {
 		fmt.Println(c.Port)
 	case "health-url":
 		fmt.Println(c.LocalHealthURL())
+	case "check-repair-data":
+		if err := checkRepairData(); err != nil {
+			return err
+		}
+		return checkRepairOverrides()
 	case "check-overrides":
 		return CheckOverrides()
 	case "summary":
@@ -92,4 +103,85 @@ func initOptions(c runtimeconfig.Config, args []string, fresh bool) (runtimeconf
 		}
 	}
 	return c, c.Validate()
+}
+
+func checkRepairData() error {
+	for _, path := range []string{runtimeconfig.Path, "/var/lib/opsview/panel/opsview.db", "/var/lib/opsview/panel/master.key", "/var/lib/opsview/managed/executor.key"} {
+		st, err := os.Lstat(path)
+		if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+			return fmt.Errorf("缺少可用的标准版面板数据：%s", path)
+		}
+	}
+	b, err := os.ReadFile("/var/lib/opsview/managed/executor.key")
+	if err != nil {
+		return err
+	}
+	if _, err = security.VaultFromKey(b); err != nil {
+		return errors.New("执行器密钥损坏")
+	}
+	b, err = os.ReadFile("/var/lib/opsview/panel/master.key")
+	if err != nil {
+		return err
+	}
+	vault, err := security.VaultFromKey(b)
+	if err != nil {
+		return errors.New("面板密钥损坏")
+	}
+	db, err := sql.Open("sqlite", "file:/var/lib/opsview/panel/opsview.db?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var result string
+	if err = db.QueryRow("PRAGMA quick_check(1)").Scan(&result); err != nil || result != "ok" {
+		return errors.New("面板数据库完整性检查失败")
+	}
+	var admin map[string]any
+	if err := (&dao.Store{DB: db, Vault: vault}).Setting("admin", &admin); err != nil || admin["username"] == nil {
+		return errors.New("无法使用现有密钥读取管理员记录")
+	}
+	return nil
+}
+
+func checkRepairOverrides() error {
+	for _, unit := range []string{panelUnit, executorUnit} {
+		b, err := exec.Command("systemctl", "show", unit, "--property=LoadState,FragmentPath,DropInPaths,ExecStart").Output()
+		if err != nil && !strings.Contains(string(b), "LoadState=not-found") {
+			return fmt.Errorf("无法确认服务单元归属：%s", unit)
+		}
+		properties := map[string]string{}
+		for _, line := range strings.Split(string(b), "\n") {
+			key, value, found := strings.Cut(line, "=")
+			if found {
+				properties[key] = value
+			}
+		}
+		if path := properties["FragmentPath"]; path != "" && path != "/etc/systemd/system/"+unit {
+			return fmt.Errorf("现有服务使用非标准单元路径：%s", path)
+		}
+		if execStart := properties["ExecStart"]; execStart != "" {
+			expected := "/opt/opsview/bin/opsview-executor "
+			if unit == panelUnit {
+				expected = "/opt/opsview/bin/opsview serve --config /etc/opsview/panel.json"
+			}
+			if !strings.Contains(execStart, expected) {
+				return fmt.Errorf("现有启动命令不属于标准安装：%s", unit)
+			}
+		}
+		paths := strings.Fields(properties["DropInPaths"])
+		local, err := filepath.Glob("/etc/systemd/system/" + unit + ".d/*.conf")
+		if err != nil {
+			return err
+		}
+		for _, path := range append(paths, local...) {
+			content, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if regexp.MustCompile(`(?m)^\s*ExecStart\s*=`).Match(content) {
+				return fmt.Errorf("systemd 启动覆盖与标准安装冲突：%s", path)
+			}
+		}
+	}
+	return nil
 }

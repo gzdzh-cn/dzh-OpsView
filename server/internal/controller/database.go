@@ -46,7 +46,7 @@ func (c *Controller) databases(w http.ResponseWriter, r *http.Request) {
 		if recycled {
 			db.Config["availableActions"] = []string{"restore", "purge"}
 		}
-		if i.ID == "" {
+		if !i.Installed() {
 			db.Config["availableActions"] = []string{}
 		}
 		out = append(out, db)
@@ -88,6 +88,14 @@ func (c *Controller) databaseOperation(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, model.Config{"ok": true})
 		return
 	}
+	instance := resource
+	if resource.Kind == "database" {
+		instance, err = c.App.Store.Resource(resource.Config.String("instanceId"))
+	}
+	if err != nil || instance.Kind != "instance" || !instance.Installed() {
+		fail(w, 409, "请先完成数据库实例安装")
+		return
+	}
 	reads := map[string]bool{"inventory": true, "tables": true, "structure": true, "permissions": true, "capabilities": true}
 	writes := map[string]bool{"adopt": true, "password": true, "grant": true, "maintain": true, "recycle": true, "restore": true, "purge": true, "access": true}
 	if reads[operation] && r.Method == "GET" {
@@ -125,6 +133,10 @@ func (c *Controller) redisOperation(w http.ResponseWriter, r *http.Request) {
 	resource, err := c.App.Store.Resource(r.PathValue("id"))
 	if err != nil || resource.Kind != "instance" || resource.Config.String("software") != "redis" {
 		fail(w, 404, "Redis 实例不存在")
+		return
+	}
+	if !resource.Installed() {
+		fail(w, 409, "请先完成 Redis 实例安装")
 		return
 	}
 	op := r.PathValue("operation")

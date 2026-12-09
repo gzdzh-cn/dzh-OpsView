@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ToolbarSearch from '../components/ToolbarSearch.vue'
+import { isInstalled } from '../lib/installation'
 import { copyOrSelect } from '../lib/clipboard'
 import LoadingContent from '../components/LoadingContent.vue'
 import DialogActions from '../components/DialogActions.vue'
@@ -23,7 +25,7 @@ const instanceId = usePageState(() => 'instance:' + tab.value, ''),
 const instances = computed(() =>
   panel
     .kind('instance')
-    .filter((i) => i.config.software === tab.value && i.status !== 'uninstalled'),
+    .filter((i) => i.config.software === tab.value && isInstalled(i)),
 )
 watch(
   instances,
@@ -356,8 +358,6 @@ async function batchBackup() {
 </script>
 <template>
   <section class="surface databases-page">
-    <div class="page-toolbar">
-      <div class="page-toolbar-left">
         <div class="tab-bar" role="tablist" aria-label="数据库类型">
           <button
             v-for="[key, label] in [
@@ -374,44 +374,6 @@ async function batchBackup() {
             {{ label }}
           </button>
         </div>
-        <el-select
-          v-if="instances.length"
-          v-model="instanceId"
-          aria-label="数据库实例"
-          style="width: 270px"
-        >
-          <el-option
-            v-for="i in instances"
-            :key="i.id"
-            :value="i.id"
-            :label="`${i.name} · ${i.config.version} · :${i.config.port} · ${i.status}`"
-          />
-        </el-select>
-      </div>
-      <div v-if="instance" class="page-toolbar-right">
-        <template v-if="tab !== 'redis'">
-          <el-button type="primary" @click="create = true">添加数据库</el-button>
-          <el-button @click="open('sync')">同步数据库</el-button>
-          <el-button :disabled="!rows.length" @click="newBackup(rows[0])">备份计划</el-button>
-        </template>
-        <el-dropdown
-          @command="(cmd: string) => (cmd === 'settings' ? (settings = true) : open(cmd))"
-        >
-          <el-button>更多</el-button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="settings">实例设置</el-dropdown-item>
-              <el-dropdown-item v-if="tab !== 'redis'" command="password">
-                管理员密码
-              </el-dropdown-item>
-              <el-dropdown-item command="connect">连接信息</el-dropdown-item>
-              <el-dropdown-item v-if="tab !== 'redis'" command="trash">回收站</el-dropdown-item>
-              <el-dropdown-item v-else command="backup">实例备份</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </div>
-    </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <LoadingContent :busy="panel.pending.resources" :ready="panel.hasData.resources">
       <el-empty v-if="!instance" description="尚未安装对应数据库实例">
@@ -434,19 +396,81 @@ async function batchBackup() {
         >
           <el-button link @click="capability.load(true)">重新连接</el-button>
         </el-alert>
-        <RedisData v-if="tab === 'redis'" :key="instanceId" :instance="instance" />
+        <RedisData v-if="tab === 'redis'" :key="instanceId" :instance="instance">
+                  <el-select
+          v-if="instances.length"
+          v-model="instanceId"
+          aria-label="数据库实例"
+          style="width: min(100%, 270px)"
+        >
+          <el-option
+            v-for="i in instances"
+            :key="i.id"
+            :value="i.id"
+            :label="`${i.name} · ${i.config.version} · :${i.config.port} · ${i.status}`"
+          />
+        </el-select>
+        <el-dropdown
+          @command="(cmd: string) => (cmd === 'settings' ? (settings = true) : open(cmd))"
+        >
+          <el-button>更多</el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="settings">实例设置</el-dropdown-item>
+              <el-dropdown-item v-if="tab !== 'redis'" command="password">
+                管理员密码
+              </el-dropdown-item>
+              <el-dropdown-item command="connect">连接信息</el-dropdown-item>
+              <el-dropdown-item v-if="tab !== 'redis'" command="trash">回收站</el-dropdown-item>
+              <el-dropdown-item v-else command="backup">实例备份</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+
+        </RedisData>
         <template v-else>
           <div class="page-toolbar">
-            <el-input
-              v-model="search"
-              aria-label="搜索数据库"
-              placeholder="数据库名 / 用户名 / 备注"
-              clearable
-              style="max-width: 300px"
-            />
-            <el-button v-if="selected.length" :loading="busy" @click="batchBackup">
-              备份所选 {{ selected.length }} 项
-            </el-button>
+            <div class="page-toolbar-left">
+        <el-select
+          v-if="instances.length"
+          v-model="instanceId"
+          aria-label="数据库实例"
+          style="width: min(100%, 270px)"
+        >
+          <el-option
+            v-for="i in instances"
+            :key="i.id"
+            :value="i.id"
+            :label="`${i.name} · ${i.config.version} · :${i.config.port} · ${i.status}`"
+          />
+        </el-select>
+        <template v-if="tab !== 'redis'">
+          <el-button type="primary" @click="create = true">添加数据库</el-button>
+          <el-button @click="open('sync')">同步数据库</el-button>
+          <el-button :disabled="!rows.length" @click="newBackup(rows[0])">备份计划</el-button>
+        </template>
+        <el-dropdown
+          @command="(cmd: string) => (cmd === 'settings' ? (settings = true) : open(cmd))"
+        >
+          <el-button>更多</el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="settings">实例设置</el-dropdown-item>
+              <el-dropdown-item v-if="tab !== 'redis'" command="password">
+                管理员密码
+              </el-dropdown-item>
+              <el-dropdown-item command="connect">连接信息</el-dropdown-item>
+              <el-dropdown-item v-if="tab !== 'redis'" command="trash">回收站</el-dropdown-item>
+              <el-dropdown-item v-else command="backup">实例备份</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+
+              <el-button v-if="selected.length" :loading="busy" @click="batchBackup">
+                备份所选 {{ selected.length }} 项
+              </el-button>
+            </div>
+            <ToolbarSearch v-model="search" label="搜索数据库列表" placeholder="数据库名 / 用户名 / 备注" :loading="list.busy.value" @refresh="refresh" />
           </div>
           <el-alert
             v-if="list.error.value"
@@ -459,6 +483,7 @@ async function batchBackup() {
           <LoadingContent :busy="list.busy.value" :ready="list.hasData.value">
             <DataList
               :rows="rows"
+              :filter-key="search"
               :state-key="`databases:${tab}:${instanceId}`"
               @selection-change="(v: Resource[]) => (selected = v)"
             >

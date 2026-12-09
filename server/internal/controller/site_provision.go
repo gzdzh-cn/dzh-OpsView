@@ -59,7 +59,7 @@ func (c *Controller) bindSite(r *model.Resource) error {
 		return errors.New("需要唯一受管 Web 入口；请先安装，或合并清理历史多实例")
 	}
 	i := candidates[0]
-	if i.Config.Bool("installationIncomplete") || (i.Status != "ready" && i.Status != "running" && i.Status != "stopped") {
+	if !i.Installed() {
 		return errors.New("Web 入口尚未完成安装，请检查实例")
 	}
 	if _, err := logic.SiteBindings(r.Config, i.Config.Int("port")); err != nil {

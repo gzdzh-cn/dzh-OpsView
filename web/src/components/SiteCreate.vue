@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isInstalled } from '../lib/installation'
 import AppDialog from './AppDialog.vue'
 import SiteRuntimeFields from './SiteRuntimeFields.vue'
 const runtimeFields = ref<InstanceType<typeof SiteRuntimeFields>>()
@@ -43,6 +44,7 @@ const database = ref<Config>({
 const databaseInstances = computed(() =>
   panel
     .kind('instance')
+    .filter(isInstalled)
     .filter(
       (r) =>
         ['mysql', 'postgresql'].includes(r.config.software) &&
@@ -145,6 +147,7 @@ const nameChanged = ref(false),
 const instances = computed(() =>
   panel
     .kind('instance')
+    .filter(isInstalled)
     .filter(
       (r) =>
         ['nginx', 'caddy'].includes(r.config.software) &&
@@ -154,6 +157,7 @@ const instances = computed(() =>
 const php = computed(() =>
   panel
     .kind('instance')
+    .filter(isInstalled)
     .filter(
       (r) =>
         r.config.software === 'php' &&

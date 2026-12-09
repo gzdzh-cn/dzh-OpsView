@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ToolbarSearch from './ToolbarSearch.vue'
+import { usePageState } from '../composables/pageState'
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, post, action, getCSRF, date, size, errorText, type Config } from '../lib/api'
@@ -36,6 +38,7 @@ onBeforeUnmount(() => {
   reads.abort()
   request.value?.abort()
 })
+const search = usePageState('backup-records:toolbar-query', '')
 async function load() {
   const seq = ++sequence
   busy.value = !hasData.value
@@ -240,14 +243,14 @@ async function send() {
       <div class="page-toolbar-left">
         <el-button type="primary" @click="backup">备份面板</el-button>
         <el-button @click="upload = true">上传归档</el-button>
-        <el-button @click="load">刷新记录</el-button>
       </div>
+      <ToolbarSearch v-model="search" label="搜索备份记录" :loading="busy" @refresh="load" />
     </div>
     <el-alert v-if="error" :title="error" type="warning" :closable="false">
       <el-button link @click="load">重试</el-button>
     </el-alert>
     <LoadingContent :busy="busy" :ready="hasData">
-      <DataList :rows="rows" state-key="backup-records" searchable>
+      <DataList :rows="rows" state-key="backup-records" :search-query="search">
         <el-table-column prop="targetName" label="对象" min-width="130" />
         <el-table-column label="类型" width="100">
           <template #default="{ row }">{{ backupKinds[row.kind] || row.kind }}</template>

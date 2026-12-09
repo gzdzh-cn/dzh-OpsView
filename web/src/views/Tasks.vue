@@ -146,8 +146,9 @@ async function cancelInstall(id: string) {
   </div>
   <section class="surface">
     <div class="page-toolbar">
-      <h3>任务记录</h3>
-      <el-select v-model="filter" style="width: 140px" size="small">
+      <div class="page-toolbar-left">
+        <h3>任务记录</h3>
+        <el-select v-model="filter" aria-label="任务状态" style="width: 140px" size="small">
         <el-option label="全部状态" value="all" />
         <el-option
           v-for="s in ['queued', 'running', 'succeeded', 'failed', 'interrupted', 'cancelled']"
@@ -164,7 +165,11 @@ async function cancelInstall(id: string) {
           "
           :value="s"
         />
-      </el-select>
+        </el-select>
+      </div>
+      <div class="page-toolbar-right">
+        <el-button :loading="panel.pending.tasks" @click="panel.refresh(['tasks'])">刷新</el-button>
+      </div>
     </div>
     <LoadingContent :busy="panel.pending.tasks" :ready="panel.hasData.tasks">
       <DataList

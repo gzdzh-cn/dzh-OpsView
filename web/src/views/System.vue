@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ToolbarSearch from '../components/ToolbarSearch.vue'
+
 import { usePageState } from '../composables/pageState'
 import { usePageQuery } from '../composables/pageQuery'
 import LoadingContent from '../components/LoadingContent.vue'
@@ -10,6 +12,7 @@ import { ElMessage } from 'element-plus'
 import FirewallManagement from '../components/FirewallManagement.vue'
 import SSHManagement from '../components/SSHManagement.vue'
 const tab = usePageState('tab', 'firewall')
+const portSearch = usePageState('system-port-search', ''), serviceSearch = usePageState('system-service-search', '')
 const firewall = ref<InstanceType<typeof FirewallManagement>>()
 async function openSSHProtection() {
   tab.value = 'firewall'
@@ -63,13 +66,13 @@ async function readLogs() {
       <section class="surface" style="margin-bottom: var(--ops-space)">
         <div class="page-toolbar">
           <h3>监听端口</h3>
-          <el-button :loading="busy" @click="load">刷新</el-button>
+          <ToolbarSearch v-model="portSearch" label="搜索监听端口" :loading="busy" @refresh="load" />
         </div>
         <DataList
           :key="'System-1' + ':' + tab"
           :state-key="'System-1' + ':' + tab"
           :rows="data?.portItems || []"
-          searchable
+          :search-query="portSearch"
         >
           <el-table-column prop="protocol" label="协议" width="90" />
           <el-table-column prop="local" label="监听地址" min-width="200" />
@@ -89,12 +92,15 @@ async function readLogs() {
         </details>
       </section>
       <section class="surface">
-        <div class="page-toolbar"><h3>系统服务</h3></div>
+        <div class="page-toolbar">
+          <h3>系统服务</h3>
+          <ToolbarSearch v-model="serviceSearch" label="搜索系统服务" :loading="busy" @refresh="load" />
+        </div>
         <DataList
           :key="'System-2' + ':' + tab"
           :state-key="'System-2' + ':' + tab"
           :rows="data?.serviceItems || []"
-          searchable
+          :search-query="serviceSearch"
         >
           <el-table-column prop="unit" label="服务" min-width="220" />
           <el-table-column prop="active" label="状态" width="110" />

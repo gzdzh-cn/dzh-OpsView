@@ -36,6 +36,8 @@ add('/resources','post','创建资源配置',ref('Resource'),ref('ResourceInput'
 add('/resources/{id}','put','按 revision 更新配置',ref('Resource'),ref('ResourceUpdate'))
 add('/resources/{id}','delete','删除待部署或计划资源')
 add('/resources/{id}/actions/{action}','post','提交持久化任务；logs 为同步结果',ref('Task'),config,status='202')
+add('/instances/install','post','原子创建安装任务或按修订重试同版本实例',obj({"resource":ref("Resource"),"task":ref("Task")}),obj({"config":config,"resourceId":string,"revision":{"type":"integer"}},["config"]),status='202')
+paths['/api/v1/instances/install']['post']['responses']['422']={"description":"软件配方或安装参数校验失败"}
 add('/ssl','get','证书库与部署元数据')
 add('/ssl/dns','get','DNS 密钥配置与授权域名')
 add('/ssl/dns','post','创建加密 DNS 密钥配置',body=obj({"name":string,"provider":string,"zones":string,"accessKey":string,"secretKey":string}),status='201')

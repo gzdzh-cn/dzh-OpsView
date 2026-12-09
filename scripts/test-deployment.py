@@ -493,6 +493,40 @@ with tempfile.TemporaryDirectory() as stage:
     assert_saas_settings(username, password)
     print('PASS: public v0.1.5 upgraded with its login, HTTPS, secure entrance and native ov menu intact')
 
+    previous = legacy_release('v0.1.10')
+    cleanup_install()
+    PORT = 18790
+    output = run(['bash', previous/'deploy/install.sh', '--public-host', 'previous.example.com'])
+    username = re.search(r'用户名：(ov_[a-f0-9]{12})', output).group(1)
+    password = re.search(r'密码：([A-Za-z0-9_-]{32})', output).group(1)
+    del output
+    session = login(username, password)
+    cert = digest(PANEL/'panel.pem')
+    key = digest(PANEL/'master.key')
+    assert run(['opsview', 'version']).strip() == '0.1.10'
+    run(['bash', RELEASE/'deploy/update.sh'])
+    assert authenticated(session)
+    assert digest(PANEL/'panel.pem') == cert and digest(PANEL/'master.key') == key
+    print('PASS: public v0.1.10 upgraded with its logged-in session and HTTPS intact')
+
+    # A failed repair must restore an originally absent file as absent.
+    executor = Path('/opt/opsview/bin/opsview-executor')
+    panel_unit = Path('/etc/systemd/system/opsview-panel.service')
+    config = CONFIG.read_bytes()
+    unit = panel_unit.read_bytes()
+    run(['systemctl', 'stop', 'opsview-panel.service', 'opsview-executor.service'])
+    executor.unlink()
+    repair = stage/'failed-repair'
+    shutil.copytree(RELEASE, repair)
+    (repair/'deploy/opsview-panel.service').write_text(
+        unit.decode().replace('ExecStart=/opt/opsview/bin/opsview ', 'ExecStart=/bin/false # '))
+    run(['bash', repair/'deploy/update.sh', '--repair'], ok=False)
+    assert not executor.exists() and panel_unit.read_bytes() == unit
+    assert CONFIG.read_bytes() == config and digest(PANEL/'master.key') == key
+    run(['bash', RELEASE/'deploy/update.sh', '--repair'])
+    assert executor.is_file() and authenticated(session)
+    print('PASS: failed repair restored original files and prior absence; correct package restored service and original session')
+
     # Preserve the existing coverage of old initialized and uninitialized installs.
     legacy = legacy_release('v0.1.0')
     for initialized in (True,False):

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ToolbarSearch from './ToolbarSearch.vue'
 import LoadingContent from './LoadingContent.vue'
 import DialogActions from './DialogActions.vue'
 import AppDialog from './AppDialog.vue'
@@ -190,23 +191,16 @@ async function download() {
 <template>
   <div class="page-toolbar">
     <div class="page-toolbar-left">
+      <slot />
       <el-select v-model="db" aria-label="Redis 逻辑库" style="width: 120px">
         <el-option v-for="n in count" :key="n" :value="n - 1" :label="`DB ${n - 1}`" />
       </el-select>
-      <el-input
-        v-model="pattern"
-        placeholder="键名匹配，例如 session:*"
-        aria-label="Redis 键搜索"
-        clearable
-        style="width: 260px"
-        @keyup.enter="scan()"
-      />
       <el-select v-model="type" clearable placeholder="全部类型" style="width: 140px">
         <el-option v-for="k in kinds" :key="k" :value="k" :label="k" />
       </el-select>
-      <el-button :loading="busy" @click="scan()">查询</el-button>
+      <el-button type="primary" @click="create">添加键</el-button>
     </div>
-    <el-button type="primary" @click="create">添加键</el-button>
+    <ToolbarSearch v-model="pattern" label="搜索 Redis 键" placeholder="键名匹配，例如 session:*" :loading="busy" @search="scan()" @refresh="scan()" />
   </div>
   <el-alert v-if="error" :title="error" type="error" :closable="false">
     <el-button link @click="scan()">重试</el-button>

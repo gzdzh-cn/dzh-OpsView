@@ -77,7 +77,7 @@ check_ov_conflict() {
   for candidate in "$candidate" /usr/local/bin/ov; do
     [ -n "$candidate" ] || continue
     if [ -e "$candidate" ] || [ -L "$candidate" ]; then
-      target=$(readlink -f "$candidate" || true)
+      target=$(readlink -f "$candidate" || readlink "$candidate" || true)
       [ "$target" = /opt/opsview/bin/opsview ] || deploy_error "已有非 OpsView 的 ov 命令：$candidate，请先解决命令冲突。"
     fi
   done

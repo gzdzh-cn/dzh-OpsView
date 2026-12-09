@@ -92,6 +92,8 @@ func (e *Engine) system(ctx context.Context, op model.Operation, log func(string
 		}
 		return model.Config{"resources": out}, nil
 	case "system.start-docker":
+		e.mu.Lock()
+		defer e.mu.Unlock()
 		dockerAPI.invalidate()
 		state := dockerAPI.status(ctx)
 		if state.String("status") == "ready" {
@@ -100,9 +102,10 @@ func (e *Engine) system(ctx context.Context, op model.Operation, log func(string
 		if state.String("status") != "stopped" {
 			return nil, errors.New(state.String("reason"))
 		}
-		err := systemctl(ctx, log, "start", "docker.service")
-		dockerAPI.invalidate()
-		return model.Config{}, err
+		if err := systemctl(ctx, log, "start", "docker.service"); err != nil {
+			return nil, fmt.Errorf("启动 Docker 服务失败：%w", err)
+		}
+		return verifyDockerStartup(ctx)
 	case "system.install-docker":
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -115,10 +118,10 @@ func (e *Engine) system(ctx context.Context, op model.Operation, log func(string
 			return nil, fmt.Errorf("仅可在未安装 Docker 时执行安装：%s", state.String("reason"))
 		}
 		if err := run(ctx, log, "", []string{"DEBIAN_FRONTEND=noninteractive"}, nil, "apt-get", "update"); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("更新软件包索引失败：%w", err)
 		}
 		if err := run(ctx, log, "", []string{"DEBIAN_FRONTEND=noninteractive"}, nil, "apt-get", "install", "-y", "ca-certificates", "curl"); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("安装 Docker 软件源依赖失败：%w", err)
 		}
 		release := parseRelease(readText("/etc/os-release"))
 		osID := release["ID"]
@@ -157,19 +160,38 @@ func (e *Engine) system(ctx context.Context, op model.Operation, log func(string
 			return nil, err
 		}
 		if err = run(ctx, log, "", nil, nil, "apt-get", "update"); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("更新软件包索引失败：%w", err)
 		}
 		if err = run(ctx, log, "", []string{"DEBIAN_FRONTEND=noninteractive"}, nil, "apt-get", "install", "-y", "docker-ce", "docker-ce-cli", "containerd.io", "docker-buildx-plugin", "docker-compose-plugin"); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("安装 Docker Engine 与 Compose失败：%w", err)
 		}
-		if err = run(ctx, log, "", nil, nil, "systemctl", "enable", "--now", "docker"); err != nil {
-			return nil, err
+		if err = run(ctx, log, "", nil, nil, "systemctl", "enable", "--now", "docker.service"); err != nil {
+			return nil, fmt.Errorf("安装后启动 Docker 服务失败：%w", err)
 		}
-		dockerAPI.invalidate()
-		return model.Config{}, nil
+		return verifyDockerStartup(ctx)
 	}
 	return nil, errors.New("系统操作无效")
 }
+func verifyDockerStartup(ctx context.Context) (model.Config, error) {
+	probe, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	for {
+		dockerAPI.invalidate()
+		state := dockerAPI.status(probe)
+		if state.String("status") == "ready" {
+			if !state.Bool("composeAvailable") {
+				return nil, errors.New("Docker API 已就绪，但无法读取 Compose 版本")
+			}
+			return state, nil
+		}
+		select {
+		case <-probe.Done():
+			return nil, fmt.Errorf("Docker Socket/API 核验失败：%s", state.String("reason"))
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 func parseRelease(s string) map[string]string {
 	out := map[string]string{}
 	for _, line := range strings.Split(s, "\n") {

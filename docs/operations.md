@@ -76,6 +76,18 @@ sudo bash opsview-linux-amd64/deploy/update.sh
 
 更新脚本停止面板及执行器，完整备份面板目录、旧二进制、受控更新脚本、运行配置、ov 入口与 systemd 单元；替换后检查两个服务及 HTTPS 健康接口，失败时把失败数据目录移出并恢复完整旧目录、二进制和单元。备份保存于 `/var/lib/opsview/updates/`，含主密钥，须限制访问并按需离线保存。自定义 systemd 配置使用 `systemctl edit` 的 drop-in，主单元随发布包更新。与端口管理冲突的 ExecStart 覆盖会拒绝更新。v0.1.3-rc.5 的 schema 为 3（rc.1–rc.4 为 2）；数据库来自较新 schema 时拒绝打开。
 
+### 同版本修复
+
+在 `ov` 菜单选择「19 修复面板」，或运行 `sudo ov repair`。命令显示已安装的版本和会短暂中断的面板服务，确认后校验并安装同一版本的官方发行包。自动化可使用 `sudo ov repair --yes`。「14 升级面板」用于升级，可继续通过 `sudo ov update --version <版本>` 指定目标版本。
+
+如果 `ov` 或本机更新脚本损坏，从对应版本的 GitHub 发行页面下载 `install.sh` 后，在服务器运行以下命令。将示例版本替换为服务器原先安装的版本。
+
+```bash
+sudo bash install.sh --repair --version v0.1.11
+```
+
+同版本修复适用于标准安装，要求现有面板数据库、运行配置及密钥可读。修复会恢复缺失或损坏的程序和标准 systemd 单元，保留面板账号、会话、HTTPS、安全入口、SaaS 绑定、业务数据和自定义 systemd drop-in。检查失败时恢复修复前的文件及服务状态。回退备份含密钥，应保存在仅 root 可访问的位置。
+
 已安装的 `opsview` 命令默认使用 `/var/lib/opsview/panel`。root 执行维护命令时，会转为 opsview 用户，避免创建 root 所属 WAL；信任公钥命令保留 root 权限。开发二进制默认使用当前目录的 `.opsview`，可用 `--data` 指定。
 
 ```bash

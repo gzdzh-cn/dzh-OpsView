@@ -174,6 +174,14 @@ func (s *Store) Create(r *model.Resource) error {
 		return e
 	}
 	defer tx.Rollback()
+	if e = s.createResourceTx(tx, r); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+
+func (s *Store) createResourceTx(tx *sql.Tx, r *model.Resource) error {
+	var e error
 	if r.Kind == "site" {
 		if err := fenceSaaSDomainBindings(tx, *r); err != nil {
 			return err
@@ -217,7 +225,7 @@ func (s *Store) Create(r *model.Resource) error {
 			return e
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 func (s *Store) Update(r *model.Resource) error {
 	tx, e := s.DB.Begin()

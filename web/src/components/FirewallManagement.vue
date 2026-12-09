@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ToolbarSearch from './ToolbarSearch.vue'
+
 import DialogActions from './DialogActions.vue'
 import AppDialog from './AppDialog.vue'
 import { computed, ref } from 'vue'
@@ -13,6 +15,7 @@ const { data, busy: reading, error, load, hasData } = usePageQuery<Config>('/sys
 const { busy, taskId, run } = useSecurityActions(() => load(true), '/system/firewall/')
 const { busy: modeBusy, taskId: modeTaskId, run: modeRun } = useSecurityActions(() => load(true))
 const tab = usePageState('firewall-category', 'port')
+const search = usePageState(() => 'firewall-query:' + tab.value, '')
 const actionLabels: Record<string, string> = {
   allow: '放行',
   deny: '阻止',
@@ -463,12 +466,13 @@ defineExpose({ openProtection })
           删除所选 ({{ selected.length }})
         </el-button>
       </div>
+      <ToolbarSearch v-model="search" label="搜索防火墙规则" :loading="reading" @refresh="load(true)" />
     </div>
     <LoadingContent :busy="reading" :ready="hasData">
       <DataList
         :key="tab"
         :rows="rows"
-        searchable
+        :search-query="search"
         :state-key="`firewall-${tab}`"
         row-key="id"
         @selection-change="selected = $event"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isInstalled } from '../lib/installation'
 import DialogActions from './DialogActions.vue'
 import AppDialog from './AppDialog.vue'
 import DataList from './DataList.vue'
@@ -7,6 +8,9 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, action, post, errorText, type Config, type Resource } from '../lib/api'
 import { usePanel } from '../stores/panel'
 import CodeEditor from './CodeEditor.vue'
+import { waitForTask } from '../lib/taskProgress'
+import { copyText } from '../lib/browser'
+import ToolbarSearch from './ToolbarSearch.vue'
 const props = defineProps<{ modelValue: boolean; resource?: Resource }>()
 const emit = defineEmits(['update:modelValue'])
 const panel = usePanel(),
@@ -30,6 +34,9 @@ const diffVisible = ref(false),
     source: 'values',
   })
 const versionMethod = ref('binary')
+const caddyOperation = ref('')
+let caddyRequest: AbortController | undefined
+let caddyJob: AbortController | undefined
 const webVersions = computed(() =>
   panel.catalog.filter(
     (v) =>
@@ -253,7 +260,43 @@ async function readDocument() {
   text.value = document.value.content
   values.value = { ...document.value.values }
 }
+async function loadCaddy(query = search.value) {
+  caddyRequest?.abort()
+  if (!visible.value || !props.resource) return
+  const request = (caddyRequest = new AbortController())
+  const view = page.value
+  const route =
+    view === 'status' ? 'settings' :
+    view === 'config' ? 'configuration?file=main' :
+    view === 'logs' ? 'logs?' + new URLSearchParams({ kind: 'service', search: query }) : ''
+  error.value = ''
+  loading.value = !!route
+  if (!route) return
+  try {
+    const result = await api(url(route), { signal: request.signal })
+    if (request.signal.aborted) return
+    if (view === 'status') info.value = result
+    if (view === 'config') document.value = result
+    if (view === 'logs') {
+      logResult.value = result
+      logText.value = result.content || result.notice || '暂无匹配日志'
+    }
+  } catch (e) {
+    if (!request.signal.aborted) error.value = errorText(e)
+  } finally {
+    if (!request.signal.aborted) loading.value = false
+  }
+}
+async function copyCaddyConfiguration() {
+  try {
+    if (!(await copyText(document.value.content))) throw new Error('无法访问剪贴板')
+    ElMessage.success('已复制配置')
+  } catch (e) {
+    error.value = errorText(e)
+  }
+}
 async function load() {
+  if (sw.value === 'caddy') return loadCaddy()
   if (!props.resource) return
   loading.value = true
   error.value = ''
@@ -313,8 +356,9 @@ async function load() {
   }
 }
 watch(
-  () => props.modelValue,
-  (open) => {
+  [() => props.modelValue, () => props.resource?.id],
+  ([open]) => {
+    if (open && sw.value === 'caddy') return
     if (open) {
       page.value = 'service'
       info.value = {}
@@ -330,6 +374,7 @@ watch(
   },
 )
 watch(page, () => {
+  if (sw.value === 'caddy') return
   ++logRequest
   logResult.value = {}
   logArchive.value = ''
@@ -339,19 +384,39 @@ watch(page, () => {
   void load()
 })
 watch(scopeSite, () => {
+  if (sw.value === 'caddy') return
   ++logRequest
   logArchive.value = ''
   logResult.value = {}
   void load()
 })
 watch(selectedFile, () => {
+  if (sw.value === 'caddy') return
   void readDocument().catch((e) => (error.value = errorText(e)))
 })
 watch(logKind, () => {
   logArchive.value = ''
   if (page.value === 'error') void readLogs().catch((e) => (error.value = errorText(e)))
 })
+watch([visible, () => props.resource?.id], ([open]) => {
+  caddyRequest?.abort()
+  caddyJob?.abort()
+  caddyOperation.value = ''
+  if (!open || sw.value !== 'caddy') return
+  page.value = 'status'
+  info.value = {}
+  document.value = {}
+  logResult.value = {}
+  logText.value = ''
+  search.value = ''
+  task.value = ''
+}, { flush: 'sync' })
+watch([visible, () => props.resource?.id, page], () => {
+  if (visible.value && sw.value === 'caddy') void loadCaddy()
+}, { immediate: true })
 onUnmounted(() => {
+  caddyRequest?.abort()
+  caddyJob?.abort()
   ++logRequest
   if (logTimer) clearInterval(logTimer)
   if (timer) clearInterval(timer)
@@ -393,7 +458,28 @@ async function control(op: string) {
       '服务操作',
       { confirmButtonText: '确认', cancelButtonText: '取消' },
     )
-    await submit(op, sw.value === 'php' ? { siteId: scopeSite.value } : {})
+    if (sw.value === 'caddy') {
+      if (!props.resource || caddyOperation.value) return
+      const job = (caddyJob = new AbortController())
+      caddyOperation.value = op
+      error.value = ''
+      try {
+        const result = await action(props.resource.id, op)
+        if (job.signal.aborted) return
+        task.value = result.id
+        await waitForTask(result.id, job.signal)
+        if (!job.signal.aborted) ElMessage.success('操作完成')
+      } catch (e) {
+        if (!job.signal.aborted) {
+          await loadCaddy()
+          if (!job.signal.aborted) error.value = errorText(e)
+        }
+        return
+      } finally {
+        if (!job.signal.aborted) caddyOperation.value = ''
+      }
+      if (!job.signal.aborted) await loadCaddy()
+    } else await submit(op, sw.value === 'php' ? { siteId: scopeSite.value } : {})
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') error.value = errorText(e)
   }
@@ -561,14 +647,49 @@ const documentGlobal = window.document
             />
           </el-select>
         </div>
-        <div class="software-context">
+        <div v-if="sw !== 'caddy'" class="software-context">
           <span>
             {{ resource?.name }} · {{ resource?.config.mode === 'docker' ? 'Docker' : '原生安装' }}
           </span>
           <span>关联资源 {{ info.associated?.length || 0 }} 个</span>
           <el-button text @click="load">刷新</el-button>
         </div>
-        <div v-if="page === 'service'">
+        <div v-if="sw === 'caddy' && page === 'status'">
+          <div class="settings-toolbar">
+            <h3>运行状态</h3>
+            <el-tag :type="info.state === 'active' ? 'success' : 'info'">
+              {{ ({ active: '运行中', inactive: '已停止', failed: '运行失败', activating: '启动中', deactivating: '停止中' } as Record<string, string>)[info.state] || '状态不可用' }}
+            </el-tag>
+            <el-button text :loading="loading" @click="load">刷新</el-button>
+          </div>
+          <div class="service-buttons">
+            <el-button :disabled="!!caddyOperation || !['inactive', 'failed'].includes(info.state)" @click="control('start')">启动</el-button>
+            <el-button :disabled="!!caddyOperation || info.state !== 'active'" @click="control('stop')">停止</el-button>
+            <el-button :disabled="!!caddyOperation || !['active', 'failed'].includes(info.state)" @click="control('restart')">重启</el-button>
+            <el-button :disabled="!!caddyOperation || !info.reload || info.state !== 'active'" @click="control('reload')">重载配置</el-button>
+          </div>
+          <h4>关联资源</h4>
+          <p v-for="item in info.associated" :key="item.id">{{ item.name }} · {{ item.kind }}</p>
+          <p v-if="info.state && !info.associated?.length" class="form-help">暂无关联资源</p>
+          <pre v-if="info.detail">{{ info.detail }}</pre>
+        </div>
+        <template v-else-if="sw === 'caddy' && page === 'config'">
+          <div class="settings-toolbar">
+            <strong>Caddyfile</strong>
+            <span v-if="document.revision" class="form-help">修订号 {{ document.revision.slice(0, 12) }}</span>
+            <el-button :disabled="!document.revision" @click="copyCaddyConfiguration">复制配置</el-button>
+            <el-button text :loading="loading" @click="load">刷新</el-button>
+          </div>
+          <pre v-if="document.revision" class="service-log">{{ document.content }}</pre>
+        </template>
+        <template v-else-if="sw === 'caddy' && page === 'logs'">
+          <div class="page-toolbar">
+            <el-button :disabled="!logResult.content || loading" @click="download">下载当前结果</el-button>
+            <ToolbarSearch v-model="search" label="搜索 Caddy 日志" :loading="loading" @search="loadCaddy" @refresh="loadCaddy" />
+          </div>
+          <pre class="service-log">{{ logText }}</pre>
+        </template>
+        <div v-else-if="page === 'service'">
           <h3>
             当前状态：
             <el-tag :type="info.state === 'active' ? 'success' : 'info'">
@@ -878,7 +999,7 @@ const documentGlobal = window.document
                 <el-option
                   v-for="r in panel
                     .kind('instance')
-                    .filter((r) => r.config.software === 'redis' && r.config.mode === 'native')"
+                    .filter((r) => isInstalled(r) && r.config.software === 'redis' && r.config.mode === 'native')"
                   :key="r.id"
                   :value="r.id"
                   :label="r.name"

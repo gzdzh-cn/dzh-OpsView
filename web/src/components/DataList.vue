@@ -7,6 +7,8 @@ const props = withDefaults(
     rows: any[]
     stateKey?: string
     searchable?: boolean
+    filterKey?: string
+    searchQuery?: string
     pageSize?: number
     emptyText?: string
   }>(),
@@ -27,19 +29,20 @@ const attrs = useAttrs(),
   query = usePageState(() => `${props.stateKey}:query`, ''),
   page = usePageState(() => `${props.stateKey}:page`, 1),
   limit = usePageState(() => `${props.stateKey}:limit`, props.pageSize)
+const appliedQuery = computed(() => props.searchQuery ?? query.value)
 const filtered = computed(() =>
-  !query.value
+  !appliedQuery.value
     ? props.rows
     : props.rows.filter((row) =>
         Object.values(row).some(
-          (v) => typeof v === 'string' && v.toLowerCase().includes(query.value.toLowerCase()),
+          (v) => typeof v === 'string' && v.toLowerCase().includes(appliedQuery.value.toLowerCase()),
         ),
       ),
 )
 const visible = computed(() =>
   filtered.value.slice((page.value - 1) * limit.value, page.value * limit.value),
 )
-watch([query, limit], () => (page.value = 1))
+watch([appliedQuery, limit, () => props.filterKey], () => (page.value = 1))
 watch(
   () => filtered.value.length,
   () => {

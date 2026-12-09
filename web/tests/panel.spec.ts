@@ -293,6 +293,41 @@ test('queued installation reports executor unavailable instead of success', asyn
   await drawer.getByRole('button', { name: '关闭', exact: true }).click()
   await expect(drawer).toBeHidden()
 })
+test('failed MySQL installation can be retried with a validated random password', async ({ page }) => {
+  const mysql = {
+    id: 'mysql-retry',
+    kind: 'instance',
+    name: 'mysql-8.4.13',
+    status: 'error',
+    revision: 2,
+    config: { software: 'mysql', version: '8.4.13', catalogId: 'mysql-8.4.13', mode: 'native', port: 3306 },
+  }
+  const submitted: any[] = []
+  await page.route('**/api/v1/catalog', (route) =>
+    route.fulfill({ json: [{ ...mysql.config, id: 'mysql-8.4.13', methods: ['binary'], availability: { binary: '' } }] }),
+  )
+  await page.route('**/api/v1/resources', (route) => route.fulfill({ json: [mysql] }))
+  await page.route('**/api/v1/instances/install', (route) => {
+    submitted.push(route.request().postDataJSON())
+    return route.fulfill({ status: 202, json: { resource: mysql, task: { id: 'mysql-retry-task' } } })
+  })
+  await page.goto('/software?software=mysql')
+  const row = page.locator('.software-list .el-table__body tr').filter({ hasText: 'MySQL' }).first()
+  await expect(row).toContainText('未安装')
+  await expect(row.getByRole('button', { name: /^(设置|卸载)$/ })).toHaveCount(0)
+  await row.getByRole('button', { name: '安装', exact: true }).click()
+  const input = page.getByPlaceholder('12–128 个 UTF-8 字节')
+  await input.fill('短密码')
+  await page.getByRole('button', { name: '创建并部署' }).click()
+  await expect(page.getByText('密码须为 12–128 个 UTF-8 字节，不能包含 NUL 或换行')).toBeVisible()
+  expect(submitted).toHaveLength(0)
+  await page.getByRole('button', { name: '随机', exact: true }).click()
+  await expect(input).toHaveValue(/^[A-Za-z0-9_-]{24}$/)
+  await page.getByRole('button', { name: '创建并部署' }).click()
+  await expect.poll(() => submitted.length).toBe(1)
+  expect(submitted[0]).toMatchObject({ resourceId: mysql.id, revision: mysql.revision })
+})
+
 test('desktop and mobile layouts remain inside viewport', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1100 })
   await page.goto('/')
@@ -539,6 +574,84 @@ test('software settings show version context and configuration conflict', async 
   await dialog.getByRole('button', { name: '关闭', exact: true }).click()
   await expect(dialog).toBeHidden()
 })
+test('Caddy settings load each section on demand and track controls', async ({ page }) => {
+  const caddy = {
+    id: 'caddy-settings',
+    kind: 'instance',
+    name: 'caddy-2.11.9',
+    status: 'ready',
+    revision: 1,
+    config: { software: 'caddy', version: '2.11.9', catalogId: 'caddy-2.11.9', mode: 'native' },
+  }
+  let state = 'active'
+  const views: string[] = []
+  const queries: string[] = []
+  const actions: string[] = []
+  await page.route('**/api/v1/resources', (route) => route.fulfill({ json: [caddy] }))
+  await page.route('**/api/v1/instances/caddy-settings/**', (route) => {
+    const url = new URL(route.request().url())
+    const view = url.pathname.split('/').at(-1)!
+    views.push(view)
+    if (view === 'settings') {
+      return route.fulfill({ json: { state, reload: true, associated: [{ id: 'site', name: 'test.example' }] } })
+    }
+    if (view === 'configuration') {
+      return route.fulfill({ json: { revision: 'abcdef1234567890', content: ':80 { respond "hello" }' } })
+    }
+    const query = url.searchParams.get('search') || ''
+    queries.push(query)
+    return route.fulfill({ json: { content: query ? 'log: ' + query : 'server started' } })
+  })
+  await page.route('**/api/v1/resources/caddy-settings/actions/*', (route) => {
+    const action = new URL(route.request().url()).pathname.split('/').at(-1)!
+    actions.push(action)
+    state = action === 'stop' ? 'inactive' : 'active'
+    return route.fulfill({ status: 202, json: { id: 'caddy-control', state: 'queued' } })
+  })
+  await page.route('**/api/v1/tasks/caddy-control', (route) =>
+    route.fulfill({ json: { id: 'caddy-control', state: 'succeeded' } }),
+  )
+  await page.goto('/software?software=caddy')
+  await page.locator('.software-list').getByRole('button', { name: '设置', exact: true }).click()
+  const dialog = page.locator('.software-settings')
+  await expect(dialog.getByText('test.example')).toBeVisible()
+  expect(views).toEqual(['settings'])
+  const button = (name: string) => dialog.getByRole('button', { name, exact: true })
+  await expect(button('启动')).toBeDisabled()
+  await button('停止').click()
+  await page.getByRole('dialog', { name: '服务操作', exact: true }).getByRole('button', { name: '确认', exact: true }).click()
+  await expect(button('启动')).toBeEnabled()
+  await button('启动').click()
+  await page.getByRole('dialog', { name: '服务操作', exact: true }).getByRole('button', { name: '确认', exact: true }).click()
+  await button('重启').click()
+  await page.getByRole('dialog', { name: '服务操作', exact: true }).getByRole('button', { name: '确认', exact: true }).click()
+  await button('重载配置').click()
+  await page.getByRole('dialog', { name: '服务操作', exact: true }).getByRole('button', { name: '确认', exact: true }).click()
+  await expect.poll(() => actions).toEqual(['stop', 'start', 'restart', 'reload'])
+
+  await button('运行日志').click()
+  await expect(dialog.getByText('server started')).toBeVisible()
+  const search = dialog.getByLabel('搜索 Caddy 日志')
+  await search.fill('启动')
+  await search.dispatchEvent('compositionstart')
+  await search.press('Enter')
+  await expect(dialog.getByText('server started')).toBeVisible()
+  expect(queries).toEqual([''])
+  await search.dispatchEvent('compositionend')
+  await search.press('Enter')
+  await expect(dialog.getByText('log: 启动')).toBeVisible()
+  await search.fill('reload')
+  await dialog.getByRole('button', { name: '刷新 Caddy 日志', exact: true }).click()
+  await expect(dialog.getByText('log: reload')).toBeVisible()
+  await search.blur()
+  expect(queries).toEqual(['', '启动', 'reload'])
+  await expect(button('下载当前结果')).toBeEnabled()
+  await button('配置文件').click()
+  await expect(dialog.getByText('修订号 abcdef123456')).toBeVisible()
+  await expect(dialog.getByText(':80 { respond "hello" }')).toBeVisible()
+  await expect(button('复制配置')).toBeEnabled()
+})
+
 test('panel access is in common settings and legacy links still stage HTTPS changes', async ({ page }) => {
   await page.route('**/api/v1/settings/runtime', async (route) => {
     if (route.request().method() === 'PUT') {
@@ -1247,7 +1360,8 @@ test('compact shell preserves account access, tabs and per-list filters across n
   await expect(page.getByRole('button', { name: '刷新状态' })).toHaveCount(0)
   await page.locator('.sidebar a[href="/software"]').click()
   await page.getByRole('tab', { name: '仓库管理', exact: true }).click()
-  await page.getByPlaceholder('搜索名称').fill('keep-filter')
+  await page.getByLabel('搜索插件仓库').fill('keep-filter')
+  await page.getByLabel('搜索插件仓库').press('Enter')
   await page.locator('.sidebar a[href="/databases"]').click()
   await expect(page.locator('.topbar')).toHaveCount(0)
   await page.locator('.sidebar a[href="/software"]').click()
@@ -1255,7 +1369,7 @@ test('compact shell preserves account access, tabs and per-list filters across n
     'aria-selected',
     'true',
   )
-  await expect(page.getByPlaceholder('搜索名称')).toHaveValue('keep-filter')
+  await expect(page.getByLabel('搜索插件仓库')).toHaveValue('keep-filter')
   await page.locator('.sidebar a[href="/"]').first().click()
   const account = page.getByRole('button', { name: '账号菜单' })
   for (const width of [1440, 1280, 390]) {
@@ -1808,7 +1922,7 @@ test('software market filter is a button and installed versions have no duplicat
     /el-button--primary/,
   )
   const row = page.locator('.software-list .el-table__body tr').filter({ hasText: 'PHP' })
-  await expect(row).toContainText('已安装')
+  await expect(row).toContainText('运行中')
   await expect(row.locator('.el-select')).toContainText('8.2.35')
   await expect(row.getByRole('button', { name: '安装', exact: true })).toHaveCount(0)
   await row.locator('.el-select').click()
@@ -3523,13 +3637,17 @@ test('website selection, refresh and safe batch deletion use one fixed dialog', 
   await page.goto('/sites')
   await expect(page.getByRole('button', { name: '批量删除', exact: true })).toBeDisabled()
   await page.locator('.site-table .el-table__body tr').first().locator('.el-checkbox').click()
-  await page.getByPlaceholder('搜索名称、域名或备注').fill('second')
+  const websiteSearch = page.getByPlaceholder('搜索名称、域名或备注')
+  await websiteSearch.fill('second')
+  await expect(page.locator('.site-table .el-table__body tr')).toHaveCount(2)
+  await websiteSearch.press('Enter')
   await expect(page.getByRole('button', { name: '批量删除', exact: true })).toBeDisabled()
   const priorReads = reads
   await page.getByRole('button', { name: '刷新网站列表', exact: true }).click()
   await expect.poll(() => reads).toBeGreaterThan(priorReads)
   await expect(page.getByPlaceholder('搜索名称、域名或备注')).toHaveValue('second')
-  await page.getByPlaceholder('搜索名称、域名或备注').clear()
+  await websiteSearch.clear()
+  await websiteSearch.press('Enter')
   await page.locator('.site-table .el-table__header .el-checkbox').click()
   await page.getByRole('button', { name: /批量删除\s*（2）/ }).click()
   const dialog = page.getByRole('dialog', { name: '删除网站', exact: true })

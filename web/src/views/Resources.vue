@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ToolbarSearch from '../components/ToolbarSearch.vue'
+
+import { isInstalled } from '../lib/installation'
 import LoadingContent from '../components/LoadingContent.vue'
 import AppDialog from '../components/AppDialog.vue'
 import AppDrawer from '../components/AppDrawer.vue'
@@ -8,7 +11,6 @@ import { computed, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Plus,
-  Search,
   Connection,
   Coin,
   Box,
@@ -20,7 +22,7 @@ import { usePanel } from '../stores/panel'
 import { action, api, errorText, date, size, post, type Resource } from '../lib/api'
 import ResourceForm from '../components/ResourceForm.vue'
 import StatusBadge from '../components/StatusBadge.vue'
-const props = defineProps<{ kind: string; embedded?: boolean }>(),
+const props = defineProps<{ kind: string; embedded?: boolean; externalSearch?: boolean; searchQuery?: string }>(),
   panel = usePanel(),
   dialog = ref(false),
   editing = ref<Resource>(),
@@ -54,6 +56,7 @@ const redisRestoreOpen = ref(false),
 const redisRestoreTargets = computed(() =>
   panel
     .kind('instance')
+    .filter(isInstalled)
     .filter(
       (r) =>
         r.config.software === 'redis' &&
@@ -80,6 +83,7 @@ async function restoreRedis() {
 const migrationTargets = computed(() =>
   panel
     .kind('instance')
+    .filter(isInstalled)
     .filter(
       (r) =>
         r.id !== migrationSource.value?.config.instanceId &&
@@ -144,7 +148,7 @@ const icons: Record<string, any> = {
   schedule: Clock,
 }
 const rows = computed(() =>
-  panel.kind(props.kind).filter((r) => r.name.toLowerCase().includes(filter.value.toLowerCase())),
+  panel.kind(props.kind).filter((r) => r.name.toLowerCase().includes((props.searchQuery ?? filter.value).toLowerCase())),
 )
 function create() {
   editing.value = undefined
@@ -291,24 +295,18 @@ async function backupLogs(row: Resource) {
     <div class="page-toolbar">
       <div class="page-toolbar-left">
         <span class="count-badge">{{ panel.kind(kind).length }}</span>
-      </div>
-      <div class="page-toolbar-right">
-        <el-input
-          v-model="filter"
-          :prefix-icon="Search"
-          placeholder="搜索名称"
-          size="small"
-          clearable
-        />
+
         <el-button type="primary" :icon="Plus" @click="create">
           {{ kind === 'instance' ? '安装软件' : '添加' + (titles[kind] || '') }}
         </el-button>
       </div>
+      <ToolbarSearch v-if="!externalSearch" v-model="filter" :label="'搜索' + (titles[kind] || '列表')" :loading="panel.pending.resources" @refresh="panel.refresh(['resources', 'tasks'])" />
     </div>
     <LoadingContent :busy="panel.pending.resources" :ready="panel.hasData.resources">
       <DataList
         :key="'Resources-1' + ':' + props.kind"
         :state-key="'Resources-1' + ':' + props.kind"
+        :filter-key="searchQuery ?? filter"
         v-if="rows.length"
         :rows="rows"
         row-key="id"

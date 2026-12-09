@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { isInstalled } from '../lib/installation'
+import ToolbarSearch from '../components/ToolbarSearch.vue'
 import LoadingContent from '../components/LoadingContent.vue'
 import DialogActions from '../components/DialogActions.vue'
 import AppDialog from '../components/AppDialog.vue'
@@ -24,7 +26,6 @@ import SiteCreate from '../components/SiteCreate.vue'
 import SiteRuntimeFields from '../components/SiteRuntimeFields.vue'
 const runtimeFields = ref<InstanceType<typeof SiteRuntimeFields>>()
 import SiteDelete from '../components/SiteDelete.vue'
-import { Refresh } from '@element-plus/icons-vue'
 import SiteTools from '../components/SiteTools.vue'
 import SiteRuntimeOptions from '../components/SiteRuntimeOptions.vue'
 import SiteDomainManager from '../components/SiteDomainManager.vue'
@@ -108,8 +109,7 @@ const webServers = computed(() =>
     .filter(
       (r) =>
         ['nginx', 'caddy'].includes(r.config.software) &&
-        ['ready', 'running', 'stopped'].includes(r.status) &&
-        !r.config.installationIncomplete,
+        isInstalled(r),
     ),
 )
 const rows = computed(() =>
@@ -445,21 +445,19 @@ async function loadLogs() {
           <el-option v-for="v in categories" :key="v" :label="v" :value="v" />
         </el-select>
         <el-button @click="categoryOpen = true">分类管理</el-button>
-        <div class="site-search">
-          <el-input v-model="filter" placeholder="搜索名称、域名或备注" clearable />
-          <el-button
-            :icon="Refresh"
-            :loading="refreshing"
-            aria-label="刷新网站列表"
-            title="刷新网站列表"
-            @click="refreshSites"
-          />
-        </div>
+        <ToolbarSearch
+          v-model="filter"
+          label="搜索网站列表"
+          placeholder="搜索名称、域名或备注"
+          :loading="refreshing"
+          @refresh="refreshSites"
+        />
       </div>
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
       <div class="surface site-table">
         <DataList
           :key="'Sites-1' + ':' + tab"
+          :filter-key="filter"
           :state-key="'Sites-1' + ':' + tab"
           :rows="rows"
           ref="list"
@@ -786,7 +784,7 @@ async function loadLogs() {
                     .kind('instance')
                     .filter(
                       (r) =>
-                        r.config.software === 'php' &&
+                        isInstalled(r) && r.config.software === 'php' &&
                         r.config.mode === 'native' &&
                         ['ready', 'stopped', 'running'].includes(r.status),
                     )"
@@ -1112,17 +1110,7 @@ async function loadLogs() {
   flex-wrap: wrap;
   margin: 12px 0;
 }
-.site-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-  width: min(100%, 280px);
-}
-.site-search .el-input {
-  flex: 1;
-  min-width: 0;
-}
+
 .site-table {
   padding: 12px;
 }

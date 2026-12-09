@@ -92,6 +92,29 @@ func (e *Engine) softwareOperation(ctx context.Context, op model.Operation, log 
 	}
 	action := strings.TrimPrefix(op.Name, "instance.")
 	sw := r.Config.String("software")
+	// These views only read atomically published state and files. In particular,
+	// an unrelated source build must not block Caddy's settings dialog.
+	if sw == "caddy" {
+		switch action {
+		case "inspect":
+			return e.inspectSoftware(ctx, r), nil
+		case "logs":
+			return e.softwareLogs(ctx, r, op.Params)
+		case "configuration":
+			if file := op.Params.String("file"); file != "" && file != "main" {
+				return nil, errors.New("不支持的配置文件")
+			}
+			path, err := e.softwarePath(r, "main")
+			if err != nil {
+				return nil, err
+			}
+			content, err := os.ReadFile(path)
+			if err != nil {
+				return nil, err
+			}
+			return model.Config{"file": "Caddyfile", "content": maskConfig(string(content)), "revision": security.Hash(string(content))}, nil
+		}
+	}
 	if model.IsWebServer(sw) {
 		e.siteMu.Lock()
 		defer e.siteMu.Unlock()

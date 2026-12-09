@@ -149,8 +149,11 @@ async function copy() {
 <template>
   <section class="surface">
     <div class="page-toolbar">
-      <h3>SaaS 对接</h3>
-      <el-button type="primary" @click="show('add')">添加</el-button>
+      <div class="page-toolbar-left">
+        <h3>SaaS 对接</h3>
+        <el-button type="primary" @click="show('add')">添加</el-button>
+      </div>
+      <div class="page-toolbar-right"><el-button @click="load">刷新</el-button></div>
     </div>
     <el-alert v-if="loadError" :title="loadError" type="error" :closable="false">
       <el-button link @click="load">重试</el-button>

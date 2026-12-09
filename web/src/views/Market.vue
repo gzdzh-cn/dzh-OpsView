@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ToolbarSearch from '../components/ToolbarSearch.vue'
+import { isInstalled, installInProgress } from '../lib/installation'
 import LoadingContent from '../components/LoadingContent.vue'
 import AppDialog from '../components/AppDialog.vue'
 import { usePageState } from '../composables/pageState'
@@ -26,6 +28,9 @@ import CodeEditor from '../components/CodeEditor.vue'
 const panel = usePanel(),
   tab = usePageState('market-tab', 'market'),
   category = usePageState('market-category', 'all'),
+  marketQuery = usePageState(() => 'market-query:' + category.value + ':' + (route.query.software || ''), ''),
+  repositoryQuery = usePageState('repository-query', ''),
+  refreshing = ref(false),
   pluginMarket = ref<InstanceType<typeof PluginMarket>>(),
   install = ref(false),
   initial = ref<Config>({}),
@@ -96,7 +101,7 @@ const marketRows = computed(() => {
   const plugins = pluginMarket.value?.plugins || []
   const rows: any[] = []
   if (category.value === 'installed') {
-    for (const r of panel.kind('instance')) {
+    for (const r of panel.kind('instance').filter((r) => isInstalled(r) || r.status === 'uninstalled')) {
       const g = groups.value.find((g) => g.software === r.config.software)
       rows.push({
         key: r.id,
@@ -112,7 +117,7 @@ const marketRows = computed(() => {
         version: r.config.version || '—',
       })
     }
-    for (const r of panel.kind('plugin').filter((r) => r.status !== 'uninstalled')) {
+    for (const r of panel.kind('plugin').filter(isInstalled)) {
       const p = plugins.find((p: any) => r.config.pluginId === p.id || r.name === p.id)
       rows.push(
         pluginRow(
@@ -136,14 +141,17 @@ const marketRows = computed(() => {
         kind: 'software',
         category: 'runtime',
         edition: 'free',
-        installed: panel.kind('instance').some((r) => r.config.software === g.software),
+        installed: panel.kind('instance').some((r) => r.config.software === g.software && isInstalled(r)),
       })
     for (const p of plugins) rows.push(pluginRow(p))
   }
   return rows.filter(
     (row) =>
       matchesMarketCategory(row, category.value) &&
-      (!route.query.software || row.software === route.query.software),
+      (!route.query.software || row.software === route.query.software) &&
+      (!marketQuery.value || Object.values(row).some(
+        (value) => typeof value === 'string' && value.toLowerCase().includes(marketQuery.value.toLowerCase()),
+      )),
   )
 })
 function pluginRow(p: any, resource?: Resource) {
@@ -160,7 +168,7 @@ function pluginRow(p: any, resource?: Resource) {
     description: p.description,
     category: pluginCategory(p),
     edition: pluginEdition(p),
-    installed: !!r,
+    installed: isInstalled(r),
     resource: r,
     plugin: p,
     version: r?.config.version || p.version || '—',
@@ -181,6 +189,8 @@ function rowResource(row: any): Resource | undefined {
 function rowStatus(row: any) {
   const r = rowResource(row)
   if (!r) return '未安装'
+  if (installInProgress(panel.tasks, r)) return '安装中'
+  if (!isInstalled(r) && r.status !== 'uninstalled') return '未安装'
   if (r.status === 'ready' && (row.kind === 'plugin' || row.software === 'nodejs')) return '已安装'
   const statuses: Record<string, string> = {
     ready: '运行中',
@@ -227,11 +237,25 @@ function selectedInstance(software: string) {
     .kind('instance')
     .find((r) => r.config.software === software && r.config.version === entry?.version)
 }
-function installationLabel(r: Resource) {
-  if (r.status === 'uninstalled') return '待清理'
-  if (r.status === 'error') return '安装异常'
-  if (['pending', 'installing'].includes(r.status)) return '已占用'
-  return '已安装'
+function managedInstances(software: string) {
+  return panel.kind('instance').filter((r) => r.config.software === software && isInstalled(r))
+}
+function canManage(row: any) {
+  return row.kind === 'software' ? managedInstances(row.software).length > 0 : isInstalled(row.resource)
+}
+function canRemove(row: any) {
+  return canManage(row) || (row.kind === 'software'
+    ? panel.kind('instance').some((r) => r.config.software === row.software && r.status === 'uninstalled')
+    : row.resource?.status === 'uninstalled')
+}
+async function refreshMarket() {
+  if (refreshing.value) return
+  refreshing.value = true
+  try {
+    await Promise.all([panel.refresh(['resources', 'tasks', 'catalog']), pluginMarket.value?.load()])
+  } finally {
+    refreshing.value = false
+  }
 }
 const settingsOpen = ref(false),
   settingsResource = ref<Resource>(),
@@ -239,11 +263,11 @@ const settingsOpen = ref(false),
   chosenSoftware = ref(''),
   introduction = ref<any>()
 const matchingInstances = computed(() =>
-  panel.kind('instance').filter((r) => r.config.software === chosenSoftware.value),
+  panel.kind('instance').filter((r) => r.config.software === chosenSoftware.value && (isInstalled(r) || r.status === 'uninstalled')),
 )
 function openSettings(software: string) {
   chosenSoftware.value = software
-  const items = matchingInstances.value.filter((r) => r.status !== 'uninstalled')
+  const items = matchingInstances.value.filter(isInstalled)
   if (items.length === 1) {
     settingsResource.value = items[0]
     settingsOpen.value = true
@@ -310,7 +334,8 @@ watch(
 function openInstall(software: string) {
   const webEngines = ['nginx', 'caddy']
   const occupied = panel.kind('instance').find((r) => webEngines.includes(r.config.software))
-  if (webEngines.includes(software) && occupied) {
+  const selected = selectedInstance(software)
+  if (webEngines.includes(software) && occupied && (occupied.id !== selected?.id || isInstalled(occupied) || occupied.status === 'uninstalled')) {
     ElMessage.warning(
       occupied.config.software === software
         ? '此 Web 服务已有受管实例，可在实例设置中更换版本'
@@ -366,33 +391,33 @@ async function importPackage() {
 }
 </script>
 <template>
-  <el-tabs v-model="tab" class="panel-tabs">
-    <el-tab-pane label="插件市场" name="market" />
-    <el-tab-pane label="仓库管理" name="repositories" />
-  </el-tabs>
+  <div class="market-navigation">
+    <el-tabs v-model="tab" class="panel-tabs">
+      <el-tab-pane label="插件市场" name="market" />
+      <el-tab-pane label="仓库管理" name="repositories" />
+    </el-tabs>
+    <div class="market-tools">
+      <el-dropdown v-if="tab === 'market'" trigger="click">
+        <el-button :icon="MoreFilled" aria-label="市场更多操作">更多</el-button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item @click="openImport('catalog')">导入安装配方</el-dropdown-item>
+            <el-dropdown-item @click="pluginMarket?.openImport()">导入签名插件</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
+      <ToolbarSearch v-if="tab === 'market'" v-model="marketQuery" label="搜索插件市场" :loading="refreshing" @refresh="refreshMarket" />
+      <ToolbarSearch v-else v-model="repositoryQuery" label="搜索插件仓库" :loading="refreshing" @refresh="refreshMarket" />
+    </div>
+  </div>
   <div v-if="tab === 'market'" class="surface software-list">
-    <div class="page-toolbar market-toolbar">
-      <span v-if="route.query.software" class="filter-label">
-        当前仅显示
-        {{ groups.find((g) => g.software === route.query.software)?.title || route.query.software }}
+    <div v-if="route.query.software" class="page-toolbar market-toolbar">
+      <span class="filter-label">
+        当前仅显示 {{ groups.find((g) => g.software === route.query.software)?.title || route.query.software }}
       </span>
-      <router-link v-if="route.query.software" to="/software" custom v-slot="{ navigate, href }">
-        <el-button type="primary" :icon="Grid" :data-href="href" @click="showAll(navigate)">
-          显示全部软件
-        </el-button>
+      <router-link to="/software" custom v-slot="{ navigate, href }">
+        <el-button type="primary" :icon="Grid" :data-href="href" @click="showAll(navigate)">显示全部软件</el-button>
       </router-link>
-      <div class="market-tools">
-        <el-dropdown trigger="click">
-          <el-button :icon="MoreFilled" aria-label="市场更多操作">更多</el-button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item @click="openImport('catalog')">导入安装配方</el-dropdown-item>
-              <el-dropdown-item @click="pluginMarket?.openImport()">导入签名插件</el-dropdown-item>
-              <el-dropdown-item @click="pluginMarket?.load()">更新插件列表</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </div>
     </div>
     <div class="market-categories" role="group" aria-label="应用分类">
       <span class="category-label">应用分类</span>
@@ -427,7 +452,7 @@ async function importPackage() {
         :state-key="'market-' + category + ':' + (route.query.software || '')"
         :rows="marketRows"
         row-key="key"
-        searchable
+        :filter-key="marketQuery"
         :empty-text="pluginMarket?.loading ? '正在加载插件…' : '此分类暂无应用'"
       >
         <el-table-column label="软件名称" min-width="170">
@@ -491,77 +516,19 @@ async function importPackage() {
         <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
             <div class="market-actions">
-              <el-button
-                link
-                type="primary"
-                :disabled="
-                  row.kind === 'software'
-                    ? !panel
-                        .kind('instance')
-                        .some(
-                          (r) => r.config.software === row.software && r.status !== 'uninstalled',
-                        )
-                    : !row.resource ||
-                      row.resource.status === 'uninstalled' ||
-                      row.plugin?.unavailable
-                "
-                @click="editRow(row)"
-              >
-                设置
-              </el-button>
-              <template v-if="row.kind === 'software'">
-                <el-tag v-if="selectedInstance(row.software)" size="small" type="info">
-                  {{ installationLabel(selectedInstance(row.software)!) }}
-                </el-tag>
-                <el-button v-else type="primary" size="small" @click="openInstall(row.software)">
-                  安装
+              <el-tag v-if="installInProgress(panel.tasks, rowResource(row))" size="small" type="info">安装中</el-tag>
+              <template v-else>
+                <el-button v-if="canManage(row) && !row.plugin?.unavailable" link type="primary" @click="editRow(row)">设置</el-button>
+                <el-button v-if="row.kind === 'software' && !isInstalled(rowResource(row)) && rowResource(row)?.status !== 'uninstalled'" type="primary" size="small" @click="openInstall(row.software)">安装</el-button>
+                <el-button v-if="row.kind === 'plugin' && !row.installed && !row.plugin.unavailable" type="primary" size="small" @click="pluginMarket?.openPlugin(row.plugin)">安装</el-button>
+                <el-button v-if="row.kind === 'plugin' && row.installed && row.resource.config.version !== row.plugin.version && !row.plugin.unavailable" link type="primary" @click="pluginMarket?.openPlugin(row.plugin)">升级</el-button>
+                <el-button v-if="row.kind === 'plugin' && row.installed && row.plugin.type !== 'application' && !row.plugin.unavailable" link @click="pluginMarket?.checkPlugin(row.plugin)">检查</el-button>
+                <el-button v-if="canRemove(row)" link type="danger" @click="removeRow(row)">
+                  {{ rowResource(row)?.status === 'uninstalled' ? '清理记录' : '卸载' }}
                 </el-button>
               </template>
-              <template v-else-if="row.kind === 'plugin'">
-                <el-button
-                  v-if="!row.resource"
-                  type="primary"
-                  size="small"
-                  @click="pluginMarket?.openPlugin(row.plugin)"
-                >
-                  安装
-                </el-button>
-                <el-button
-                  v-else-if="
-                    row.resource.config.version &&
-                    row.resource.config.version !== row.plugin.version &&
-                    !row.plugin.unavailable
-                  "
-                  link
-                  type="primary"
-                  @click="pluginMarket?.openPlugin(row.plugin)"
-                >
-                  升级
-                </el-button>
-                <el-button
-                  v-if="
-                    row.resource && row.plugin.type !== 'application' && !row.plugin.unavailable
-                  "
-                  link
-                  @click="pluginMarket?.checkPlugin(row.plugin)"
-                >
-                  检查
-                </el-button>
-              </template>
-              <el-button
-                link
-                type="danger"
-                :disabled="
-                  row.kind === 'software'
-                    ? !panel.kind('instance').some((r) => r.config.software === row.software)
-                    : !row.resource
-                "
-                @click="removeRow(row)"
-              >
-                {{ row.resource?.status === 'uninstalled' ? '清理记录' : '卸载' }}
-              </el-button>
               <el-dropdown
-                v-if="row.kind === 'instance' && row.resource.status !== 'uninstalled'"
+                v-if="row.kind === 'instance' && isInstalled(row.resource)"
                 trigger="click"
                 @command="(command: string) => instanceAction(row, command)"
               >
@@ -580,7 +547,7 @@ async function importPackage() {
       </DataList>
     </LoadingContent>
   </div>
-  <Resources v-if="tab === 'repositories'" kind="repository" />
+  <Resources v-if="tab === 'repositories'" kind="repository" external-search :search-query="repositoryQuery" />
   <PluginMarket ref="pluginMarket" category="all" headless />
   <SoftwareSettings v-model="settingsOpen" :resource="settingsResource" />
   <AppDialog size="small" v-model="chooseOpen" title="选择实例" width="600px">
@@ -658,8 +625,21 @@ async function importPackage() {
   align-items: center;
   border-bottom: 1px solid var(--el-border-color-lighter);
 }
+.market-navigation {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.market-navigation .panel-tabs {
+  flex: 1 0 max-content;
+  margin: 0;
+}
 .market-tools {
   margin-left: auto;
+  padding-inline-end: 2px;
+  max-width: 100%;
   display: flex;
   gap: 8px;
   align-items: center;

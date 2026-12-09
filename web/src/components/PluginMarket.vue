@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ToolbarSearch from './ToolbarSearch.vue'
+import { usePageState } from '../composables/pageState'
+import { isInstalled, installInProgress } from '../lib/installation'
 import AppDialog from './AppDialog.vue'
 import { usePageQuery } from '../composables/pageQuery'
 import { computed, ref } from 'vue'
@@ -50,6 +53,7 @@ async function installPlugin() {
       { confirmButtonText: installed(p) ? '保存' : '安装', cancelButtonText: '取消' },
     )
     const existing = pluginRecord(p)
+    if (installInProgress(panel.tasks, existing)) return
     const config = {
       pluginId: p.id,
       builtin: !!p.builtin,
@@ -110,7 +114,7 @@ function pluginRecord(p: any) {
 }
 function installed(p: any) {
   const record = pluginRecord(p)
-  return record?.status === 'uninstalled' ? undefined : record
+  return isInstalled(record) ? record : undefined
 }
 
 async function importPackage() {
@@ -136,6 +140,7 @@ defineExpose({
   checkPlugin,
   openImport: () => (importOpen.value = true),
 })
+const search = usePageState('plugin-market:template-query', '')
 </script>
 <template>
   <ListPanel
@@ -146,11 +151,13 @@ defineExpose({
     :error="error"
     @retry="load"
   >
-    <template #actions>
-      <el-button @click="load">刷新</el-button>
+    <template #toolbar>
       <el-button @click="importOpen = true">导入签名插件</el-button>
     </template>
-    <DataList state-key="PluginMarket-1" :rows="rows" searchable>
+    <template #actions>
+      <ToolbarSearch v-model="search" label="搜索应用模板" :loading="loading" @refresh="load" />
+    </template>
+    <DataList state-key="PluginMarket-1" :rows="rows" :search-query="search">
       <el-table-column prop="name" label="名称" width="170" />
       <el-table-column label="简介" min-width="250">
         <template #default="{ row }">
@@ -166,14 +173,14 @@ defineExpose({
         </template>
       </el-table-column>
       <el-table-column label="状态" width="120">
-        <template #default="{ row }">{{ installed(row)?.status || '未安装' }}</template>
+        <template #default="{ row }">{{ installInProgress(panel.tasks, pluginRecord(row)) ? '安装中' : installed(row)?.status || '未安装' }}</template>
       </el-table-column>
       <el-table-column label="操作" fixed="right" width="230">
         <template #default="{ row }">
-          <el-button link type="primary" :disabled="!installed(row)" @click="openPlugin(row)">
+          <el-button v-if="installed(row)" link type="primary" @click="openPlugin(row)">
             设置
           </el-button>
-          <el-button v-if="!installed(row)" type="primary" size="small" @click="openPlugin(row)">
+          <el-button v-if="!installed(row) && !installInProgress(panel.tasks, pluginRecord(row))" type="primary" size="small" @click="openPlugin(row)">
             安装
           </el-button>
           <el-button
@@ -193,7 +200,7 @@ defineExpose({
           >
             检查
           </el-button>
-          <el-button link type="danger" :disabled="!installed(row)" @click="removePlugin(row)">
+          <el-button v-if="installed(row)" link type="danger" @click="removePlugin(row)">
             卸载
           </el-button>
         </template>

@@ -24,8 +24,8 @@ install_failure() { local code=$?; printf '\n失败阶段：%s，退出码：%s\
 die() { printf 'OpsView: %s\n失败阶段：%s\n安装日志：%s\n' "$*" "${OPSVIEW_STAGE:-环境检查}" "${OPSVIEW_INSTALL_LOG:-未创建}" >&2; exit 1; }
 
 usage() {
-  echo '用法：bash install.sh [--version v0.1.1] [--public-host 域名或IPv4] [--update]'
-  echo '默认安装 GitHub 最新正式 Release；--update 更新已有安装并在失败时回退。'
+  echo '用法：bash install.sh [--version v0.1.1] [--public-host 域名或IPv4] [--update | --repair]'
+  echo '默认安装 GitHub 最新正式 Release；--update 升级；--repair --version <已安装版本> 修复同版本。'
 }
 
 validate_version() {
@@ -125,12 +125,16 @@ verify_package() {
 }
 
 bootstrap_main() {
-  local version='' mode=install directory base tool public_host=''
+  local version='' mode=install directory base tool public_host='' installed
   local deploy_args=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --version) [ "$#" -ge 2 ] || die '--version 缺少版本号。'; version=$2; validate_version "$version" || die '版本号应为 v0.1.1 或 v0.1.1-rc.1。'; shift 2 ;;
-      --update) mode=update; shift ;;
+      --update|--repair)
+        [ "$mode" = install ] || die '请选择一种维护操作。'
+        mode=${1#--}
+        shift
+        ;;
       --public-host) [ "$#" -ge 2 ] || die '--public-host 缺少地址。'; public_host=$2; shift 2 ;;
       -h|--help) usage; return ;;
       *) usage >&2; die "未知参数：$1" ;;
@@ -139,7 +143,7 @@ bootstrap_main() {
   if [ "$(uname -s)" = Linux ] && [ "$(id -u)" -eq 0 ]; then setup_install_log; trap install_failure ERR; fi
   stage_start 1 环境检查
   check_host
-  for tool in tar gzip sha256sum mktemp awk sed flock; do
+  for tool in tar gzip sha256sum mktemp awk sed grep flock; do
     command -v "$tool" >/dev/null || die "缺少基础命令 $tool，请安装 tar gzip coreutils util-linux。"
   done
   # Shared by install/update entry points. Held through the child deploy process.
@@ -149,6 +153,12 @@ bootstrap_main() {
   if [ "$mode" = install ]; then
     if [ -e /opt/opsview/bin/opsview ] || [ -e /var/lib/opsview/panel/opsview.db ] || [ -e /etc/systemd/system/opsview-panel.service ]; then
       die '检测到已有安装，请使用 --update；不会覆盖已有数据。'
+    fi
+  elif [ "$mode" = repair ]; then
+    [ -n "$version" ] || die '修复需要 --version 指定已安装的版本。'
+    [ -z "$public_host" ] || die '修复使用已有面板地址。'
+    if [ -x /opt/opsview/bin/opsview ] && installed=$(/opt/opsview/bin/opsview version 2>/dev/null); then
+      [ "v$installed" = "$version" ] || die "修复版本必须与已安装版本 v$installed 一致。"
     fi
   else
     [ -x /opt/opsview/bin/opsview ] || die '未检测到已有安装，请移除 --update。'
@@ -166,7 +176,7 @@ bootstrap_main() {
   stage_start 3 下载
   base="https://github.com/$OPSVIEW_REPOSITORY/releases/download/$version"
   printf '正在下载 OpsView %s（%s）…\n' "$version" "$mode"
-  download "$base/SHA256SUMS" "$directory/SHA256SUMS" || die '无法下载 SHA256SUMS；请确认版本已发布且仓库公开。'
+  download "$base/SHA256SUMS" "$directory/SHA256SUMS" || die "无法下载 $version 的 SHA256SUMS；请确认该版本的正式制品已发布。"
   download "$base/$OPSVIEW_ASSET" "$directory/$OPSVIEW_ASSET" || die '发布包下载失败。'
   stage_done
   stage_start 4 校验解压
@@ -176,6 +186,14 @@ bootstrap_main() {
   export OPSVIEW_BOOTSTRAP=1
   [ -z "$public_host" ] || deploy_args+=(--public-host "$public_host")
   OPSVIEW_STAGE="5–8/8 安装服务"
+  if [ "$mode" = repair ]; then
+    local release="$directory/opsview-linux-amd64"
+    [ "$(grep -c '^repair=false$' "$release/deploy/update.sh" || true)" = 1 ] ||
+      die "$version 的发布包不支持同版本修复。"
+    [ "v$("$release/bin/opsview" version)" = "$version" ] || die '发布包内版本与请求不一致。'
+    deploy_args+=(--repair)
+    mode=update
+  fi
   bash "$directory/opsview-linux-amd64/deploy/$mode.sh" "${deploy_args[@]}"
 }
 

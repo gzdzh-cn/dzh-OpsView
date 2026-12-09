@@ -25,6 +25,9 @@ func (e *Engine) database(ctx context.Context, op model.Operation, log func(stri
 	if err != nil {
 		return nil, err
 	}
+	if !inst.Installed() {
+		return nil, errors.New("请先完成数据库实例安装")
+	}
 	software := inst.Config.String("software")
 	if software != "mysql" && software != "postgresql" {
 		return nil, errors.New("关联实例不是数据库")

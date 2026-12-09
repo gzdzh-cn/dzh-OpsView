@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { installInProgress, instancePasswordError, isInstalled, randomInstancePassword } from '../lib/installation'
 import AppDialog from './AppDialog.vue'
 import ScheduleCycle from './ScheduleCycle.vue'
 import { computed, ref, watch } from 'vue'
@@ -73,6 +74,7 @@ watch(
         JSON.stringify(props.editing?.config || { ...defaults[props.kind], ...props.initial }),
       )
       error.value = ''
+      passwordError.value = ''
       if (props.kind === 'instance' && !form.value.catalogId) {
         form.value.catalogId = panel.catalog.find(
           (v) =>
@@ -84,9 +86,11 @@ watch(
     }
   },
 )
+const passwordError = ref('')
 const instances = computed(() =>
   panel
     .kind('instance')
+    .filter(isInstalled)
     .filter((r) =>
       props.kind === 'site'
         ? ['nginx', 'caddy'].includes(r.config.software)
@@ -101,7 +105,7 @@ const targets = computed(() =>
       props.kind === 'schedule'
         ? r.kind === (form.value.operation === 'renew' ? 'site' : 'backup')
         : ['site', 'database', 'app'].includes(r.kind) ||
-          (r.kind === 'instance' && r.config.software === 'redis' && r.config.mode === 'native'),
+          (r.kind === 'instance' && r.config.software === 'redis' && r.config.mode === 'native' && isInstalled(r)),
     ),
 )
 const version = computed(() => panel.catalog.find((v) => v.id === form.value.catalogId))
@@ -110,10 +114,16 @@ const catalogOptions = computed(() =>
     (v) => !form.value.softwareFilter || v.software === form.value.softwareFilter,
   ),
 )
+function previousInstance(v: Config) {
+  return panel.kind('instance').find((r) => r.config.software === v.software && r.config.version === v.version)
+}
 function occupied(v: Config) {
-  return panel
-    .kind('instance')
-    .some((r) => r.config.software === v.software && r.config.version === v.version)
+  const r = previousInstance(v)
+  return !!r && (isInstalled(r) || r.status === 'uninstalled' || r.config.retainedData || installInProgress(panel.tasks, r))
+}
+function makePassword() {
+  form.value.password = randomInstancePassword()
+  passwordError.value = ''
 }
 function selectVersion() {
   const v = panel.catalog.find((v) => v.id === form.value.catalogId)
@@ -142,6 +152,10 @@ async function save() {
     error.value = '请填写资源名称'
     return
   }
+  if (props.kind === 'instance' && ['mysql', 'postgresql', 'redis'].includes(version.value?.software)) {
+    passwordError.value = instancePasswordError(String(form.value.password || ''))
+    if (passwordError.value) return
+  }
   busy.value = true
   error.value = ''
   try {
@@ -159,6 +173,19 @@ async function save() {
     delete value.softwareFilter
     if (props.kind === 'instance' && ['nginx', 'caddy', 'nodejs'].includes(version.value?.software))
       delete value.password
+    if (props.kind === 'instance' && !props.editing) {
+      const previous = previousInstance(version.value || {})
+      const { resource } = await post('/instances/install', {
+        config: value,
+        resourceId: previous?.id,
+        revision: previous?.revision,
+      })
+      await panel.refresh(['resources', 'tasks'])
+      ElMessage.success('已提交安装，执行进度可在任务中心查看')
+      emit('saved', resource)
+      emit('update:modelValue', false)
+      return
+    }
     let resource: Resource
     if (props.editing)
       resource = await put(`/resources/${props.editing.id}`, {
@@ -257,7 +284,7 @@ void api
               <el-option
                 v-for="r in panel
                   .kind('instance')
-                  .filter((r) => r.config.software === 'php' && r.config.mode === 'native')"
+                  .filter((r) => r.config.software === 'php' && r.config.mode === 'native' && isInstalled(r))"
                 :key="r.id"
                 :value="r.id"
                 :label="r.name + ' · ' + r.config.version"
@@ -373,6 +400,7 @@ void api
               version?.software === 'redis'
             "
             label="数据库管理员密码"
+            :error="passwordError"
             class="wide"
             required
           >
@@ -380,8 +408,11 @@ void api
               v-model="form.password"
               type="password"
               show-password
-              placeholder="至少 12 位，安装后加密保存"
-            />
+              placeholder="12–128 个 UTF-8 字节"
+              @input="passwordError = ''"
+            >
+              <template #append><el-button @click="makePassword">随机</el-button></template>
+            </el-input>
           </el-form-item>
           <div class="form-help wide">
             极速安装直接部署已验证运行包；编译安装以低权限用户构建主软件，不会自动切换方式。

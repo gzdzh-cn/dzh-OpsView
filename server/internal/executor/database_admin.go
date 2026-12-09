@@ -90,6 +90,9 @@ func (e *Engine) databaseAdmin(ctx context.Context, op model.Operation, log func
 	if i.Kind != "instance" || (sw != "mysql" && sw != "postgresql") {
 		return nil, errors.New("请选择本机受管数据库实例")
 	}
+	if !i.Installed() {
+		return nil, errors.New("请先完成数据库实例安装")
+	}
 	pg := sw == "postgresql"
 	p := op.Params
 	a := strings.TrimPrefix(op.Name, "dbadmin.")

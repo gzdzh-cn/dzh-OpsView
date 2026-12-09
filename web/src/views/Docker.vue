@@ -3,7 +3,8 @@ import LoadingContent from '../components/LoadingContent.vue'
 import AppDialog from '../components/AppDialog.vue'
 import PluginMarket from '../components/PluginMarket.vue'
 import DataList from '../components/DataList.vue'
-import { ref, computed } from 'vue'
+import { ref, computed, onBeforeUnmount } from 'vue'
+import { waitForTask } from '../lib/taskProgress'
 import { usePageState } from '../composables/pageState'
 import { usePageQuery } from '../composables/pageQuery'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -41,13 +42,27 @@ async function inspect() {
   if (ready) await loadItems(true)
 }
 const load = () => loadItems(true)
-async function startEngine() {
+const engineOperation = ref('')
+const engineTaskError = ref('')
+let engineJob: AbortController | undefined
+onBeforeUnmount(() => engineJob?.abort())
+
+async function runEngineTask(operation: 'install' | 'start') {
+  if (engineOperation.value) return
+  const job = (engineJob = new AbortController())
+  engineOperation.value = operation
+  engineTaskError.value = ''
   try {
-    await post('/system/actions/start-docker')
-    ElMessage.success('启动任务已提交，请稍后重新检测')
-    await panel.refresh()
+    const task = await post('/system/actions/' + operation + '-docker')
+    await waitForTask(task.id, job.signal)
+    ElMessage.success(operation === 'install' ? 'Docker 安装完成' : 'Docker 已启动')
   } catch (e) {
-    ElMessage.error(errorText(e))
+    if (!job.signal.aborted) engineTaskError.value = errorText(e)
+  } finally {
+    if (!job.signal.aborted) {
+      await Promise.all([inspect(), panel.refresh(['tasks'])])
+      engineOperation.value = ''
+    }
   }
 }
 const content = ref(''),
@@ -125,9 +140,7 @@ async function install() {
       '安装 Docker',
       { confirmButtonText: '安装', cancelButtonText: '取消' },
     )
-    await post('/system/actions/install-docker')
-    await panel.refresh()
-    ElMessage.success('安装任务已提交')
+    await runEngineTask('install')
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error(errorText(e))
   }
@@ -147,15 +160,16 @@ async function install() {
       <el-button link @click="inspect">重试检测</el-button>
     </el-alert>
   </section>
+  <el-alert v-if="engineTaskError" :title="engineTaskError" type="error" :closable="false" />
   <LoadingContent :busy="engineBusy" :ready="engineReady">
     <section v-if="!engine || engine.status !== 'ready'" class="surface engine-message">
       <h3>{{ engineError || engine?.reason || '正在检测 Docker 引擎…' }}</h3>
       <p v-if="engine?.status === 'incompatible'">面板支持 API 1.41–1.47，请手动配置兼容引擎。</p>
       <el-button :loading="engineBusy" @click="inspect">重新检测</el-button>
-      <el-button v-if="engine?.status === 'not_installed'" type="primary" @click="install">
+      <el-button v-if="engine?.status === 'not_installed'" type="primary" :disabled="!!engineOperation" :loading="engineOperation === 'install'" @click="install">
         安装 Docker 引擎
       </el-button>
-      <el-button v-if="engine?.status === 'stopped'" type="primary" @click="startEngine">
+      <el-button v-if="engine?.status === 'stopped'" type="primary" :disabled="!!engineOperation" :loading="engineOperation === 'start'" @click="runEngineTask('start')">
         启动 Docker 服务
       </el-button>
     </section>
@@ -171,19 +185,13 @@ async function install() {
         </div>
         <div class="page-toolbar-right">
           <el-button
-            :icon="RefreshRight"
-            :loading="busy"
-            aria-label="刷新 Docker 列表"
-            title="刷新"
-            @click="load"
-          />
-          <el-button
             v-if="tab !== 'containers'"
             :icon="Plus"
             @click="manage(tab === 'images' ? 'pull' : 'create')"
           >
             {{ tab === 'images' ? '拉取镜像' : '创建' }}
           </el-button>
+          <el-button :icon="RefreshRight" :loading="busy" aria-label="刷新 Docker 列表" title="刷新" @click="load" />
         </div>
       </div>
       <div v-if="error" class="notice warn" style="margin: 0 20px 20px">{{ error }}</div>

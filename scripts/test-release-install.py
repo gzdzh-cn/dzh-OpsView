@@ -109,6 +109,23 @@ with tempfile.TemporaryDirectory() as folder:
     assert json.loads(Path('/etc/opsview/panel.json').read_text())['port']==port
     assert json.loads(Path('/etc/opsview/panel.json').read_text())['protocol']=='http'
     login()
+    config = Path('/etc/opsview/panel.json').read_bytes()
+    panel = Path('/var/lib/opsview/panel')
+    key = (panel/'master.key').read_bytes()
+    cert = (panel/'panel.pem').read_bytes()
+    unit = Path('/etc/systemd/system/opsview-panel.service')
+    executor = Path('/opt/opsview/bin/opsview-executor')
+    run(['systemctl', 'stop', 'opsview-panel.service', 'opsview-executor.service'])
+    unit.unlink()
+    executor.unlink()
+    run(['systemctl', 'daemon-reload'])
+    run(['ov', 'repair', '--yes'])
+    assert unit.is_file() and executor.is_file()
+    assert Path('/etc/opsview/panel.json').read_bytes() == config
+    assert (panel/'master.key').read_bytes() == key and (panel/'panel.pem').read_bytes() == cert
+    assert run(['opsview', 'version']).strip() == tag.removeprefix('v')
+    login()
+    print('PASS: public same-version ov repair restored missing program and service unit, preserving credentials and HTTP settings')
     for log in Path('/var/log/opsview').glob('*.log'):
         assert password not in log.read_text()
     assert password not in run(['journalctl','-u','opsview-panel','-u','opsview-executor','--no-pager'])

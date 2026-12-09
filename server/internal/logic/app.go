@@ -205,8 +205,17 @@ func (a *App) Queue(r model.Resource, action string, p model.Config) (model.Task
 	if r.Kind == "app" {
 		return model.Task{}, errors.New("应用进程功能已下线，已有服务与数据保留")
 	}
-	if r.Kind == "instance" && action == "install" && (r.Status == "error" || r.Status == "uninstalled" || r.Config.Bool("retainedData")) {
-		return model.Task{}, errors.New("失败或已卸载的实例仍保留版本占用，请卸载并明确清理记录后重新安装")
+	if r.Kind == "instance" {
+		if action == "install" {
+			if r.Installed() || r.Status == "error" || r.Status == "uninstalled" || r.Config.Bool("retainedData") {
+				return model.Task{}, errors.New("已有安装或保留数据，请在软件市场管理")
+			}
+			if err := ValidateInstancePassword(r.Config); err != nil {
+				return model.Task{}, err
+			}
+		} else if action != "uninstall" && !r.Installed() {
+			return model.Task{}, errors.New("软件尚未完成安装")
+		}
 	}
 	if r.Kind == "instance" && model.IsWebServer(r.Config.String("software")) && action == "switch-version" {
 		all, err := a.Store.Resources("instance")
@@ -281,6 +290,9 @@ func (a *App) Queue(r model.Resource, action string, p model.Config) (model.Task
 		if e != nil {
 			return model.Task{}, errors.New("关联实例不存在")
 		}
+		if !i.Installed() {
+			return model.Task{}, errors.New("关联实例尚未完成安装")
+		}
 		if r.Kind == "site" && !model.IsWebServer(i.Config.String("software")) {
 			return model.Task{}, errors.New("网站必须关联受管 Web 服务")
 		}
@@ -302,7 +314,7 @@ func (a *App) Queue(r model.Resource, action string, p model.Config) (model.Task
 		if target.Status == "recycled" {
 			return model.Task{}, errors.New("备份目标已回收，请使用回收站恢复")
 		}
-		if target.Kind != "site" && target.Kind != "app" && target.Kind != "database" && !(target.Kind == "instance" && target.Config.String("software") == "redis" && target.Config.String("mode") == "native") {
+		if target.Kind != "site" && target.Kind != "app" && target.Kind != "database" && !(target.Kind == "instance" && target.Config.String("software") == "redis" && target.Config.String("mode") == "native" && target.Installed()) {
 			return model.Task{}, errors.New("仅支持网站、应用、数据库和原生 Redis 备份")
 		}
 		p["target"] = target
@@ -609,6 +621,10 @@ func (a *App) runNext(ctx context.Context) {
 			if op.Name == "site.apply" {
 				r.Name = op.Resource.Name
 				r.Config = op.Resource.Config
+			}
+			if op.Name == "instance.install" || op.Name == "plugin.install" {
+				delete(r.Config, "installationIncomplete")
+				r.Config["installedAt"] = dao.Now()
 			}
 			for k, v := range data {
 				r.Config[k] = v

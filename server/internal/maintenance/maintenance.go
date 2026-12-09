@@ -26,8 +26,8 @@ import (
 	"time"
 )
 
-var Commands = []string{"status", "start", "stop", "restart", "username", "password", "port", "info", "recover-access", "reset-2fa", "logs", "backup", "diagnose", "update", "ssl off", "entry on", "entry off", "uninstall"}
-var labels = []string{"查看服务状态", "启动面板服务", "停止面板服务", "重启面板服务", "修改管理员用户名", "修改或重置密码", "修改面板端口", "查看登录链接和用户名", "清除面板 IP 访问限制", "关闭双因素认证", "查看服务日志", "备份面板配置", "导出诊断信息", "更新面板", "关闭 SSL 证书（切换 HTTP）", "开启安全入口（重新生成）", "关闭安全入口", "卸载 OpsView"}
+var Commands = []string{"status", "start", "stop", "restart", "username", "password", "port", "info", "recover-access", "reset-2fa", "logs", "backup", "diagnose", "update", "ssl off", "entry on", "entry off", "uninstall", "repair"}
+var labels = []string{"查看服务状态", "启动面板服务", "停止面板服务", "重启面板服务", "修改管理员用户名", "修改或重置密码", "修改面板端口", "查看登录链接和用户名", "清除面板 IP 访问限制", "关闭双因素认证", "查看服务日志", "备份面板配置", "导出诊断信息", "升级面板", "关闭 SSL 证书（切换 HTTP）", "开启安全入口（重新生成）", "关闭安全入口", "卸载 OpsView", "修复面板"}
 
 const panelUnit = "opsview-panel.service"
 const executorUnit = "opsview-executor.service"
@@ -90,7 +90,7 @@ func (r *Runner) help() {
 	r.menuColumns()
 	fmt.Fprintln(r.Out, "命令："+strings.Join(Commands, " | "))
 	fmt.Fprintln(r.Out, "卸载面板及受管软件：ov uninstall（仅输入小写 y 确认；保留源码、网站文件和数据库数据）")
-	fmt.Fprintln(r.Out, "    init             显式初始化随机管理员（仅未初始化时）\n密码输入：ov password [--generate | --stdin]\n端口修改：ov port <端口> [--source IP/CIDR] [--yes]\n地址修正：ov info --public-host <域名或IPv4>\n版本更新：ov update [--version <版本号>]\n安全入口：ov entry on|off（on 每次重新生成；reset 兼容关闭）\n防火墙事务：ov firewall status|rollback [--yes]\n网页入口：ov panel on|off\n高级安全：ov security status|recover [--yes]\n备份恢复：ov restore --file <.ovp> [--switch --yes]")
+	fmt.Fprintln(r.Out, "    init             显式初始化随机管理员（仅未初始化时）\n密码输入：ov password [--generate | --stdin]\n端口修改：ov port <端口> [--source IP/CIDR] [--yes]\n地址修正：ov info --public-host <域名或IPv4>\n版本升级：ov update [--version <版本号>]\n同版本修复：ov repair [--yes]\n安全入口：ov entry on|off（on 每次重新生成；reset 兼容关闭）\n防火墙事务：ov firewall status|rollback [--yes]\n网页入口：ov panel on|off\n高级安全：ov security status|recover [--yes]\n备份恢复：ov restore --file <.ovp> [--switch --yes]")
 }
 func (r *Runner) line(prompt string) (string, error) {
 	fmt.Fprint(r.Out, prompt)
@@ -135,7 +135,14 @@ func (r *Runner) menu() error {
 			fmt.Fprintf(r.Out, "无效编号，请输入 0–%d\n", len(Commands))
 			continue
 		}
-		if e = r.command(strings.Fields(Commands[n-1])); e != nil {
+		command := Commands[n-1]
+		if command == "update" {
+			e = r.confirm("确认升级到最新稳定版？面板和执行器将短暂中断", false)
+		}
+		if e == nil {
+			e = r.command(strings.Fields(command))
+		}
+		if e != nil {
 			if errors.Is(e, errUninstalled) {
 				return nil
 			}
@@ -171,8 +178,8 @@ func (r *Runner) metadata(command string, input any) ([]byte, error) {
 func (r *Runner) command(args []string) error {
 	command := args[0]
 	args = args[1:]
-	// Maintenance operations and deployments share one lock. ov update lets the bootstrap acquire it.
-	if command != "update" && command != "logs" && command != "status" {
+	// Maintenance operations and deployments share one lock. Upgrade and repair let the bootstrap acquire it.
+	if command != "update" && command != "repair" && command != "logs" && command != "status" {
 		lock, e := os.OpenFile("/run/lock/opsview-install.lock", os.O_CREATE|os.O_RDWR, 0600)
 		if e != nil {
 			return e
@@ -323,6 +330,23 @@ func (r *Runner) command(args []string) error {
 			return errors.New("用法：ov update [--version v0.1.1]")
 		}
 		return r.exec("bash", append([]string{"/opt/opsview/bin/opsview-install.sh", "--update"}, args...)...)
+	case "repair":
+		yes := len(args) == 1 && args[0] == "--yes"
+		if len(args) != 0 && !yes {
+			return errors.New("用法：ov repair [--yes]")
+		}
+		if r.Executable != "/opt/opsview/bin/opsview" {
+			return errors.New("ov repair 仅支持标准版安装")
+		}
+		tag := "v" + version.Current
+		if e := r.confirm("确认重装 OpsView "+tag+"？面板和执行器将短暂中断", yes); e != nil {
+			return e
+		}
+		bootstrap := "/opt/opsview/bin/opsview-install.sh"
+		if _, e := os.Stat(bootstrap); e != nil {
+			return fmt.Errorf("无法读取本机安装脚本，请使用官方安装脚本 --repair --version %s：%w", tag, e)
+		}
+		return r.exec("bash", bootstrap, "--repair", "--version", tag)
 	default:
 		r.help()
 		return fmt.Errorf("未知命令：%s", command)

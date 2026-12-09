@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isInstalled } from '../lib/installation'
 import LoadingContent from '../components/LoadingContent.vue'
 import DataList from '../components/DataList.vue'
 import { computed, onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
@@ -73,7 +74,7 @@ const shortcuts = computed(() => [
   },
   {
     label: '软件实例',
-    count: panel.kind('instance').length,
+    count: panel.kind('instance').filter(isInstalled).length,
     icon: Box,
     route: '/software',
     color: 'amber',

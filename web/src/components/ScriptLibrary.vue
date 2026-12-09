@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ToolbarSearch from './ToolbarSearch.vue'
+import { usePageState } from '../composables/pageState'
 import { ref, watch, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, post, put, errorText, type Config, type Resource } from '../lib/api'
@@ -138,6 +140,7 @@ async function importScript() {
     ElMessage.error(errorText(e))
   }
 }
+const search = usePageState('script-library:toolbar-query', '')
 </script>
 <template>
   <section class="surface">
@@ -146,12 +149,13 @@ async function importScript() {
         <el-button type="primary" @click="edit()">添加脚本</el-button>
         <el-button @click="importOpen = true">导入</el-button>
       </div>
+      <ToolbarSearch v-model="search" label="搜索脚本库" :loading="busy" @refresh="load(true)" />
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false">
       <el-button link @click="load(true)">重试</el-button>
     </el-alert>
     <LoadingContent :busy="busy" :ready="hasData">
-      <DataList :rows="data" state-key="script-library" searchable>
+      <DataList :rows="data" state-key="script-library" :search-query="search">
         <el-table-column prop="name" label="脚本名称" min-width="160" />
         <el-table-column label="类型">
           <template #default="{ row }">{{ row.config.operation }}</template>

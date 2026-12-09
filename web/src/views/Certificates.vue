@@ -93,6 +93,7 @@ function renewal(row: LibraryCertificate) {
   return '自动续期'
 }
 async function refresh() {
+  loading.value = true
   error.value = ''
   try {
     library.value = await api<CertificateLibrary>('/ssl', { signal: lifetime.signal })
@@ -280,6 +281,7 @@ onUnmounted(() => {
         <el-button :disabled="busy" @click="show('dns')">DNS 密钥配置</el-button>
         <el-button :loading="busy && !dialog" @click="scan">同步现有证书</el-button>
       </div>
+      <div class="page-toolbar-right"><el-button :loading="loading" @click="refresh">刷新</el-button></div>
     </div>
     <div class="page-toolbar">
       <el-checkbox :model-value="saasTerms" :disabled="savingTerms" @change="saveSaaSTerms($event === true)">

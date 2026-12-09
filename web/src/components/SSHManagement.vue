@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ToolbarSearch from './ToolbarSearch.vue'
+
 import AppDialog from './AppDialog.vue'
 import LoadingContent from './LoadingContent.vue'
 import { computed, ref, onBeforeUnmount } from 'vue'
@@ -11,6 +13,7 @@ import { post, errorText, type Config } from '../lib/api'
 const emit = defineEmits(['protection'])
 const tab = usePageState('ssh-tab', 'settings')
 const period = usePageState('ssh-period', '24h')
+const search = usePageState(() => 'ssh-query:' + tab.value, '')
 const { data, busy: reading, error, load, hasData } = usePageQuery<Config>('/system/ssh', {})
 const {
   data: logs,
@@ -337,12 +340,13 @@ async function confirmStop() {
         <div class="page-toolbar">
           <span class="form-help">{{ users.notice }}</span>
           <el-button type="primary" @click="openUser('create')">创建系统账号</el-button>
+          <ToolbarSearch v-model="search" label="搜索系统账号" :loading="userReading" @refresh="loadUsers(true)" />
         </div>
         <el-alert v-if="usersError" :title="usersError" type="error" :closable="false">
           <el-button link @click="loadUsers(true)">重试</el-button>
         </el-alert>
         <LoadingContent :busy="userReading" :ready="usersReady">
-          <DataList :rows="users.rows || []" state-key="ssh-users" searchable>
+          <DataList :rows="users.rows || []" state-key="ssh-users" :search-query="search">
             <el-table-column prop="username" label="用户名" min-width="120" />
             <el-table-column prop="uid" label="UID" width="80" />
             <el-table-column prop="home" label="主目录" min-width="160" show-overflow-tooltip />
@@ -385,6 +389,7 @@ async function confirmStop() {
           >
             添加公钥
           </el-button>
+          <ToolbarSearch v-model="search" label="搜索 SSH 公钥" :loading="reading" @refresh="load(true)" />
         </div>
         <el-alert
           v-if="data.keys?.reason"
@@ -392,7 +397,7 @@ async function confirmStop() {
           type="info"
           :closable="false"
         />
-        <DataList :rows="data.keys?.rows || []" state-key="ssh-keys" searchable>
+        <DataList :rows="data.keys?.rows || []" state-key="ssh-keys" :search-query="search">
           <el-table-column prop="type" label="类型" width="170" />
           <el-table-column prop="fingerprint" label="指纹" min-width="340" show-overflow-tooltip />
           <el-table-column prop="comment" label="备注" min-width="150" show-overflow-tooltip />
@@ -421,12 +426,12 @@ async function confirmStop() {
             <el-option label="最近 30 天" value="30d" />
           </el-select>
           <span>采样成功 {{ logs.success || 0 }} · 失败 {{ logs.failed || 0 }}</span>
-          <el-button @click="loadLogs(true)">刷新记录</el-button>
+          <ToolbarSearch v-model="search" label="搜索 SSH 登录记录" :loading="logReading" @refresh="loadLogs(true)" />
         </div>
         <el-alert v-if="logsError" :title="logsError" type="error" :closable="false" />
         <p class="form-help">{{ logs.notice }}</p>
         <LoadingContent :busy="logReading" :ready="logsReady">
-          <DataList :rows="logs.rows || []" searchable state-key="ssh-logins">
+          <DataList :rows="logs.rows || []" :search-query="search" state-key="ssh-logins">
             <el-table-column prop="status" label="结果" width="90" />
             <el-table-column prop="time" label="时间" min-width="190" />
             <el-table-column prop="username" label="账号" min-width="120" />
