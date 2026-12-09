@@ -153,8 +153,8 @@ func (e *Engine) system(ctx context.Context, op model.Operation, log func(string
 		if err = security.WriteAtomic("/etc/apt/sources.list.d/opsview-docker.sources", []byte(source), 0644); err != nil {
 			return nil, err
 		}
-		if err = run(ctx, log, "", nil, nil, "apt-get", "update"); err != nil {
-			return nil, fmt.Errorf("更新软件包索引失败：%w", err)
+		if err = run(ctx, log, "", nil, nil, "apt-get", "update", "--error-on=any"); err != nil {
+			return nil, fmt.Errorf("更新 Docker 软件包索引失败：%w", err)
 		}
 		if err = run(ctx, log, "", []string{"DEBIAN_FRONTEND=noninteractive"}, nil, "apt-get", "install", "-y", "docker-ce", "docker-ce-cli", "containerd.io", "docker-buildx-plugin", "docker-compose-plugin"); err != nil {
 			return nil, fmt.Errorf("安装 Docker Engine 与 Compose 失败：%w", err)
