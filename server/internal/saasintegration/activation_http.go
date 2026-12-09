@@ -177,6 +177,10 @@ func serveManagedActivation(cfg Config, node string, w http.ResponseWriter, r *h
 
 func writeActivationError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrACMEEmailRequired):
+		failure(w, http.StatusConflict, "ACME_EMAIL_REQUIRED")
+	case errors.Is(err, ErrACMETermsRequired):
+		failure(w, http.StatusConflict, "ACME_TERMS_REQUIRED")
 	case errors.Is(err, ErrActivationMissing):
 		failure(w, http.StatusNotFound, "ACTIVATION_NOT_FOUND")
 	case errors.Is(err, ErrActivationConflict):

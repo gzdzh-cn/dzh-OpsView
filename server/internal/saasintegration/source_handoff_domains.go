@@ -33,7 +33,7 @@ type sourceHandoffDomainBackend interface {
 
 func sourceHandoffDomainsAllowed(cfg Config, client access) bool {
 	_, supported := cfg.SiteLifecycle.(sourceHandoffDomainBackend)
-	return supported && cfg.ReadManagedSite != nil && cfg.SiteSourceHandoff != nil && cfg.SiteAlias != nil && len(client.DomainChangeSuffixes) != 0 &&
+	return supported && cfg.ReadManagedSite != nil && cfg.SiteSourceHandoff != nil && cfg.SiteAlias != nil && (client.AutomaticDomains || len(client.DomainChangeSuffixes) != 0) &&
 		slices.Contains(client.Scopes, SiteRecycleScope) && slices.Contains(client.Scopes, SiteSourceHandoffScope) &&
 		slices.Contains(client.Scopes, SiteAliasScope) && slices.Contains(client.Scopes, DomainPreflightScope)
 }

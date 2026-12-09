@@ -244,6 +244,14 @@ func (a *App) runSaaSSiteAlias(ctx context.Context, task model.Task, original mo
 		finish(false, "次要域名授权或执行器不可用，保留原请求待核对")
 		return
 	}
+	contact := policy.Contact
+	if rec.Domain != "" {
+		contact, err = a.saasACMEContact(policy.Allowlist, key.Principal, policy.Contact)
+		if err != nil {
+			finish(false, err.Error())
+			return
+		}
+	}
 	worker, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	done := make(chan struct{})
 	go func() {
@@ -265,7 +273,7 @@ func (a *App) runSaaSSiteAlias(ctx context.Context, task model.Task, original mo
 	defer func() { cancel(); <-done }()
 	op := original
 	op.Name, op.Params = "site.saas-secondary-change", maps.Clone(p)
-	op.Params["saasNodeAddresses"], op.Params["acmeContact"], op.Params["aliasPlan"] = policy.Addresses, policy.Contact, baseline
+	op.Params["saasNodeAddresses"], op.Params["acmeContact"], op.Params["aliasPlan"] = policy.Addresses, contact, baseline
 	op.Params["saasExpected"], op.Params["saasManifest"] = rec.Active, rec.Manifest
 	op.Params["oldAlias"], op.Params["newAlias"], op.Params["bindingVersion"], op.Params["aliasRedirectHTTPS"] =
 		rec.Previous, rec.Domain, rec.BindingVersion, rec.RedirectHTTP

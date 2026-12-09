@@ -4,9 +4,10 @@ import { ElMessage } from 'element-plus'
 import { api, errorText, post, put } from '../lib/api'
 import AppDialog from './AppDialog.vue'
 import LoadingContent from './LoadingContent.vue'
+import SaaSConnectionList from './SaaSConnectionList.vue'
 
 type Identity = { id: string; managed: boolean; scopes: string[] }
-type Settings = { enabled:boolean; listen:string; endpoint:string; sources:string[]; domains:string[]; exact_domains:string[]; publish:boolean; version:number; node:string; identities:Identity[]; listening:boolean; previous_listen?:string; previous_endpoint?:string; previous_listening?:boolean; endpoint_pending?:string[]; legacy_runtime?:boolean; acme_terms_accepted?:boolean; ingress_addresses?:string[] }
+type Settings = { bound_pairing?:boolean; enabled:boolean; listen:string; endpoint:string; sources:string[]; domains:string[]; exact_domains:string[]; publish:boolean; version:number; node:string; identities:Identity[]; listening:boolean; previous_listen?:string; previous_endpoint?:string; previous_listening?:boolean; endpoint_pending?:string[]; legacy_runtime?:boolean; acme_terms_accepted?:boolean; ingress_addresses?:string[] }
 const state=ref<Settings>(), draft=ref({enabled:false,listenHost:'127.0.0.1',port:19447,endpoint:'',sources:'',domains:'',exact:'',publish:false,acmeTerms:false,ingress:''})
 const loading=ref(false), busy=ref(false), error=ref(''), formError=ref('')
 const action=ref<'save'|'generate'|'revoke'|'retire'|''>('')
@@ -62,7 +63,8 @@ async function copy(){
 <template>
   <el-alert v-if="error" :title="error" type="error" :closable="false"><el-button link @click="load()">重试</el-button></el-alert>
   <LoadingContent :busy="loading" :ready="!!state">
-    <section v-if="state" class="surface settings-surface">
+    <SaaSConnectionList v-if="state?.bound_pairing" :legacy-identities="state.enabled ? legacy : []" />
+    <section v-if="state && (!state.bound_pairing || state.enabled)" class="surface settings-surface">
       <el-alert v-if="state.previous_listen" type="info" :closable="false" show-icon title="入口切换待核对">
         <p>旧入口：{{state.previous_endpoint}}（{{state.previous_listen}}，{{state.previous_listening?'监听中':'未监听'}}）</p>
         <p>新入口：{{state.endpoint}}（{{state.listening?'监听中':'未监听'}}）。请在 SaaS 部署管理中核验新入口，完成后刷新。</p>
@@ -70,6 +72,7 @@ async function copy(){
         <el-button type="warning" :disabled="!state.listening||!!state.endpoint_pending?.length" @click="show('retire')">关闭旧监听</el-button>
       </el-alert>
       <el-form label-position="top" :disabled="busy" @submit.prevent="show('save')">
+        <h3 v-if="state.bound_pairing">旧版对接设置</h3>
         <el-form-item label="专项对接"><el-switch v-model="draft.enabled" active-text="开启" inactive-text="关闭" /></el-form-item>
         <div class="integration-columns">
           <el-form-item label="本机监听 IP"><el-input v-model="draft.listenHost" /></el-form-item>
@@ -98,7 +101,7 @@ async function copy(){
         <el-button type="primary" native-type="submit">保存配置</el-button>
       </el-form>
     </section>
-    <section v-if="state" class="surface settings-surface integrations-identities">
+    <section v-if="state && (!state.bound_pairing || state.enabled)" class="surface settings-surface integrations-identities">
       <div class="integration-title">
         <strong>机器身份</strong>
         <el-button type="primary" :disabled="!state.listening||!state.endpoint||!state.sources?.length" @click="show('generate')">生成连接凭证</el-button>

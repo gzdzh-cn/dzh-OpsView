@@ -283,7 +283,7 @@ async function send() {
       </DataList>
     </LoadingContent>
   </section>
-  <details v-if="!panelOnly" class="surface compact-details">
+  <details v-if="!panelOnly" open class="surface compact-details backup-configuration">
     <summary>业务备份配置与存储</summary>
     <Resources kind="backup" embedded />
   </details>
@@ -334,3 +334,7 @@ async function send() {
     </template>
   </AppDialog>
 </template>
+
+<style scoped>
+.backup-configuration { margin-top: 12px; }
+</style>

@@ -130,7 +130,7 @@ func provisionAllowed(p allowlist, client access, site string, in *ProvisionSpec
 }
 
 func provisionDomainAllowed(client access, domain string) bool {
-	return slices.Contains(client.ProvisionExact, domain) || slices.ContainsFunc(client.ProvisionDomains, func(suffix string) bool {
+	return (client.AutomaticDomains && validPreflightDomain(domain)) || slices.Contains(client.ProvisionExact, domain) || slices.ContainsFunc(client.ProvisionDomains, func(suffix string) bool {
 		return strings.HasSuffix(domain, "."+suffix)
 	})
 }

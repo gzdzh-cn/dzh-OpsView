@@ -2,12 +2,12 @@
 import LoadingContent from '../components/LoadingContent.vue'
 import AppDialog from '../components/AppDialog.vue'
 import AppDrawer from '../components/AppDrawer.vue'
-import { isAbort } from '../lib/query'
+import { isAbort, queries } from '../lib/query'
 import { usePageState } from '../composables/pageState'
 import DataList from '../components/DataList.vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onUnmounted, ref } from 'vue'
-import { Clock, ArrowRight } from '@element-plus/icons-vue'
+import { Clock, ArrowLeft, ArrowRight } from '@element-plus/icons-vue'
 import { usePanel } from '../stores/panel'
 import { post, api, date, errorText, type Task } from '../lib/api'
 import StatusBadge from '../components/StatusBadge.vue'
@@ -32,6 +32,32 @@ async function viewResult(id: string) {
 const tasks = computed(() =>
   panel.tasks.filter((t) => filter.value === 'all' || t.state === filter.value),
 )
+const finished = new Set(['succeeded', 'failed', 'interrupted', 'cancelled'])
+const deleting = ref('')
+async function removeHistory(task: Task) {
+  try {
+    await ElMessageBox.confirm('从任务中心和概览删除这条任务记录？', '删除任务记录', {
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
+  } catch {
+    return
+  }
+  deleting.value = task.id
+  try {
+    await api('/tasks/' + encodeURIComponent(task.id), { method: 'DELETE' })
+    if (selected.value?.id === task.id) close()
+    queries.forget('/tasks')
+    panel.tasks = panel.tasks.filter((row) => row.id !== task.id)
+    await panel.refresh(['tasks', 'overview'])
+    ElMessage.success('任务记录已删除')
+  } catch (e) {
+    ElMessage.error(errorText(e))
+  } finally {
+    deleting.value = ''
+  }
+}
 async function open(task: Task) {
   const id = ++sequence
   reader?.abort()
@@ -92,6 +118,11 @@ async function cancelInstall(id: string) {
 }
 </script>
 <template>
+  <div class="page-toolbar">
+    <router-link to="/" custom v-slot="{ navigate }">
+      <el-button :icon="ArrowLeft" @click="navigate">返回概览</el-button>
+    </router-link>
+  </div>
   <div class="resource-shortcuts" style="margin-top: 0; margin-bottom: 20px">
     <article
       v-for="state in [
@@ -165,7 +196,7 @@ async function cancelInstall(id: string) {
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="120">
+        <el-table-column label="操作" width="150">
           <template #default="{ row }">
             <el-button
               v-if="
@@ -185,6 +216,10 @@ async function cancelInstall(id: string) {
               @click.stop="viewResult(row.id)"
             >
               查看结果
+            </el-button>
+            <el-button v-if="finished.has(row.state)" link type="danger"
+              :loading="deleting === row.id" :disabled="!!deleting" @click.stop="removeHistory(row)">
+              删除
             </el-button>
           </template>
         </el-table-column>

@@ -1,10 +1,11 @@
 import { defineStore } from 'pinia'
-import { computed, ref, reactive } from 'vue'
+import { computed, ref, reactive, watch } from 'vue'
 import { api, setCSRF, errorText, type Resource, type Task } from '../lib/api'
 import { queries, isAbort } from '../lib/query'
 import { clearPageState } from '../composables/pageState'
 import { setSiteCreationRequest } from '../lib/siteCreation'
 import { cachedDirectorySizes } from '../lib/fileSizes'
+import type { OverviewSample } from '../lib/overviewTrend'
 export type Dataset = 'resources' | 'tasks' | 'catalog' | 'overview'
 export type ReadStatus = 'idle' | 'loading' | 'success' | 'error'
 export const usePanel = defineStore('panel', () => {
@@ -22,6 +23,21 @@ export const usePanel = defineStore('panel', () => {
     tasks = ref<Task[]>([]),
     catalog = ref<any[]>([]),
     overview = ref<any>(null)
+  const overviewSamples = ref<OverviewSample[]>([])
+  watch(overview, (value) => {
+    if (!value) return
+    const at = Date.parse(value.timestamp)
+    if (!Number.isFinite(at) || at <= (overviewSamples.value.at(-1)?.at ?? 0)) return
+    overviewSamples.value.push({
+      at,
+      cpu: value.cpu ?? null,
+      memory: value.memory?.usedPercent ?? null,
+      network: value.networkDevices || {},
+      networkTotals: value.networkTotals,
+      disk: value.diskDevices || {},
+    })
+    if (overviewSamples.value.length > 60) overviewSamples.value.shift()
+  }, { flush: 'sync' })
   const loaded = ref(false),
     errors = reactive<Partial<Record<Dataset, string>>>({}),
     status = reactive<Record<Dataset, ReadStatus>>({
@@ -75,6 +91,7 @@ export const usePanel = defineStore('panel', () => {
     tasks.value = []
     catalog.value = []
     overview.value = null
+    overviewSamples.value = []
     for (const key of Object.keys(datasets) as Dataset[]) {
       delete errors[key]
       status[key] = 'idle'
@@ -144,6 +161,7 @@ export const usePanel = defineStore('panel', () => {
     tasks,
     catalog,
     overview,
+    overviewSamples,
     loaded,
     sessionVersion: epoch,
     errors,

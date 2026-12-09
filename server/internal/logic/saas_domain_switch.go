@@ -94,6 +94,11 @@ func (a *App) runSaaSDomainSwitch(ctx context.Context, task model.Task, original
 		finish("interrupted", "AUTHORIZATION_CHANGED", "换域授权或执行器不可用，保留原请求")
 		return
 	}
+	contact, err := a.saasACMEContact(policy.Allowlist, key.Principal, policy.Contact)
+	if err != nil {
+		finish("interrupted", "ACME_CONFIGURATION_REQUIRED", err.Error())
+		return
+	}
 	out, err := a.Store.ValidateDomainSwitch(ctx, key, task, original, SaaSAuthorityTaken)
 	if err != nil {
 		finish("interrupted", "DOMAIN_BASELINE_CHANGED", "原发布版本或站点绑定已变化，请核对原请求")
@@ -127,7 +132,7 @@ func (a *App) runSaaSDomainSwitch(ctx context.Context, task model.Task, original
 	execute := func(name string) (model.Config, error) {
 		op := original
 		op.Name, op.Params = name, maps.Clone(original.Params)
-		op.Params["saasNodeAddresses"], op.Params["acmeContact"], op.Params["stagedCertificate"] = policy.Addresses, policy.Contact, out.Certificate
+		op.Params["saasNodeAddresses"], op.Params["acmeContact"], op.Params["stagedCertificate"] = policy.Addresses, contact, out.Certificate
 		op.Params["aliasPlan"] = aliases
 		return a.Executor.Execute(worker, op, emit)
 	}

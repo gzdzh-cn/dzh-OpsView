@@ -34,7 +34,7 @@ type DomainChangeCheck func(context.Context, ActivationKey, string, DomainChange
 
 func domainPreflightAllowed(client access, site, domain string) bool {
 	matches := func(suffix string) bool { return strings.HasSuffix(domain, "."+suffix) }
-	return slices.Contains(client.Scopes, DomainPreflightScope) && slices.ContainsFunc(client.DomainChangeSuffixes, matches) &&
+	return slices.Contains(client.Scopes, DomainPreflightScope) && ((client.AutomaticDomains && validPreflightDomain(domain)) || slices.ContainsFunc(client.DomainChangeSuffixes, matches)) &&
 		(client.ManagedSites[site] != "" || provisionDomainAllowed(client, domain))
 }
 

@@ -51,8 +51,10 @@ type enrollmentState struct {
 	EndpointAcks     map[string]bool             `json:"endpoint_acks,omitempty"`
 	Tickets          map[string]enrollmentTicket `json:"tickets,omitempty"`
 	// Managed identities only. Imported legacy grants are never silently changed.
-	Identities map[string]bool            `json:"identities,omitempty"`
-	Rotations  map[string]rotationReceipt `json:"rotations,omitempty"`
+	Identities     map[string]bool            `json:"identities,omitempty"`
+	BoundRotations map[string]rotationReceipt `json:"bound_rotations,omitempty"`
+	Rotations      map[string]rotationReceipt `json:"rotations,omitempty"`
+	Connections    map[string]boundConnection `json:"connections,omitempty"`
 }
 type enrollmentTicket struct {
 	Expires     int64  `json:"expires"`
@@ -70,14 +72,17 @@ type rotationReceipt struct {
 }
 type EnrollmentView struct {
 	EnrollmentSettings
-	PreviousListen   string               `json:"previous_listen,omitempty"`
-	PreviousEndpoint string               `json:"previous_endpoint,omitempty"`
-	EndpointPending  []string             `json:"endpoint_pending,omitempty"`
-	Listening        bool                 `json:"listening"`
-	PreviousOnline   bool                 `json:"previous_listening"`
-	LegacyRuntime    bool                 `json:"legacy_runtime"`
-	Node             string               `json:"node"`
-	Identities       []EnrollmentIdentity `json:"identities"`
+	PreviousListen     string                `json:"previous_listen,omitempty"`
+	PreviousEndpoint   string                `json:"previous_endpoint,omitempty"`
+	EndpointPending    []string              `json:"endpoint_pending,omitempty"`
+	Listening          bool                  `json:"listening"`
+	PreviousOnline     bool                  `json:"previous_listening"`
+	LegacyRuntime      bool                  `json:"legacy_runtime"`
+	Node               string                `json:"node"`
+	Identities         []EnrollmentIdentity  `json:"identities"`
+	BoundSuggestedPort int                   `json:"bound_suggested_port,omitempty"`
+	BoundPairing       bool                  `json:"bound_pairing,omitempty"`
+	Connections        []BoundConnectionView `json:"connections,omitempty"`
 }
 type EnrollmentIdentity struct {
 	ID      string   `json:"id"`
@@ -91,6 +96,7 @@ type EnrollmentCode struct {
 	Token    string `json:"token"`
 	Expires  int64  `json:"expires"`
 	Adopt    bool   `json:"adopt,omitempty"`
+	Binding  string `json:"binding,omitempty"`
 }
 type enrollmentRequest struct {
 	Token   string `json:"token,omitempty"`
@@ -112,6 +118,7 @@ type Enrollment struct {
 	authority              *x509.Certificate
 	key                    ed25519.PrivateKey
 	pairingSlots           chan struct{}
+	boundPairing           bool
 }
 
 func NewEnrollment(dir, legacyPolicy string, defaults EnrollmentSettings) (*Enrollment, error) {
@@ -308,7 +315,7 @@ func (e *Enrollment) View() (EnrollmentView, error) {
 	out := EnrollmentView{EnrollmentSettings: p.Enrollment.EnrollmentSettings, PreviousListen: p.Enrollment.PreviousListen, PreviousEndpoint: p.Enrollment.PreviousEndpoint, EndpointPending: pendingEndpointIdentities(p), Node: p.NodeID, Identities: []EnrollmentIdentity{}}
 	seen := map[string]bool{}
 	for _, a := range p.Clients {
-		if seen[a.Principal] {
+		if a.Binding != "" || seen[a.Principal] {
 			continue
 		}
 		seen[a.Principal] = true
@@ -400,7 +407,7 @@ func (e *Enrollment) update(in EnrollmentSettings, endpointChange bool) (Enrollm
 	}
 	// A change to the default domain allowlist must not broaden existing grants.
 	for f, a := range p.Clients {
-		if !p.Enrollment.Identities[a.Principal] || !a.ProvisionAutoEnroll {
+		if a.Binding != "" || !p.Enrollment.Identities[a.Principal] || !a.ProvisionAutoEnroll {
 			continue
 		}
 		if !in.Publish || !subset(a.ProvisionDomains, in.Domains) || !subset(a.ProvisionExact, in.ExactDomains) {
@@ -449,7 +456,7 @@ func pendingEndpointIdentities(p allowlist) []string {
 	}
 	seen := map[string]bool{}
 	for _, grant := range p.Clients {
-		if slices.Contains(grant.Scopes, "node.read") && !p.Enrollment.EndpointAcks[grant.Principal] {
+		if grant.Binding == "" && slices.Contains(grant.Scopes, "node.read") && !p.Enrollment.EndpointAcks[grant.Principal] {
 			seen[grant.Principal] = true
 		}
 	}
@@ -493,7 +500,7 @@ func (e *Enrollment) Generate(mode, principal string) (string, error) {
 		}
 		found := false
 		for _, previous := range p.Clients {
-			if previous.Principal == principal {
+			if previous.Binding == "" && previous.Principal == principal {
 				a = previous
 				found = true
 				break
@@ -534,7 +541,7 @@ func (e *Enrollment) Generate(mode, principal string) (string, error) {
 	if err = e.save(p); err != nil {
 		return "", err
 	}
-	b, _ := json.Marshal(EnrollmentCode{p.NodeID, s.Endpoint, e.serverPin, token, expires, principal != ""})
+	b, _ := json.Marshal(EnrollmentCode{Node: p.NodeID, Endpoint: s.Endpoint, Pin: e.serverPin, Token: token, Expires: expires, Adopt: principal != ""})
 	return "ovsaas1." + base64.RawURLEncoding.EncodeToString(b), nil
 }
 func (e *Enrollment) Revoke(principal string) error {
@@ -543,6 +550,11 @@ func (e *Enrollment) Revoke(principal string) error {
 	p, err := e.policy()
 	if err != nil {
 		return err
+	}
+	for _, current := range p.Enrollment.Connections {
+		if current.Principal == principal && !current.Revoked {
+			return errors.New("请在 SaaS 对接列表撤销此身份")
+		}
 	}
 	if !p.Enrollment.Identities[principal] {
 		return errors.New("该身份须通过原运维配置撤销")
@@ -591,10 +603,29 @@ func (e *Enrollment) allowed(remote net.Addr, bootstrap bool) bool {
 	}
 	return allowedSource(remote, p.Enrollment.Sources)
 }
+func (e *Enrollment) legacyListener(p allowlist, local net.Addr) bool {
+	if local == nil || !p.Enrollment.Enabled {
+		return false
+	}
+	_, port, _ := net.SplitHostPort(local.String())
+	_, current, _ := net.SplitHostPort(p.Enrollment.Listen)
+	_, previous, _ := net.SplitHostPort(p.Enrollment.PreviousListen)
+	return port != "" && (port == current || port == previous)
+}
+
 func (e *Enrollment) configure(server *http.Server) {
 	base := server.TLSConfig
 	base.SessionTicketsDisabled = true
 	base.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		if cfg, matched, err := e.tlsBoundConfig(base, hello); matched {
+			return cfg, err
+		}
+		if e.boundPairing {
+			p, err := e.policy()
+			if err != nil || !e.legacyListener(p, hello.Conn.LocalAddr()) {
+				return nil, errors.New("SaaS listener unavailable")
+			}
+		}
 		if !e.allowed(hello.Conn.RemoteAddr(), false) {
 			return nil, errors.New("SaaS listener unavailable")
 		}
@@ -612,9 +643,10 @@ func (e *Enrollment) configure(server *http.Server) {
 		return alternate, nil
 	}
 	server.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){EnrollmentALPN: func(_ *http.Server, c *tls.Conn, _ http.Handler) { e.serveExchange(c) }}
+	server.TLSNextProto[BoundEnrollmentALPN] = func(_ *http.Server, c *tls.Conn, _ http.Handler) { e.serveBoundExchange(c) }
 	machine := server.Handler
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !e.allowed(textAddr(r.RemoteAddr), false) {
+		if !e.allowMachineRequest(r) {
 			failure(w, 403, "PRINCIPAL_DENIED")
 			return
 		}
@@ -681,7 +713,7 @@ func (e *Enrollment) exchange(remote net.Addr, req enrollmentRequest, oldFingerp
 	}
 	if t.Adopt {
 		legacy := p.Clients[oldFingerprint]
-		if legacy.Principal != t.Grant.Principal {
+		if legacy.Binding != "" || legacy.Principal != t.Grant.Principal {
 			return denied
 		}
 		if t.Request == "" {
@@ -717,21 +749,29 @@ func (e *Enrollment) exchange(remote net.Addr, req enrollmentRequest, oldFingerp
 	}
 	return enrollmentResponse{cert, string(e.serverTrust), t.Grant.Principal, ""}
 }
-func (e *Enrollment) sign(csr, principal string, now time.Time) (string, string, error) {
+func parseEnrollmentCSR(csr string) (*x509.CertificateRequest, error) {
 	der, err := base64.RawURLEncoding.Strict().DecodeString(csr)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	x, err := x509.ParseCertificateRequest(der)
 	if err != nil || x.CheckSignature() != nil || x.PublicKeyAlgorithm != x509.Ed25519 {
-		return "", "", errors.New("invalid SaaS client CSR")
+		return nil, errors.New("invalid SaaS client CSR")
+	}
+	return x, nil
+}
+
+func (e *Enrollment) sign(csr, principal string, now time.Time) (string, string, error) {
+	x, err := parseEnrollmentCSR(csr)
+	if err != nil {
+		return "", "", err
 	}
 	expiry := now.AddDate(0, 0, 90)
 	if expiry.After(e.authority.NotAfter) {
 		return "", "", errors.New("SaaS client CA requires renewal")
 	}
 	template := &x509.Certificate{SerialNumber: serial(), Subject: pkix.Name{CommonName: principal}, NotBefore: now.Add(-time.Minute), NotAfter: expiry, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
-	der, err = x509.CreateCertificate(rand.Reader, template, e.authority, x.PublicKey, e.key)
+	der, err := x509.CreateCertificate(rand.Reader, template, e.authority, x.PublicKey, e.key)
 	if err != nil {
 		return "", "", err
 	}
@@ -752,7 +792,7 @@ func (e *Enrollment) serveRotation(w http.ResponseWriter, r *http.Request) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	p, err := e.policy()
-	if err != nil || !p.Enrollment.Enabled {
+	if err != nil {
 		failure(w, 503, "PAIRING_UNAVAILABLE")
 		return
 	}
@@ -764,8 +804,34 @@ func (e *Enrollment) serveRotation(w http.ResponseWriter, r *http.Request) {
 		failure(w, 403, "PRINCIPAL_DENIED")
 		return
 	}
+	if a.Binding != "" {
+		c := p.Enrollment.Connections[a.Binding]
+		csr, err := parseEnrollmentCSR(req.CSR)
+		if err != nil || c.Fingerprint != digest(csr.RawSubjectPublicKeyInfo) {
+			failure(w, 403, "PRINCIPAL_DENIED")
+			return
+		}
+	}
+	rotations, rotationID, serverTrust := s.Rotations, a.Principal, e.serverTrust
+	if a.Binding != "" {
+		local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+		c, matched := e.boundConnectionAt(p, local)
+		if !matched || c.ID != a.Binding || c.Revoked || c.Fingerprint != digest(leaf.RawSubjectPublicKeyInfo) || !allowedSource(textAddr(r.RemoteAddr), c.Sources) {
+			failure(w, 403, "PRINCIPAL_DENIED")
+			return
+		}
+		serverTrust, err = os.ReadFile(filepath.Join(e.dir, "connection-"+c.ID, "server.crt"))
+		if err != nil {
+			failure(w, 503, "PAIRING_UNAVAILABLE")
+			return
+		}
+		if s.BoundRotations == nil {
+			s.BoundRotations = make(map[string]rotationReceipt)
+		}
+		rotations, rotationID = s.BoundRotations, c.ID
+	}
 	hash := digest([]byte(req.CSR))
-	receipt, exists := s.Rotations[a.Principal]
+	receipt, exists := rotations[rotationID]
 	if exists && receipt.Old == fp {
 		if receipt.CSRHash != hash || receipt.Request != req.Request {
 			failure(w, 409, "PAIRING_CONFLICT")
@@ -781,18 +847,22 @@ func (e *Enrollment) serveRotation(w http.ResponseWriter, r *http.Request) {
 		// Only the most recent old certificate can replay rotation.
 		receipt = rotationReceipt{Old: fp, Request: req.Request, CSRHash: hash, Certificate: cert}
 		p.Clients[newFP] = a
-		s.Rotations[a.Principal] = receipt
+		rotations[rotationID] = receipt
 		if err = e.save(p); err != nil {
 			failure(w, 503, "PAIRING_UNAVAILABLE")
 			return
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(enrollmentResponse{receipt.Certificate, string(e.serverTrust), a.Principal, ""})
+	_ = json.NewEncoder(w).Encode(enrollmentResponse{receipt.Certificate, string(serverTrust), a.Principal, ""})
 }
 
 func (e *Enrollment) EnsureServerIdentity(host string) (string, string, error) {
-	certPath, keyPath := filepath.Join(e.dir, "server.crt"), filepath.Join(e.dir, "server.key")
+	return ensureServerIdentity(e.dir, host)
+}
+
+func ensureServerIdentity(dir, host string) (string, string, error) {
+	certPath, keyPath := filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key")
 	if _, err := tls.LoadX509KeyPair(certPath, keyPath); err == nil {
 		return certPath, keyPath, nil
 	}

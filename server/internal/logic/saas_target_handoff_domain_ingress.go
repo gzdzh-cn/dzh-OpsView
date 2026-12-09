@@ -71,9 +71,18 @@ func (a *App) runSaaSTargetDomainIngress(ctx context.Context, task model.Task, o
 		return
 	}
 	policy := a.saasProvisionPolicy.Load()
+	var contact string
+	if policy != nil {
+		var contactErr error
+		contact, contactErr = a.saasACMEContact(policy.Allowlist, key.Principal, policy.DomainACMEContact)
+		if contactErr != nil {
+			block(contactErr.Error())
+			return
+		}
+	}
 	guard := func() bool {
 		return ctx.Err() == nil && policy != nil && policy.DomainPrepare && a.saasProvisionPolicy.Load() == policy &&
-			api.ValidACMEContact(policy.DomainACMEContact) && (in.TargetMySQL() == "" || policy.MySQLRestore) &&
+			api.ValidACMEContact(contact) && (in.TargetMySQL() == "" || policy.MySQLRestore) &&
 			(!in.MySQL.Database.Messages || policy.MySQLMessages) && api.AuthorizeTargetDomainIngress(policy.Allowlist, key, in.TargetHandoffDomainAdmission, grant)
 	}
 	auth := func(api.TargetHandoffDomainInput, api.ProvisionSpec) bool { return guard() }

@@ -42,6 +42,7 @@ type Node struct {
 	APIVersion        int                     `json:"api_version"`
 	OpsViewVersion    string                  `json:"opsview_version"`
 	Capabilities      []string                `json:"capabilities"`
+	PairingBinding    string                  `json:"pairing_binding,omitempty"`
 	WebServer         string                  `json:"web_server,omitempty"`
 	WebServerID       string                  `json:"web_server_id,omitempty"`
 	WebServerRevision int                     `json:"web_server_revision,omitempty"`
@@ -55,6 +56,8 @@ type Node struct {
 }
 
 type access struct {
+	AutomaticDomains     bool                      `json:"automatic_domains,omitempty"`
+	Binding              string                    `json:"enrollment_binding,omitempty"`
 	Principal            string                    `json:"principal"`
 	Scopes               []string                  `json:"scopes"`
 	MySQL                []string                  `json:"mysql_instances"`
@@ -139,6 +142,7 @@ type Config struct {
 	databaseReadSlots                 chan struct{}
 	EnableCertificateImport           bool                                                        `json:"enable_certificate_import"`
 	ImportCertificates                PreparedCertificateBackend                                  `json:"-"`
+	UsePanelACME                      bool                                                        `json:"-"`
 	EnableAutomaticRenewal            bool                                                        `json:"enable_automatic_certificate_renewal"`
 	EnableSitePolicy                  bool                                                        `json:"enable_site_policy"`
 	EnableSiteEdit                    bool                                                        `json:"enable_site_edit"`
@@ -223,7 +227,7 @@ func Open(cfg Config) (*Listener, error) {
 		cfg.domainSlots = make(chan struct{}, 1)
 	}
 	if cfg.EnableDomainSwitch != (cfg.DomainSwitch != nil) || cfg.EnableDomainSwitch &&
-		(!cfg.EnableDomainPreflight || !cfg.EnableCandidate || cfg.ReadManagedSite == nil || !ValidACMEContact(cfg.ACMEContact) || !cfg.ACMETermsAccepted) {
+		(!cfg.EnableDomainPreflight || !cfg.EnableCandidate || cfg.ReadManagedSite == nil || (!cfg.UsePanelACME && (!ValidACMEContact(cfg.ACMEContact) || !cfg.ACMETermsAccepted))) {
 		return nil, errors.New("SaaS domain switch requires domain preflight, private candidates and operator ACME configuration")
 	}
 	if cfg.EnableSiteAlias != (cfg.SiteAlias != nil) || cfg.EnableSiteAlias && !cfg.EnableDomainSwitch {
@@ -305,7 +309,7 @@ func Open(cfg Config) (*Listener, error) {
 	}
 	if cfg.EnableHandoffDomainCertificate != (cfg.HandoffDomainCertificate != nil) ||
 		cfg.EnableHandoffDomainCertificate && (!cfg.EnableHandoffDomainPreparation || !cfg.EnablePreparedCertificates ||
-			!cfg.ACMETermsAccepted || !ValidACMEContact(cfg.ACMEContact)) {
+			(!cfg.UsePanelACME && (!cfg.ACMETermsAccepted || !ValidACMEContact(cfg.ACMEContact)))) {
 		return nil, errors.New("SaaS target domain certification requires prepared handoff and node ACME enablement")
 	}
 	if cfg.EnableSiteSourceHandoff != (cfg.SiteSourceHandoff != nil) || cfg.EnableSiteSourceHandoff && !cfg.EnableSiteLifecycle {
@@ -338,14 +342,14 @@ func Open(cfg Config) (*Listener, error) {
 		return nil, errors.New("SaaS managed activation requires an explicit setting and backend")
 	}
 	if cfg.EnablePreparedCertificates != (cfg.PreparedCertificates != nil) || cfg.EnablePreparedCertificates &&
-		(!cfg.EnableProvision || cfg.Provision == nil || cfg.ReadManagedSite == nil || !ValidACMEContact(cfg.ACMEContact) || !cfg.ACMETermsAccepted) {
+		(!cfg.EnableProvision || cfg.Provision == nil || cfg.ReadManagedSite == nil || (!cfg.UsePanelACME && (!ValidACMEContact(cfg.ACMEContact) || !cfg.ACMETermsAccepted))) {
 		return nil, errors.New("SaaS prepared certificates require provisioning, a backend, ACME contact and terms acceptance")
 	}
 	if cfg.EnableAutomaticRenewal && !cfg.EnableCertificateRenewal {
 		return nil, errors.New("automatic certificate renewal requires managed certificate renewal")
 	}
 	if cfg.EnableCertificateRenewal != (cfg.RenewCertificates != nil) || cfg.EnableCertificateRenewal &&
-		(!cfg.EnableActivation || cfg.ReadManagedSite == nil || !ValidACMEContact(cfg.ACMEContact) || !cfg.ACMETermsAccepted) {
+		(!cfg.EnableActivation || cfg.ReadManagedSite == nil || (!cfg.UsePanelACME && (!ValidACMEContact(cfg.ACMEContact) || !cfg.ACMETermsAccepted))) {
 		return nil, errors.New("SaaS certificate renewal requires managed activation, a backend, ACME contact and terms acceptance")
 	}
 	if cfg.EnableCertificateImport != (cfg.ImportCertificates != nil) || cfg.EnableCertificateImport &&
@@ -499,6 +503,17 @@ func validateAllowlist(policy allowlist) (allowlist, error) {
 			len(a.ProvisionDomains)+len(a.ProvisionExact) > 32 || len(a.DomainChangeSuffixes) > 32 {
 			return policy, errors.New("invalid SaaS integration principal or scope")
 		}
+		if a.Binding != "" || a.AutomaticDomains {
+			if policy.Enrollment == nil {
+				return policy, errors.New("missing SaaS connection binding")
+			}
+			connection, ok := policy.Enrollment.Connections[a.Binding]
+			if !ok || !idPattern.MatchString(a.Binding) || connection.Principal != a.Principal ||
+				!certPattern.MatchString(connection.Fingerprint) || connection.Revoked ||
+				(a.AutomaticDomains && connection.AdoptPrincipal != "") {
+				return policy, errors.New("invalid SaaS connection binding")
+			}
+		}
 		scopes := map[string]bool{}
 		for _, scope := range a.Scopes {
 			if scopes[scope] || !slices.Contains(knownScopes, scope) {
@@ -528,7 +543,7 @@ func validateAllowlist(policy allowlist) (allowlist, error) {
 			(managedScope && len(a.ManagedSites) == 0 && len(a.ProvisionSites) == 0 && !a.ProvisionAutoEnroll) {
 			return policy, errors.New("site scope requires explicit managed site bindings")
 		}
-		if scopes["site.provision"] != (len(a.ProvisionSites) != 0 || a.ProvisionAutoEnroll) || scopes["site.provision"] != (len(a.ProvisionDomains)+len(a.ProvisionExact) != 0) {
+		if scopes["site.provision"] != (len(a.ProvisionSites) != 0 || a.ProvisionAutoEnroll) || scopes["site.provision"] != (len(a.ProvisionDomains)+len(a.ProvisionExact) != 0 || a.AutomaticDomains) {
 			return policy, errors.New("site provisioning requires explicit site and domain grants")
 		}
 		if scopes[SiteSourceHandoffDomainsScope] && (!scopes[SiteSourceHandoffScope] || !scopes[SiteRecycleScope] ||
@@ -614,7 +629,7 @@ func validateAllowlist(policy allowlist) (allowlist, error) {
 				return policy, errors.New("invalid exact provision domain")
 			}
 		}
-		if scopes[DomainPreflightScope] != (len(a.DomainChangeSuffixes) > 0) {
+		if !a.AutomaticDomains && scopes[DomainPreflightScope] != (len(a.DomainChangeSuffixes) > 0) {
 			return policy, errors.New("domain preflight requires explicit domain suffix grants")
 		}
 		if (scopes[DomainSwitchScope] || scopes[SiteAliasScope]) && !scopes[DomainPreflightScope] {
@@ -709,6 +724,7 @@ func handler(cfg Config, nodeID string) http.Handler {
 		report.APIVersion = 1
 		// Capabilities are derived from mounted handlers, not panel inventory.
 		report.Capabilities = []string{"node.read"}
+		report.PairingBinding = client.Binding
 		if cfg.provisionSlots != nil && slices.Contains(client.Scopes, "site.provision") {
 			report.Capabilities = append(report.Capabilities, "site.provision")
 			if slices.Contains(client.Scopes, ProvisionAbandonScope) {

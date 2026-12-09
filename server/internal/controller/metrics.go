@@ -32,7 +32,7 @@ func (c *Controller) overview(w http.ResponseWriter, r *http.Request) {
 	for _, v := range resources {
 		counts[v.Kind]++
 	}
-	tasks, _ := c.App.Store.Tasks()
+	tasks, _ := c.App.Store.VisibleTasks()
 	failed := 0
 	running := 0
 	for _, t := range tasks {
@@ -51,6 +51,7 @@ func (c *Controller) overview(w http.ResponseWriter, r *http.Request) {
 	activeLinks := map[string]bool{}
 	if netErr == nil {
 		links, err := net.Interfaces()
+		netErr = err
 		if err == nil {
 			names := map[string]bool{}
 			for _, link := range links {
@@ -79,7 +80,7 @@ func (c *Controller) overview(w http.ResponseWriter, r *http.Request) {
 	if runtime.GOOS == "linux" {
 		networkTotals = overviewLinuxNetworkTotals("/sys/class/net", networkTotals, activeLinks)
 	}
-	send(w, 200, map[string]any{"cpu": usage, "cpuCores": runtime.NumCPU(), "memory": memory, "disk": storage, "host": info, "network": network, "networkDevices": networkDevices, "networkTotals": networkTotals, "diskDevices": diskDevices, "counts": counts, "runningTasks": running, "failedTasks": failed, "timestamp": sampledAt.Format(time.RFC3339Nano), "development": c.App.Development})
+	send(w, 200, map[string]any{"cpu": usage, "cpuCores": runtime.NumCPU(), "memory": memory, "disk": storage, "host": info, "network": network, "networkDevices": networkDevices, "networkSampleFailed": netErr != nil, "networkTotals": networkTotals, "diskDevices": diskDevices, "diskSampleFailed": diskErr != nil, "counts": counts, "runningTasks": running, "failedTasks": failed, "timestamp": sampledAt.Format(time.RFC3339Nano), "development": c.App.Development})
 }
 
 // Prefer the underlying hardware counters when software interfaces can count

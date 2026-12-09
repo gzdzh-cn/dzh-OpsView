@@ -3976,3 +3976,129 @@ test('trash cleanup observes the real task and explains retained runtime account
   ).toBeVisible()
   await expect(dialog).not.toContainText(row.original)
 })
+
+test('website runtime chooser, backup disclosure and system diagnostics work on mobile', async ({ page }) => {
+  await page.route('**/api/v1/resources', (route) => route.fulfill({ json: [] }))
+  await page.setViewportSize({ width: 390, height: 844 })
+  for (const engine of ['Nginx', 'Caddy']) {
+    await page.goto('/sites')
+    const chooser = page.locator('.web-entry-required')
+    await expect(chooser.getByRole('heading', { name: '请选择网站运行环境' })).toBeVisible()
+    expect(await chooser.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    await chooser.getByRole('button', { name: '安装 ' + engine }).click()
+    await expect(page).toHaveURL('/software?software=' + engine.toLowerCase())
+  }
+  await page.goto('/backups?tab=records')
+  const backups = page.locator('details').filter({ hasText: '业务备份配置与存储' })
+  await expect(backups).toHaveJSProperty('open', true)
+  await backups.locator('summary').press('Space')
+  await expect(backups).toHaveJSProperty('open', false)
+  await page.route('**/api/v1/system', (route) =>
+    route.fulfill({ json: { portItems: [], serviceItems: [], ports: 'socket fixture', services: 'service fixture' } }),
+  )
+  await page.goto('/system')
+  await page.getByRole('tab', { name: '端口与服务' }).click()
+  for (const title of ['原始端口诊断', '原始服务诊断']) {
+    const disclosure = page.locator('.system-diagnostics').filter({ hasText: title })
+    await expect(disclosure).toHaveJSProperty('open', false)
+    await expect(disclosure.locator('summary')).toContainText('展开')
+    await disclosure.locator('summary').press('Enter')
+    await expect(disclosure).toHaveJSProperty('open', true)
+    await expect(disclosure.locator('summary')).toContainText('收起')
+  }
+})
+
+test('deleting task history updates overview and task center', async ({ page }) => {
+  let deleted = false
+  const task = { id: 'history-fixture', operation: 'history fixture', state: 'succeeded' }
+  await page.route('**/api/v1/tasks', (route) => route.fulfill({ json: deleted ? [] : [task] }))
+  await page.route('**/api/v1/tasks/' + task.id, (route) => {
+    expect(route.request().method()).toBe('DELETE')
+    deleted = true
+    return route.fulfill({ json: { ok: true } })
+  })
+  await page.reload()
+  await expect(page.locator('.recent-tasks')).toContainText(task.operation)
+  await page.getByRole('link', { name: '查看全部', exact: true }).click()
+  await expect(page).toHaveURL('/tasks')
+  await page.reload()
+  await page.getByRole('row').filter({ hasText: task.operation })
+    .getByRole('button', { name: '删除', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: '删除', exact: true }).click()
+  await expect(page.getByText(task.operation, { exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: '返回概览', exact: true }).click()
+  await expect(page).toHaveURL('/')
+  await expect(page.locator('.recent-tasks')).not.toContainText(task.operation)
+})
+
+test('overview warms the first sample and retains rates when returning to it', async ({ page }) => {
+  let hits = 0
+  let paused = false
+  await page.route('**/api/v1/overview', async (route) => {
+    if (paused) return route.abort()
+    const sample = ++hits
+    await route.fulfill({ json: {
+      timestamp: new Date(2_000_000_000_000 + sample * 1000).toISOString(), cpu: 5,
+      networkDevices: { eth0: { bytesSent: 1024 * sample, bytesRecv: 1024 } },
+      networkTotals: ['eth0'],
+      diskDevices: { sda: { readBytes: 1024 * sample, writeBytes: 0, readCount: sample, writeCount: 0, readTime: sample, writeTime: 0 } },
+    } })
+  })
+  await page.reload()
+  const trend = page.locator('.chart-panel')
+  const status = trend.locator('.trend-status')
+  await trend.getByRole('tab', { name: '流量', exact: true }).click()
+  await expect(status).toContainText('正在采集速率…', { timeout: 900 })
+  await expect(trend.getByText('1.0 KB/s')).toBeVisible({ timeout: 3000 })
+  await page.getByRole('link', { name: '查看全部', exact: true }).click()
+  paused = true
+  await page.getByRole('button', { name: '返回概览', exact: true }).click()
+  await trend.getByRole('tab', { name: '磁盘 I/O', exact: true }).click()
+  await expect(trend.getByText('1.0 KB/s')).toBeVisible()
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(status).toContainText('采集失败')
+  paused = false
+  await status.getByRole('button', { name: '重试' }).click()
+  await expect(status).toHaveCount(0)
+})
+
+test('SaaS binding adds a two-field connection and confirms the displayed code on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  let pending = false
+  const row = {
+    id: 'connection-fixture', listen: '0.0.0.0:19449', endpoint: 'https://127.0.0.1:19449',
+    sources: ['192.0.2.3/32'], state: 'pending', listening: true,
+    candidates: [{ request: 'request-fixture', code: '14256789', fingerprint: 'fingerprint-fixture' }],
+  }
+  await page.route('**/api/v1/settings/saas', (route) => route.fulfill({ json: {
+    listen: '127.0.0.1:19447', bound_pairing: true, bound_suggested_port: 19449,
+    connections: pending ? [row] : [],
+  } }))
+  await page.route('**/api/v1/settings/saas/connections', (route) => {
+    const payload = route.request().postDataJSON()
+    if (payload.action === 'add') {
+      expect(payload).toMatchObject({ listen: row.listen, endpoint: row.endpoint, sources: row.sources })
+      pending = true
+      return route.fulfill({ json: { credential: 'ovsaas1.bound-fixture' } })
+    }
+    expect(payload).toMatchObject({ action: 'confirm', id: row.id, request: 'request-fixture', confirmation: '14256789' })
+    pending = false
+    return route.fulfill({ json: { credential: '' } })
+  })
+  await page.goto('/settings?tab=saas')
+  await page.getByRole('button', { name: '添加', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByLabel('监听端口')).toHaveValue('19449')
+  await expect(dialog.getByLabel('网站入口 IP')).toHaveCount(0)
+  await dialog.getByLabel('允许的 SaaS 来源 IP / CIDR').fill(row.sources[0])
+  await dialog.getByLabel('管理员密码').fill(password)
+  await dialog.getByRole('button', { name: '保存并生成凭证' }).click()
+  await expect(dialog.getByLabel('SaaS 连接凭证')).toHaveValue('ovsaas1.bound-fixture')
+  await expect(dialog.getByRole('button', { name: '复制凭证' })).toBeInViewport()
+  await dialog.getByRole('button', { name: '关闭', exact: true }).last().click()
+  await page.getByRole('button', { name: '核对 14256789' }).click()
+  await expect(dialog).toContainText('请确认 SaaS 正在显示校验码 14256789')
+  await dialog.getByLabel('管理员密码').fill(password)
+  await dialog.getByRole('button', { name: '确认', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+})

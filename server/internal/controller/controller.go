@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"compress/gzip"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"opsview/internal/api"
 	"opsview/internal/catalog"
+	"opsview/internal/dao"
 	"opsview/internal/logic"
 	"opsview/internal/model"
 	"opsview/internal/preferences"
@@ -74,6 +76,7 @@ func (c *Controller) Handler() http.Handler {
 	routes := map[string]http.HandlerFunc{
 		"GET /api/v1/settings/saas":              c.saasSettings,
 		"PUT /api/v1/settings/saas":              c.saasSettings,
+		"POST /api/v1/settings/saas/connections": c.saasBoundConnection,
 		"POST /api/v1/settings/saas/credentials": c.saasCredential,
 
 		"GET /api/v1/sites/runtime-users":          c.siteRuntimeUsers,
@@ -98,6 +101,7 @@ func (c *Controller) Handler() http.Handler {
 		"POST /api/v1/databases/{id}/{operation}": c.databaseOperation,
 		"POST /api/v1/databases/{id}/credential":  c.databaseCredential,
 		"POST /api/v1/redis/{id}/{operation}":     c.redisOperation,
+		"DELETE /api/v1/tasks/{id}":               c.hideTaskHistory,
 		"POST /api/v1/tasks/{id}/cancel":          c.cancelTask,
 		"POST /api/v1/auth/username":              c.username,
 		"POST /api/v1/settings/certificate/issue": c.issuePanelCertificate,
@@ -111,7 +115,8 @@ func (c *Controller) Handler() http.Handler {
 		"GET /api/v1/overview": c.overview, "GET /api/v1/resources": c.resources, "POST /api/v1/resources": c.createResource, "PUT /api/v1/resources/{id}": c.updateResource, "DELETE /api/v1/resources/{id}": c.deleteResource, "POST /api/v1/resources/{id}/actions/{action}": c.action,
 		"GET /api/v1/catalog": func(w http.ResponseWriter, r *http.Request) { send(w, 200, catalog.ForSystem(catalogSystem())) }, "GET /api/v1/plugins": c.plugins, "POST /api/v1/plugins/import": c.importPlugin, "POST /api/v1/catalog/import": c.importCatalog,
 		"POST /api/v1/schedules/import": c.importSchedules,
-		"GET /api/v1/ssl":               c.certificates, "POST /api/v1/ssl/issue": c.certificates, "POST /api/v1/ssl/import": c.certificates,
+		"GET /api/v1/ssl/saas-terms":    c.certificates, "PUT /api/v1/ssl/saas-terms": c.certificates,
+		"GET /api/v1/ssl": c.certificates, "POST /api/v1/ssl/issue": c.certificates, "POST /api/v1/ssl/import": c.certificates,
 		"POST /api/v1/ssl/{id}/renew": c.certificates, "POST /api/v1/ssl/{id}/renewal": c.certificates, "POST /api/v1/ssl/{id}/deploy": c.certificates, "DELETE /api/v1/ssl/{id}": c.certificates,
 		"POST /api/v1/ssl/scan": c.certificates, "POST /api/v1/ssl/{id}/dns-order": c.certificates, "DELETE /api/v1/ssl/{id}/dns-order": c.certificates, "GET /api/v1/ssl/dns": c.certificates, "POST /api/v1/ssl/dns": c.certificates,
 		"GET /api/v1/schedules": c.schedules, "GET /api/v1/tasks": c.tasks, "GET /api/v1/tasks/{id}": c.taskStatus, "GET /api/v1/tasks/{id}/events": c.events, "GET /api/v1/audit": c.audit, "GET /api/v1/settings": c.settings, "POST /api/v1/settings/certificate": c.panelCertificate, "POST /api/v1/repositories/{id}/refresh": c.refreshRepository, "PUT /api/v1/settings": c.saveSettings,
@@ -597,8 +602,22 @@ func (c *Controller) action(w http.ResponseWriter, r *http.Request) {
 	c.App.Store.Audit("action."+r.PathValue("action"), res.ID, clientIP(r))
 	send(w, 202, task)
 }
+func (c *Controller) hideTaskHistory(w http.ResponseWriter, r *http.Request) {
+	err := c.App.Store.HideTaskHistory(r.Context(), r.PathValue("id"), clientIP(r))
+	switch {
+	case err == nil:
+		send(w, 200, model.Config{"ok": true})
+	case errors.Is(err, sql.ErrNoRows):
+		fail(w, 404, "任务不存在")
+	case errors.Is(err, dao.ErrTaskHistoryActive):
+		fail(w, 409, "任务尚未结束，无法删除记录")
+	default:
+		fail(w, 500, "删除任务记录失败")
+	}
+}
+
 func (c *Controller) tasks(w http.ResponseWriter, r *http.Request) {
-	v, e := c.App.Store.Tasks()
+	v, e := c.App.Store.VisibleTasks()
 	if e != nil {
 		fail(w, 500, "读取任务失败")
 		return

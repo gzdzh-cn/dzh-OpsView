@@ -4,6 +4,7 @@ import { usePageQuery } from '../composables/pageQuery'
 import LoadingContent from '../components/LoadingContent.vue'
 import DataList from '../components/DataList.vue'
 import { ref, nextTick } from 'vue'
+import { ArrowDown } from '@element-plus/icons-vue'
 import { post, errorText } from '../lib/api'
 import { ElMessage } from 'element-plus'
 import FirewallManagement from '../components/FirewallManagement.vue'
@@ -75,11 +76,17 @@ async function readLogs() {
           <el-table-column prop="state" label="状态" width="110" />
           <el-table-column prop="process" label="进程" min-width="240" show-overflow-tooltip />
         </DataList>
-        <el-collapse>
-          <el-collapse-item title="原始端口诊断">
-            <pre class="log-box">{{ data?.ports }}</pre>
-          </el-collapse-item>
-        </el-collapse>
+        <details class="system-diagnostics">
+          <summary>
+            <span>原始端口诊断</span>
+            <span class="diagnostic-action" aria-hidden="true">
+              <span class="diagnostic-expand">展开</span>
+              <span class="diagnostic-close">收起</span>
+              <el-icon><ArrowDown /></el-icon>
+            </span>
+          </summary>
+          <pre class="log-box">{{ data?.ports }}</pre>
+        </details>
       </section>
       <section class="surface">
         <div class="page-toolbar"><h3>系统服务</h3></div>
@@ -97,11 +104,17 @@ async function readLogs() {
             <template #default="{ row }">{{ row.managed ? 'OpsView' : '外部服务' }}</template>
           </el-table-column>
         </DataList>
-        <el-collapse>
-          <el-collapse-item title="原始服务诊断">
-            <pre class="log-box">{{ data?.services }}</pre>
-          </el-collapse-item>
-        </el-collapse>
+        <details class="system-diagnostics">
+          <summary>
+            <span>原始服务诊断</span>
+            <span class="diagnostic-action" aria-hidden="true">
+              <span class="diagnostic-expand">展开</span>
+              <span class="diagnostic-close">收起</span>
+              <el-icon><ArrowDown /></el-icon>
+            </span>
+          </summary>
+          <pre class="log-box">{{ data?.services }}</pre>
+        </details>
       </section>
     </LoadingContent>
   </template>
@@ -130,3 +143,35 @@ async function readLogs() {
     </LoadingContent>
   </section>
 </template>
+
+<style scoped>
+.system-diagnostics {
+  border-top: 1px solid var(--ops-border-soft);
+}
+.system-diagnostics > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 0 12px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.system-diagnostics > summary::-webkit-details-marker { display: none; }
+.system-diagnostics > summary:hover { background: var(--el-fill-color-light); }
+.system-diagnostics > summary:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: -2px;
+}
+.diagnostic-action {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--el-text-color-secondary);
+  font-weight: 400;
+}
+.diagnostic-close, .system-diagnostics[open] .diagnostic-expand { display: none; }
+.system-diagnostics[open] .diagnostic-close { display: inline; }
+.system-diagnostics[open] .diagnostic-action .el-icon { transform: rotate(180deg); }
+.system-diagnostics > pre { margin: 0 12px 12px; }
+</style>

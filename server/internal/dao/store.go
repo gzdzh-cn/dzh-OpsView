@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const PanelSchemaVersion = 39
+const PanelSchemaVersion = 40
 
 type Store struct {
 	DB        *sql.DB
@@ -62,7 +62,7 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, e
 	}
-	for idx, migrate := range []func() error{s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7, s.migrateV8, s.migrateV9, s.migrateV10, s.migrateV11, s.migrateV12, s.migrateV13, s.migrateV14, s.migrateV15, s.migrateV16, s.migrateV17, s.migrateV18, s.migrateV19, s.migrateV20, s.migrateV21, s.migrateV22, s.migrateV23, s.migrateV24, s.migrateV25, s.migrateV26, s.migrateV27, s.migrateV28, s.migrateV29, s.migrateV30, s.migrateV31, s.migrateV32, s.migrateV33, s.migrateV34, s.migrateV35, s.migrateV36, s.migrateV37, s.migrateV38, s.migrateV39} {
+	for idx, migrate := range []func() error{s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7, s.migrateV8, s.migrateV9, s.migrateV10, s.migrateV11, s.migrateV12, s.migrateV13, s.migrateV14, s.migrateV15, s.migrateV16, s.migrateV17, s.migrateV18, s.migrateV19, s.migrateV20, s.migrateV21, s.migrateV22, s.migrateV23, s.migrateV24, s.migrateV25, s.migrateV26, s.migrateV27, s.migrateV28, s.migrateV29, s.migrateV30, s.migrateV31, s.migrateV32, s.migrateV33, s.migrateV34, s.migrateV35, s.migrateV36, s.migrateV37, s.migrateV38, s.migrateV39, s.migrateV40} {
 		if idx != 0 && schemaVersion >= idx+2 {
 			continue
 		}
@@ -541,7 +541,15 @@ func (s *Store) Task(id string) (model.Task, error) {
 	return t, err
 }
 func (s *Store) Tasks() ([]model.Task, error) {
-	rows, e := s.DB.Query(`SELECT tasks.id,resource_id,operation,state,error,created_at,updated_at,COALESCE(settings.value,'') FROM tasks LEFT JOIN settings ON settings.key='schedule-task:'||tasks.id ORDER BY created_at DESC LIMIT 200`)
+	return s.taskList(false)
+}
+
+func (s *Store) VisibleTasks() ([]model.Task, error) {
+	return s.taskList(true)
+}
+
+func (s *Store) taskList(visible bool) ([]model.Task, error) {
+	rows, e := s.DB.Query(`SELECT tasks.id,resource_id,operation,state,error,created_at,updated_at,COALESCE(settings.value,'') FROM tasks LEFT JOIN settings ON settings.key='schedule-task:'||tasks.id WHERE NOT ? OR NOT EXISTS(SELECT 1 FROM hidden_task_history WHERE task_id=tasks.id) ORDER BY created_at DESC LIMIT 200`, visible)
 	if e != nil {
 		return nil, e
 	}

@@ -95,3 +95,37 @@ func (c *Controller) saasCredential(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "不支持的凭证操作")
 	}
 }
+
+func (c *Controller) saasBoundConnection(w http.ResponseWriter, r *http.Request) {
+	service, ok := c.SaaSSettings.(interface {
+		BoundAction(string, string, string, string, saasintegration.BoundConnectionInput) (string, error)
+	})
+	if !ok {
+		fail(w, 503, "新版 SaaS 对接未启用")
+		return
+	}
+	var in struct {
+		saasintegration.BoundConnectionInput
+		Action       string `json:"action"`
+		ID           string `json:"id"`
+		Request      string `json:"request"`
+		Confirmation string `json:"confirmation"`
+		Password     string `json:"password"`
+		Code         string `json:"code"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if !c.verifyIdentity(r, in.Password, in.Code) {
+		fail(w, 403, "身份验证失败")
+		return
+	}
+	credential, err := service.BoundAction(in.Action, in.ID, in.Request, in.Confirmation, in.BoundConnectionInput)
+	if err != nil {
+		fail(w, 409, err.Error())
+		return
+	}
+	c.App.Store.Audit("saas.connection."+in.Action, in.ID, clientIP(r))
+	w.Header().Set("Cache-Control", "no-store")
+	send(w, 200, map[string]string{"credential": credential})
+}

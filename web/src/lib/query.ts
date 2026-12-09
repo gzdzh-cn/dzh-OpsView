@@ -22,6 +22,10 @@ export class QueryCache {
         entry.pending = undefined
       }
   }
+  forget(key: string) {
+    this.invalidate((entry) => entry === key)
+    this.entries.delete(key)
+  }
   clear() {
     this.invalidate()
     this.entries.clear()

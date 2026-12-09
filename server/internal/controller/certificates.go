@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"opsview/internal/dao"
+	"opsview/internal/logic"
 	"opsview/internal/model"
 	"opsview/internal/security"
 )
@@ -15,6 +16,23 @@ var libraryID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
 func (c *Controller) certificates(w http.ResponseWriter, r *http.Request) {
 	switch r.Pattern {
+	case "GET /api/v1/ssl/saas-terms":
+		var accepted bool
+		_ = c.App.Store.Setting(logic.SaaSACMETermsSetting, &accepted)
+		send(w, 200, model.Config{"accepted": accepted})
+	case "PUT /api/v1/ssl/saas-terms":
+		var body struct {
+			Accepted bool `json:"accepted"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		if err := c.App.Store.Set(logic.SaaSACMETermsSetting, body.Accepted); err != nil {
+			fail(w, 500, "无法保存订户协议选择")
+			return
+		}
+		c.App.Store.Audit("ssl.saas.terms", "", clientIP(r))
+		send(w, 200, model.Config{"accepted": body.Accepted})
 	case "GET /api/v1/ssl":
 		data, err := c.App.Executor.Execute(r.Context(), model.Operation{Name: "ssl.list"}, func(string) {})
 		if err != nil {

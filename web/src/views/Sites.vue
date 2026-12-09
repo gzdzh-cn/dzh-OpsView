@@ -414,12 +414,14 @@ async function loadLogs() {
   </el-tabs>
   <LoadingContent :busy="panel.pending.resources" :ready="panel.hasData.resources">
     <div v-if="!webServers.length" class="surface web-entry-required">
-      <h2>安装 Web 服务，开始管理网站</h2>
-      <p>每个节点可选择一个受管 Web 入口。</p>
-      <el-button type="primary" @click="$router.push('/software?software=nginx')">
-        安装 Nginx
-      </el-button>
-      <el-button @click="$router.push('/software?software=caddy')">安装 Caddy</el-button>
+      <div class="web-entry-copy">
+        <h3>请选择网站运行环境</h3>
+        <p>同一节点可安装 Nginx 或 Caddy 中的一项</p>
+      </div>
+      <div class="web-entry-actions">
+        <el-button @click="$router.push('/software?software=nginx')">安装 Nginx</el-button>
+        <el-button @click="$router.push('/software?software=caddy')">安装 Caddy</el-button>
+      </div>
     </div>
     <template v-else>
       <div class="site-toolbar">
@@ -1125,11 +1127,27 @@ async function loadLogs() {
   padding: 12px;
 }
 .web-entry-required {
-  text-align: center;
-  padding: 70px 20px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 16px;
 }
-.web-entry-required p {
+.web-entry-copy h3 {
+  margin: 0 0 4px;
+}
+.web-entry-copy p {
+  margin: 0;
   color: var(--el-text-color-secondary);
+}
+.web-entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.web-entry-actions > .el-button {
+  margin: 0;
 }
 .site-settings pre {
   white-space: pre-wrap;

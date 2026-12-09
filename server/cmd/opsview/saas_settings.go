@@ -9,23 +9,27 @@ import (
 	"opsview/internal/dao"
 	"opsview/internal/logic"
 	"opsview/internal/saasintegration"
+	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
 )
 
 type saasSettings struct {
-	mu         sync.Mutex
-	app        *logic.App
-	enrollment *saasintegration.Enrollment
-	original   saasintegration.Config
-	data       string
-	panelPort  string
-	legacy     bool
-	listener   *saasintegration.Listener
-	initial    string
-	extra      map[string]net.Listener
-	stop       func()
+	mu           sync.Mutex
+	app          *logic.App
+	enrollment   *saasintegration.Enrollment
+	original     saasintegration.Config
+	data         string
+	panelPort    string
+	legacy       bool
+	listener     *saasintegration.Listener
+	initial      string
+	extra        map[string]net.Listener
+	stop         func()
+	boundMode    bool
+	boundIngress []netip.Addr
+	boundSockets map[string]net.Listener
 }
 
 func openSaaSSettings(app *logic.App, legacy, data, panelAddress string) (*saasSettings, error) {
@@ -48,6 +52,14 @@ func openSaaSSettings(app *logic.App, legacy, data, panelAddress string) (*saasS
 	}
 	_, panelPort, _ := net.SplitHostPort(panelAddress)
 	out := &saasSettings{app: app, enrollment: e, original: cfg, data: data, panelPort: panelPort, legacy: legacy != "", extra: map[string]net.Listener{}}
+	out.boundMode = os.Getenv("OPSVIEW_SAAS_BOUND_PAIRING") == "1"
+	out.boundSockets = map[string]net.Listener{}
+	if out.boundMode {
+		e.EnableBoundPairing()
+		if err := out.loadBoundIngress(); err != nil {
+			return nil, err
+		}
+	}
 	state, err := e.View()
 	if err != nil {
 		return nil, err
@@ -65,6 +77,11 @@ func openSaaSSettings(app *logic.App, legacy, data, panelAddress string) (*saasS
 			log.Print("SaaS 候选入口启动失败，已保留旧监听")
 		}
 	}
+	if out.boundMode {
+		if err := out.restoreBoundListeners(); err != nil {
+			log.Printf("SaaS 对接恢复监听失败: %v", err)
+		}
+	}
 	return out, nil
 }
 func (m *saasSettings) View() (saasintegration.EnrollmentView, error) {
@@ -75,6 +92,15 @@ func (m *saasSettings) View() (saasintegration.EnrollmentView, error) {
 func (m *saasSettings) view() (saasintegration.EnrollmentView, error) {
 	view, err := m.enrollment.View()
 	view.LegacyRuntime = m.legacy
+	view.BoundPairing = m.boundMode
+	if err == nil && m.boundMode {
+		view.Connections, err = m.enrollment.BoundConnections()
+		view.BoundSuggestedPort = m.suggestBoundPort(view)
+		for pos := range view.Connections {
+			row := &view.Connections[pos]
+			row.Listening = (m.listener != nil && m.initial == row.Listen) || m.boundSockets[row.ID] != nil
+		}
+	}
 	if err == nil && m.listener != nil {
 		view.Listening = m.initial == view.Listen || m.extra[view.Listen] != nil
 		view.PreviousOnline = view.PreviousListen != "" && (m.initial == view.PreviousListen || m.extra[view.PreviousListen] != nil)
@@ -85,6 +111,9 @@ func (m *saasSettings) start(state saasintegration.EnrollmentSettings) error {
 	cfg, err := m.config(state)
 	if err != nil {
 		return err
+	}
+	if m.boundMode && len(m.boundIngress) != 0 {
+		cfg = m.boundRuntime(cfg)
 	}
 	cfg.Address = state.Listen
 	cfg.Allowlist = m.enrollment.PolicyPath()
@@ -164,7 +193,7 @@ func supportsSaaSPairingPublication(cfg saasintegration.Config) bool {
 func (m *saasSettings) Update(state saasintegration.EnrollmentSettings) (saasintegration.EnrollmentView, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	old, err := m.enrollment.View()
+	old, err := m.view()
 	if err != nil {
 		return old, err
 	}
@@ -188,6 +217,17 @@ func (m *saasSettings) Update(state saasintegration.EnrollmentSettings) (saasint
 	}
 	if _, err = m.config(state); err != nil {
 		return old, err
+	}
+	if m.boundMode && state.Enabled {
+		for _, row := range old.Connections {
+			_, used, _ := net.SplitHostPort(row.Listen)
+			if used == port {
+				return old, errors.New("监听端口已被新版 SaaS 对接使用")
+			}
+		}
+		if !old.Enabled && len(old.Connections) != 0 {
+			return old, errors.New("新版对接已有监听，请保留当前旧入口状态")
+		}
 	}
 	if !m.legacy && state.Enabled && m.listener != nil && (!state.SameRuntime(old.EnrollmentSettings) || state.Publish != old.Publish) {
 		return old, errors.New("请先关闭 SaaS 对接，再单独保存并启用新的发布运行设置")
@@ -252,10 +292,19 @@ func (m *saasSettings) Update(state saasintegration.EnrollmentSettings) (saasint
 	}
 	saved, err := m.enrollment.Update(state)
 	if err == nil && !state.Enabled && m.stop != nil {
-		m.stop()
-		m.stop = nil
-		m.listener = nil
-		m.extra = map[string]net.Listener{}
+		if len(old.Connections) == 0 {
+			m.stop()
+			m.stop, m.listener, m.initial = nil, nil, ""
+		} else {
+			if old.Listen == m.initial || old.PreviousListen == m.initial {
+				m.listener.CloseInitialSocket()
+				m.initial = ""
+			}
+			for _, socket := range m.extra {
+				_ = socket.Close()
+			}
+		}
+		clear(m.extra)
 	}
 	if err != nil {
 		return saved, err
@@ -265,7 +314,11 @@ func (m *saasSettings) Update(state saasintegration.EnrollmentSettings) (saasint
 func (m *saasSettings) Generate(mode, principal string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.listener == nil {
+	view, err := m.view()
+	if err != nil {
+		return "", err
+	}
+	if !view.Listening {
 		return "", errors.New("SaaS 监听未启动")
 	}
 	return m.enrollment.Generate(mode, principal)

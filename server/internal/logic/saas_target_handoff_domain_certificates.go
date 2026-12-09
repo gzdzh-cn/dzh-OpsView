@@ -36,9 +36,18 @@ func (a *App) runSaaSTargetDomainCertificate(ctx context.Context, task model.Tas
 		block("域名证书的原签名待核对")
 		return
 	}
+	var contact string
+	if policy != nil {
+		var contactErr error
+		contact, contactErr = a.saasACMEContact(policy.Allowlist, key.Principal, policy.DomainACMEContact)
+		if contactErr != nil {
+			block(contactErr.Error())
+			return
+		}
+	}
 	guard := func() bool {
 		return ctx.Err() == nil && policy != nil && policy.DomainPrepare && a.saasProvisionPolicy.Load() == policy &&
-			api.ValidACMEContact(policy.DomainACMEContact) && (in.TargetMySQL() == "" || policy.MySQLRestore) &&
+			api.ValidACMEContact(contact) && (in.TargetMySQL() == "" || policy.MySQLRestore) &&
 			(!in.MySQL.Database.Messages || policy.MySQLMessages) &&
 			api.AuthorizeTargetDomainCertificate(policy.Allowlist, key, in.TargetHandoffDomainAdmission, grant)
 	}
@@ -49,7 +58,7 @@ func (a *App) runSaaSTargetDomainCertificate(ctx context.Context, task model.Tas
 		return
 	}
 	op.Resource = site
-	p["saasNodeAddresses"], p["acmeContact"], p["saasDomainCertTask"] = policy.Addresses, policy.DomainACMEContact, task.ID
+	p["saasNodeAddresses"], p["acmeContact"], p["saasDomainCertTask"] = policy.Addresses, contact, task.ID
 	worker, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	done := make(chan struct{})

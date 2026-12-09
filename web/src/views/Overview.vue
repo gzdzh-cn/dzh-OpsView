@@ -18,7 +18,7 @@ import {
 import { size, date } from '../lib/api'
 import StatusBadge from '../components/StatusBadge.vue'
 import { resolvedTheme } from '../lib/appearance'
-import { measureIO, type OverviewSample } from '../lib/overviewTrend'
+import { measureIO } from '../lib/overviewTrend'
 import type * as ECharts from 'echarts/core'
 let echarts: Pick<typeof ECharts, 'init' | 'graphic'>
 let alive = true
@@ -26,7 +26,7 @@ const panel = usePanel(),
   graph = ref<HTMLElement>(),
   trend = ref<'usage' | 'network' | 'disk'>('usage'),
   devices = ref({ network: '', disk: '' }),
-  samples = ref<OverviewSample[]>([])
+  samples = computed(() => panel.overviewSamples)
 let chart: ECharts.ECharts
 const overview = computed(() => panel.overview)
 const healthy = computed(() => panel.resources.filter((r) => r.status === 'ready').length)
@@ -145,6 +145,16 @@ const ioSummary = computed(() => {
         ]),
   ]
 })
+const samplingError = computed(() => Boolean(panel.errors.overview) ||
+  (ioKind.value === 'network' ? overview.value?.networkSampleFailed : overview.value?.diskSampleFailed))
+const trendMessage = computed(() => {
+  if (samplingError.value) return '采集失败'
+  if (panel.status.overview === 'loading' && !availableDevices.value.length) return '正在采集速率…'
+  if (!availableDevices.value.length) return ioKind.value === 'network' ? '暂无可采集的网卡' : '暂无可采集的磁盘'
+  if (selectedDevice.value && !availableDevices.value.includes(selectedDevice.value)) return '所选设备当前不可用'
+  if (chartSamples.value.at(-1)?.first == null) return '正在采集速率…'
+  return ''
+})
 function draw() {
   if (!chart) return
   const color = (name: string) => resolvedTheme.value.colors[name]!
@@ -208,22 +218,17 @@ function draw() {
     { notMerge: true },
   )
 }
+let warmup: ReturnType<typeof setTimeout> | undefined
 watch(
-  overview,
-  (v) => {
-    if (!v) return
-    const at = Date.parse(v.timestamp)
-    if (!Number.isFinite(at) || at <= (samples.value.at(-1)?.at ?? 0)) return
-    samples.value.push({
-      at,
-      cpu: v.cpu ?? null,
-      memory: v.memory?.usedPercent ?? null,
-      network: v.networkDevices || {},
-      networkTotals: v.networkTotals,
-      disk: v.diskDevices || {},
-    })
-    if (samples.value.length > 60) samples.value.shift()
+  () => samples.value.at(-1)?.at,
+  () => {
     draw()
+    if (warmup === undefined && samples.value.length === 1) {
+      warmup = setTimeout(() => {
+        if (alive && !document.hidden && samples.value.length === 1 && panel.status.overview !== 'loading')
+          void panel.refresh(['overview'])
+      }, 1000)
+    }
   },
   { immediate: true },
 )
@@ -247,6 +252,7 @@ onMounted(async () => {
 })
 onUnmounted(() => {
   alive = false
+  clearTimeout(warmup)
   chart?.dispose()
   window.removeEventListener('resize', resize)
 })
@@ -341,6 +347,12 @@ onUnmounted(() => {
           </span>
           <small>当前会话</small>
         </div>
+        <p v-if="ioKind && trendMessage" class="trend-status" role="status">
+          {{ trendMessage }}
+          <el-button v-if="samplingError" link type="primary" @click="panel.refresh(['overview'])">
+            重试
+          </el-button>
+        </p>
         <div ref="graph" class="resource-chart"></div>
       </section>
       <section class="surface quick-panel">
@@ -472,7 +484,8 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 12px;
+  margin-bottom: 12px;
 }
 .trend-toolbar :deep(.el-tabs__header) {
   margin-bottom: 0;
@@ -487,7 +500,7 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
   gap: 8px;
-  margin: 12px 0 4px;
+  margin: 0 0 4px;
 }
 .trend-summary > div {
   display: flex;
@@ -509,5 +522,13 @@ onUnmounted(() => {
   height: 7px;
   margin-right: 3px;
   border-radius: 50%;
+}
+.trend-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--el-text-color-secondary);
+  padding: 0 12px;
+  margin: 8px 0 0;
 }
 </style>

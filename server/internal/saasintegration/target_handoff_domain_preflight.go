@@ -71,7 +71,7 @@ func targetHandoffDomainPreflightAllowed(cfg Config, client access) bool {
 	return cfg.CheckHandoffDomains != nil && cfg.SiteTargetHandoff != nil && cfg.SiteAlias != nil &&
 		deploymentPreflightAllowed(cfg, client) &&
 		slices.Contains(client.Scopes, SiteTargetHandoffScope) && slices.Contains(client.Scopes, SiteAliasScope) &&
-		slices.Contains(client.Scopes, DomainPreflightScope) && len(client.DomainChangeSuffixes) > 0
+		slices.Contains(client.Scopes, DomainPreflightScope) && (client.AutomaticDomains || len(client.DomainChangeSuffixes) > 0)
 }
 
 func serveTargetHandoffDomainPreflight(cfg Config, node string, w http.ResponseWriter, r *http.Request, site, request string) {

@@ -106,7 +106,14 @@ func (a *App) runSaaSCertificate(ctx context.Context, task model.Task, op model.
 		defer delete(p, "importChainPEM")
 		defer delete(p, "importKeyPEM")
 	}
-	p["acmeContact"] = policy.Contact
+	if !imported {
+		contact, err := a.saasACMEContact(policy.Allowlist, key.Principal, policy.Contact)
+		if err != nil {
+			finish("interrupted", "ACME_CONFIGURATION_REQUIRED", err.Error())
+			return
+		}
+		p["acmeContact"] = contact
+	}
 	p["saasNodeAddresses"] = policy.Addresses
 	worker, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
@@ -178,8 +185,14 @@ type SaaSPreparedCertificates struct {
 }
 
 func (b *SaaSPreparedCertificates) Submit(ctx context.Context, key saasintegration.ActivationKey, spec saasintegration.CertificateSpec, resource string, grant saasintegration.ProvisionGrant, ip string, authorize func() bool) (saasintegration.CertificateReceipt, error) {
-	if b.App.certificatePolicy(b.Renew, b.Import) == nil {
+	policy := b.App.certificatePolicy(b.Renew, b.Import)
+	if policy == nil {
 		return saasintegration.CertificateReceipt{}, saasintegration.ErrActivationDenied
+	}
+	if !b.Import {
+		if _, err := b.App.saasACMEContact(policy.Allowlist, key.Principal, policy.Contact); err != nil {
+			return saasintegration.CertificateReceipt{}, err
+		}
 	}
 	scope := "site.certificate.issue"
 	if b.Import {

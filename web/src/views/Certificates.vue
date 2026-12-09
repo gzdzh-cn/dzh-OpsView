@@ -233,8 +233,30 @@ async function remove(row: LibraryCertificate) {
     busy.value = false
   }
 }
+const saasTerms = ref(false)
+const savingTerms = ref(false)
+async function saveSaaSTerms(accepted: boolean) {
+  savingTerms.value = true
+  try {
+    if (accepted) {
+      await ElMessageBox.confirm("同意 Let's Encrypt 订户协议，并允许受管 SaaS 站点申请和续期证书？", 'SaaS 证书申请', {
+        confirmButtonText: '同意',
+        cancelButtonText: '取消',
+      })
+    }
+    const result = await api<{ accepted: boolean }>('/ssl/saas-terms', { method: 'PUT', body: JSON.stringify({ accepted }), signal: lifetime.signal })
+    saasTerms.value = result.accepted
+  } catch (err) {
+    if (err !== 'cancel' && err !== 'close' && !lifetime.signal.aborted) error.value = errorText(err)
+  } finally {
+    savingTerms.value = false
+  }
+}
 onMounted(() => {
   void refresh()
+  void api<{ accepted: boolean }>('/ssl/saas-terms', { signal: lifetime.signal })
+    .then((result) => { saasTerms.value = result.accepted })
+    .catch(() => {})
   void api('/settings/groups/panel', { signal: lifetime.signal })
     .then((result) => {
       email.value = result.config?.certificateEmail || ''
@@ -258,6 +280,11 @@ onUnmounted(() => {
         <el-button :disabled="busy" @click="show('dns')">DNS 密钥配置</el-button>
         <el-button :loading="busy && !dialog" @click="scan">同步现有证书</el-button>
       </div>
+    </div>
+    <div class="page-toolbar">
+      <el-checkbox :model-value="saasTerms" :disabled="savingTerms" @change="saveSaaSTerms($event === true)">
+        同意 Let's Encrypt 订户协议用于 SaaS 证书申请
+      </el-checkbox>
     </div>
     <el-alert v-if="error && !dialog" type="error" :title="error" :closable="false" />
     <LoadingContent :busy="loading" :ready="!loading">
