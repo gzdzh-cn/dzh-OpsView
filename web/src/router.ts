@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import { createRouter, createWebHistory, type RouteComponent } from 'vue-router'
 const pages: Record<string, () => Promise<RouteComponent>> = {
   '/': () => import('./views/Overview.vue').then((module) => module.default),
+  '/ssl': () => import('./views/Certificates.vue').then((module) => module.default),
   '/sites': () => import('./views/Sites.vue').then((module) => module.default),
   '/databases': () => import('./views/Databases.vue').then((module) => module.default),
   '/docker': () => import('./views/Docker.vue').then((module) => module.default),
@@ -34,6 +35,7 @@ export const router = createRouter({
       component: pages['/sites'],
       meta: { title: '网站', caption: '从一个域名，开始部署你的应用' },
     },
+    { path: '/ssl', component: pages['/ssl'], meta: { title: 'SSL 管理' } },
     {
       path: '/databases',
       component: pages['/databases'],
@@ -83,9 +85,8 @@ router.beforeEach(() => {
   navigationError.value = ''
   navigating.value = true
 })
-router.afterEach((to) => {
+router.afterEach(() => {
   navigating.value = false
-  document.title = `${to.meta.title || 'OpsView'} · OpsView`
 })
 router.onError((_error, to) => {
   navigating.value = false

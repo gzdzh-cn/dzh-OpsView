@@ -178,7 +178,10 @@ func (g saasNginxGeneration) drained(next saasNginxGeneration) bool {
 
 // Dump only inside the executor. An included vhost can contain unrelated
 // secrets. Never emit the dump (or its parser diagnostics) as task logs.
-func (e *Engine) saasNginxReclaimSafe(ctx context.Context, instance model.Resource, blocked []string) error {
+func (e *Engine) saasWebReclaimSafe(ctx context.Context, instance model.Resource, blocked []string) error {
+	if instance.Config.String("software") == "caddy" {
+		return e.saasCaddyReclaimSafe(ctx, instance, blocked)
+	}
 	base := filepath.Join(e.Root, "instances", instance.ID)
 	cmd := exec.CommandContext(ctx, filepath.Join(base, "runtime/sbin/nginx"),
 		"-p", base+"/runtime/", "-c", filepath.Join(base, "conf/nginx.conf"), "-T")
@@ -209,11 +212,19 @@ func (e *Engine) saasNginxReclaimSafe(ctx context.Context, instance model.Resour
 
 // Reload unchanged configuration without stopping the ingress. A successful
 // new probe alone is insufficient: an older worker may still hold a request.
-func (e *Engine) saasDrainReclaimNginx(ctx context.Context, inst model.Resource, blocked []string) error {
+func (e *Engine) saasDrainReclaimWeb(ctx context.Context, inst model.Resource, blocked []string) error {
+	if inst.Config.String("software") == "caddy" {
+		check, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if err := e.saasRestartCaddy(check, inst, func(string) {}); err != nil {
+			return err
+		}
+		return e.saasCaddyReclaimSafe(check, inst, blocked)
+	}
 	check, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	base := filepath.Join(e.Root, "instances", inst.ID)
-	if err := e.saasNginxReclaimSafe(check, inst, blocked); err != nil {
+	if err := e.saasWebReclaimSafe(check, inst, blocked); err != nil {
 		return err
 	}
 	before, err := saasNginxProcesses(check, base)
@@ -226,5 +237,5 @@ func (e *Engine) saasDrainReclaimNginx(ctx context.Context, inst model.Resource,
 	if err := waitSaaSNginxDrain(check, base, before, true); err != nil {
 		return err
 	}
-	return e.saasNginxReclaimSafe(check, inst, blocked)
+	return e.saasWebReclaimSafe(check, inst, blocked)
 }

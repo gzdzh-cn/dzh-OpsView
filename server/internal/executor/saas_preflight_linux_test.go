@@ -149,7 +149,7 @@ func TestSaaSPreflightNativeNginx(t *testing.T) {
 	probe("")
 	runtime := func(want string) {
 		t.Helper()
-		out, err := e.saasNginxRuntime(ctx, inst)
+		out, err := e.saasWebServerRuntime(ctx, inst)
 		if err != nil || out.String("state") != want {
 			t.Fatalf("node runtime: want %q; got %v / %v", want, out, err)
 		}

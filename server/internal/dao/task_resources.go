@@ -3,11 +3,61 @@ package dao
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
 	"opsview/internal/model"
 	"opsview/internal/scheduling"
 	"opsview/internal/security"
-	"strings"
 )
+
+func (s *Store) checkWebServerUninstall(tx *sql.Tx, id string) error {
+	rows, err := tx.Query(`SELECT name,config FROM resources WHERE kind='site' ORDER BY name,id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name, raw string
+		var config model.Config
+		if err := rows.Scan(&name, &raw); err != nil {
+			return err
+		}
+		if err := s.decode(raw, &config); err != nil {
+			return err
+		}
+		if config.String("instanceId") == id {
+			names = append(names, name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	claims, err := tx.Query(`SELECT DISTINCT n.domain
+ FROM saas_target_handoff_domain_claims c
+ JOIN saas_target_handoff_domain_names n USING(node_id,principal,request_id)
+ WHERE c.nginx_id=? ORDER BY n.domain`, id)
+	if err != nil {
+		return err
+	}
+	defer claims.Close()
+	for claims.Next() {
+		var domain string
+		if err := claims.Scan(&domain); err != nil {
+			return err
+		}
+		names = append(names, domain+"（SaaS 交接）")
+	}
+	if err := claims.Err(); err != nil {
+		return err
+	}
+	if len(names) != 0 {
+		return fmt.Errorf("资源仍被以下配置使用：%s", strings.Join(slices.Compact(names), "、"))
+	}
+	return nil
+}
 
 func (s *Store) taskKeys(tx *sql.Tx, op model.Operation) []string {
 	keys := map[string]bool{}
@@ -22,7 +72,7 @@ func (s *Store) taskKeys(tx *sql.Tx, op model.Operation) []string {
 			return
 		}
 		add(r.ID)
-		if r.Kind == "site" || r.Kind == "instance" && r.Config.String("software") == "nginx" {
+		if r.Kind == "site" || r.Kind == "instance" && model.IsWebServer(r.Config.String("software")) {
 			add("nginx-entry")
 		}
 		ids := []string{r.Config.String("instanceId"), r.Config.String("phpInstanceId"), r.Config.String("databaseId")}
@@ -48,6 +98,19 @@ func (s *Store) taskKeys(tx *sql.Tx, op model.Operation) []string {
 			add(id)
 		}
 	}
+	if strings.HasPrefix(op.Name, "ssl.") && op.Name != "ssl.list" {
+		add("ssl-library")
+		if op.Name == "ssl.scan" || op.Name == "ssl.renew" || op.Name == "ssl.dns-continue" || op.Name == "ssl.issue" && op.Params.String("method") == "http" {
+			add("nginx-entry")
+		}
+	}
+	if op.Name == "site.certificate" {
+		add(op.Params.String("certificateId"))
+	}
+	if op.Name == "system.panel-certificate" {
+		add("nginx-entry")
+	}
+
 	add(op.Params.String("scheduleId"))
 	visit(op.Resource, 0)
 	if op.Name == saasDatabaseMigrationOperation {

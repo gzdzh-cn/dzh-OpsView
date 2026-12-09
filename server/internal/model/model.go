@@ -66,6 +66,19 @@ type Audit struct {
 	CreatedAt  string `json:"createdAt"`
 }
 
+func IsWebServer(software string) bool {
+	return software == "nginx" || software == "caddy"
+}
+
+type WebServerOccupied struct {
+	ResourceID string
+	Software   string
+}
+
+func (e *WebServerOccupied) Error() string {
+	return "此节点已保留受管 " + e.Software + " 实例，请先卸载并清理记录"
+}
+
 type DuplicateVersion struct{ ResourceID string }
 
 func (e *DuplicateVersion) Error() string {

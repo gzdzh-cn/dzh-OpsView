@@ -25,28 +25,35 @@ import (
 )
 
 type Engine struct {
-	Root                  string
-	PanelConfigPath       string
-	PanelCertificatePath  string
-	TrustDir              string
-	SocketGID             int
-	socketPath            string
-	Vault                 *security.Vault
-	fileMu                sync.Mutex
-	mu                    sync.Mutex
-	siteMu                sync.Mutex
-	targetHandoffMu       sync.Mutex
-	siteUsersMu           sync.Mutex
-	runtimeMu             sync.Mutex
-	firewallMu            sync.Mutex
-	firewallClient        *hostfirewall.Client
-	firewallConfigRoot    string
-	countryTransport      http.RoundTripper
-	sshMu                 sync.Mutex
-	sshConfigPath         string // overridden only by executor tests
-	cancel                context.CancelFunc
-	allowUnverifiedNative bool   // only set by disposable native acceptance tests
-	testACMEDirectory     string // only set by isolated ACME protocol tests
+	Root                   string
+	PanelConfigPath        string
+	PanelCertificatePath   string
+	TrustDir               string
+	SocketGID              int
+	socketPath             string
+	Vault                  *security.Vault
+	fileMu                 sync.Mutex
+	mu                     sync.Mutex
+	siteMu                 sync.Mutex
+	acmeAccountMu          sync.Mutex
+	dnsOrderMu             sync.Mutex
+	targetHandoffMu        sync.Mutex
+	siteUsersMu            sync.Mutex
+	runtimeMu              sync.Mutex
+	firewallMu             sync.Mutex
+	firewallClient         *hostfirewall.Client
+	firewallConfigRoot     string
+	countryTransport       http.RoundTripper
+	sshMu                  sync.Mutex
+	sshConfigPath          string // overridden only by executor tests
+	cancel                 context.CancelFunc
+	allowUnverifiedNative  bool   // only set by disposable native acceptance tests
+	testCaddyModuleProxy   string // populated only by the native package fixture
+	testCaddyBuildCache    string // populated only by the native package fixture
+	testACMEDirectory      string // only set by isolated ACME protocol tests
+	testACMEProfile        string
+	testDNSTransport       http.RoundTripper
+	testSaaSCandidateError func(error)
 }
 
 func (e *Engine) Initialize() error {
@@ -122,8 +129,10 @@ func (e *Engine) Serve(ctx context.Context, socket string) error {
 	go e.watchFirewall(runCtx)
 	go e.watchSSH(runCtx)
 	go e.watchSites(runCtx)
+	go e.watchCaddyCertificates(runCtx)
 	go e.watchPanelRuntime(runCtx)
 	go e.watchCertificates(runCtx)
+	go e.watchCertificateDNSCleanup(runCtx)
 	go e.expireFileTrash(runCtx)
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	err = srv.Serve(l)
@@ -203,6 +212,9 @@ func (e *Engine) Execute(ctx context.Context, op model.Operation, log func(strin
 	if op.Resource.ID != "" && !logic.Name.MatchString(op.Resource.ID) {
 		return nil, errors.New("资源标识无效")
 	}
+	if strings.HasPrefix(op.Name, "ssl.") {
+		return e.certificateLibrary(ctx, op, log)
+	}
 	storedDatabase := strings.HasPrefix(op.Name, "database.") && op.Name != "database.create"
 	if storedDatabase {
 		stored, err := e.load(op.Resource.ID)
@@ -246,8 +258,8 @@ func (e *Engine) Execute(ctx context.Context, op model.Operation, log func(strin
 		return e.saasVerifyTargetDomainAdmission(ctx, op)
 	case op.Name == "instance.saas-preflight":
 		return e.saasNginxPreflight(ctx, op.Resource, op.Params.String("domain"), op.Params.Bool("requireNativeHTTPS"))
-	case op.Name == "instance.saas-nginx-runtime":
-		return e.saasNginxRuntime(ctx, op.Resource)
+	case op.Name == "instance.saas-nginx-runtime" || op.Name == "instance.saas-web-server-runtime":
+		return e.saasWebServerRuntime(ctx, op.Resource)
 	case op.Name == "instance.saas-mysql-preflight":
 		return e.saasMySQLPreflight(ctx, op)
 	case op.Name == "site.saas-prepare-observe":
@@ -289,6 +301,8 @@ func (e *Engine) Execute(ctx context.Context, op model.Operation, log func(strin
 		return e.saasSiteLifecycle(ctx, op, log)
 	case op.Name == "site.saas-release-reclaim" || op.Name == "site.saas-release-reclaim-check":
 		return e.saasReclaimRelease(ctx, op, log)
+	case op.Name == "site.saas-seed-release":
+		return e.saasSeedRelease(ctx, op)
 	case op.Name == "site.saas-managed-diff":
 		return e.saasManagedDiff(ctx, op)
 	case op.Name == "site.saas-candidate":

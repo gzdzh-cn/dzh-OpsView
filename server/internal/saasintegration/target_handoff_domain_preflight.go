@@ -46,20 +46,23 @@ func (s TargetHandoffDomainInput) Valid(key ActivationKey) bool {
 }
 
 type TargetHandoffDomainCheck struct {
-	Node           string `json:"node_id"`
-	Site           string `json:"site_id"`
-	Request        string `json:"request_id"`
-	Source         string `json:"source_node_id"`
-	Archive        string `json:"archive_sha256"`
-	Release        string `json:"release_manifest_sha256"`
-	DomainsSHA     string `json:"domains_sha256"`
-	Bytes          int64  `json:"estimated_bytes"`
-	SiteExpiresAt  string `json:"site_expires_at"`
-	Nginx          string `json:"nginx_id,omitempty"`
-	NginxRevision  int    `json:"nginx_revision,omitempty"`
-	Blocker        string `json:"blocker,omitempty"`
-	BlockingDomain string `json:"blocking_domain,omitempty"`
-	State          string `json:"state"`
+	WebServer         string `json:"web_server,omitempty"`
+	WebServerID       string `json:"web_server_id,omitempty"`
+	WebServerRevision int    `json:"web_server_revision,omitempty"`
+	Node              string `json:"node_id"`
+	Site              string `json:"site_id"`
+	Request           string `json:"request_id"`
+	Source            string `json:"source_node_id"`
+	Archive           string `json:"archive_sha256"`
+	Release           string `json:"release_manifest_sha256"`
+	DomainsSHA        string `json:"domains_sha256"`
+	Bytes             int64  `json:"estimated_bytes"`
+	SiteExpiresAt     string `json:"site_expires_at"`
+	Nginx             string `json:"nginx_id,omitempty"`
+	NginxRevision     int    `json:"nginx_revision,omitempty"`
+	Blocker           string `json:"blocker,omitempty"`
+	BlockingDomain    string `json:"blocking_domain,omitempty"`
+	State             string `json:"state"`
 }
 
 type TargetHandoffDomainPreflight func(context.Context, ActivationKey, HandoffDomainManifest, int64) (TargetHandoffDomainCheck, error)
@@ -143,6 +146,7 @@ func serveTargetHandoffDomainPreflight(cfg Config, node string, w http.ResponseW
 	switch {
 	case validHandoffDomainBlocker(out.Blocker) && (out.BlockingDomain == "" || slices.Contains(in.Domains.Names(), out.BlockingDomain)):
 		out.State, out.Nginx, out.NginxRevision = "blocked", "", 0
+		out.WebServer, out.WebServerID, out.WebServerRevision = "", "", 0
 	case out.Blocker == "" && idPattern.MatchString(out.Nginx) && out.NginxRevision > 0 && out.BlockingDomain == "":
 		out.State = "domain_preflight_verified"
 	default:
@@ -161,7 +165,8 @@ func validHandoffDomainBlocker(s string) bool {
 	switch s {
 	case "DNS_NOT_READY", "DOMAIN_CONFLICT", "TARGET_SITE_NOT_FRESH", "DISK_INSUFFICIENT", "LINUX_REQUIRED",
 		"NGINX_NOT_READY", "SITE_RUNTIME_NOT_READY", "SITE_INVENTORY_UNCERTAIN", "EXECUTOR_UNAVAILABLE",
-		"NGINX_CONFIG_INVALID", "NGINX_AUTH_REQUEST_REQUIRED", "NGINX_HEALTH_UNAVAILABLE":
+		"NGINX_CONFIG_INVALID", "NGINX_AUTH_REQUEST_REQUIRED", "NGINX_HEALTH_UNAVAILABLE",
+		"WEB_SERVER_NOT_READY", "WEB_SERVER_CONFIG_INVALID":
 		return true
 	}
 	return false

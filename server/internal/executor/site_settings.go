@@ -208,6 +208,9 @@ func prepareSiteAccess(r model.Resource, base string) error {
 
 // One generated server per listener/directory group; all groups share the site's policy.
 func (e *Engine) renderSite(r, inst model.Resource, base string) string {
+	if inst.Config.String("software") == "caddy" {
+		return writeCaddySite(r, inst, base)
+	}
 	bindings, _ := logic.SiteBindings(r.Config, inst.Config.Int("port"))
 	type group struct {
 		port      int

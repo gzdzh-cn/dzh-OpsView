@@ -175,6 +175,8 @@ func (e *Engine) configureNative(ctx context.Context, r model.Resource, base str
 		}
 	}
 	switch sw {
+	case "caddy":
+		return e.configureCaddy(ctx, r, base, log)
 	case "nginx":
 		// Dedicated loopback status listener avoids exposing administrative metrics through sites.
 		listener, err := net.Listen("tcp", "127.0.0.1:0")

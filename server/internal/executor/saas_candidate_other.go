@@ -11,7 +11,7 @@ import (
 	"opsview/internal/saasruntime"
 )
 
-func (e *Engine) saasPrivateNginx(context.Context, model.Resource, string, saasActivated, saasLayout, *saasruntime.Definition) error {
+func (e *Engine) saasPrivateWebServer(context.Context, model.Resource, string, saasActivated, saasLayout, *saasruntime.Definition) error {
 	return errors.New("private static ingress requires Linux")
 }
 

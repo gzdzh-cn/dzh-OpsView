@@ -175,7 +175,7 @@ func (s *Store) SubmitSaaSProvision(ctx context.Context, key saasintegration.Pro
 	if n != 0 {
 		return existing, saasintegration.ErrProvisionConflict
 	}
-	instance, err := s.saasProvisionInstance(ctx, tx, nginx, "nginx", nginxRevision)
+	instance, err := s.saasProvisionInstance(ctx, tx, nginx, "", nginxRevision)
 	if err != nil {
 		return existing, err
 	}
@@ -285,9 +285,13 @@ func (s *Store) saasProvisionInstance(ctx context.Context, q queryRower, id, sof
 	if err = s.decode(enc, &resource.Config); err != nil {
 		return resource, err
 	}
-	if resource.Kind != "instance" || resource.Revision != revision || resource.Config.String("software") != software ||
-		resource.Config.Bool("installationIncomplete") || (resource.Status != "ready" && resource.Status != "running") ||
-		(software == "nginx" && resource.Config.String("mode") != "native") {
+	actual := resource.Config.String("software")
+	matchesSoftware := actual == software
+	if software == "" {
+		matchesSoftware = model.IsWebServer(actual) && resource.Config.String("mode") == "native"
+	}
+	if resource.Kind != "instance" || resource.Revision != revision || !matchesSoftware ||
+		resource.Config.Bool("installationIncomplete") || (resource.Status != "ready" && resource.Status != "running") {
 		return resource, saasintegration.ErrProvisionPreflight
 	}
 	return resource, nil
@@ -395,7 +399,7 @@ func (s *Store) validateSaaSPrepareTx(ctx context.Context, tx *sql.Tx, task mode
 	if err != nil {
 		return site, err
 	}
-	inst, err := s.saasProvisionInstance(ctx, tx, site.Config.String("instanceId"), "nginx", op.Params.Int("saasNginxRevision"))
+	inst, err := s.saasProvisionInstance(ctx, tx, site.Config.String("instanceId"), "", op.Params.Int("saasNginxRevision"))
 	if err != nil {
 		return site, err
 	}

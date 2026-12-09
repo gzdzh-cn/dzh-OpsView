@@ -89,7 +89,7 @@ const instances = computed(() =>
     .kind('instance')
     .filter((r) =>
       props.kind === 'site'
-        ? r.config.software === 'nginx'
+        ? ['nginx', 'caddy'].includes(r.config.software)
         : ['mysql', 'postgresql'].includes(r.config.software) &&
           (!props.initial?.softwareFilter || props.initial.softwareFilter === r.config.software),
     ),
@@ -157,7 +157,7 @@ async function save() {
       throw new Error(version.value.disabledReason)
     const value = { ...form.value }
     delete value.softwareFilter
-    if (props.kind === 'instance' && ['nginx', 'nodejs'].includes(version.value?.software))
+    if (props.kind === 'instance' && ['nginx', 'caddy', 'nodejs'].includes(version.value?.software))
       delete value.password
     let resource: Resource
     if (props.editing)
@@ -230,8 +230,8 @@ void api
           />
         </el-form-item>
         <template v-if="kind === 'site'">
-          <el-form-item label="Nginx 实例" required>
-            <el-select v-model="form.instanceId" placeholder="先安装 Nginx">
+          <el-form-item label="Web 服务实例" required>
+            <el-select v-model="form.instanceId" placeholder="先安装 Nginx 或 Caddy">
               <el-option
                 v-for="r in instances"
                 :key="r.id"
@@ -320,7 +320,7 @@ void api
               <el-option
                 v-for="v in catalogOptions"
                 :key="v.id"
-                :label="`${v.software} ${v.version}${occupied(v) ? '（已有实例）' : ''}`"
+                :label="`${v.software} ${v.version}${v.software === 'caddy' && v.recipeRevision ? ' · OpsView r' + v.recipeRevision : ''}${occupied(v) ? '（已有实例）' : ''}`"
                 :disabled="occupied(v)"
                 :value="v.id"
               />
@@ -501,7 +501,9 @@ void api
           <el-form-item label="保留份数">
             <el-input-number v-model="form.retention" :min="1" :max="100" />
           </el-form-item>
-          <el-form-item label="排除项" class="wide"><el-input v-model="form.excludes" placeholder="网站备份：空格分隔，例如 *.tmp cache" /></el-form-item>
+          <el-form-item label="排除项" class="wide">
+            <el-input v-model="form.excludes" placeholder="网站备份：空格分隔，例如 *.tmp cache" />
+          </el-form-item>
           <template v-if="form.destination === 's3'">
             <el-form-item label="HTTPS Endpoint" class="wide">
               <el-input v-model="form.endpoint" placeholder="https://s3.example.com" />

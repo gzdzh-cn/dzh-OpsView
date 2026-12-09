@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"opsview/internal/catalog"
 	"opsview/internal/model"
 	"opsview/internal/security"
@@ -29,8 +30,8 @@ func TestFastPackageAcceptance(t *testing.T) {
 	if mode == "" {
 		t.Skip("explicit disposable package pipeline only")
 	}
-	if os.Getenv("GITHUB_ACTIONS") != "true" || runtime.GOOS != "linux" || os.Geteuid() != 0 {
-		t.Fatal("requires disposable root Linux CI")
+	if os.Getenv("GITHUB_ACTIONS") != "true" || runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || os.Geteuid() != 0 {
+		t.Fatal("requires disposable root Linux amd64 CI")
 	}
 	entry, ok := catalog.Find(os.Getenv("OPSVIEW_NATIVE_ENTRY"))
 	if !ok {
@@ -50,10 +51,28 @@ func TestFastPackageAcceptance(t *testing.T) {
 	previousMask := syscall.Umask(0027)
 	defer syscall.Umask(previousMask)
 	e := &Engine{Root: "/var/lib/opsview/fast-acceptance", allowUnverifiedNative: true}
+	if mirror := os.Getenv("OPSVIEW_TEST_CADDY_MODULE_PROXY_DIR"); mirror != "" && entry.Software == "caddy" && mode == "build" {
+		if info, err := os.Stat(mirror); !filepath.IsAbs(mirror) || err != nil || !info.IsDir() {
+			t.Fatal("the fixture module proxy must be an existing absolute directory")
+		}
+		// Accept the normal proxy layout. Go checks downloads against the
+		// pinned source's go.sum and keeps its usual checksum database enabled.
+		e.testCaddyModuleProxy = (&url.URL{Scheme: "file", Path: mirror}).String() + ",https://proxy.golang.org"
+	}
+	if cache := os.Getenv("OPSVIEW_TEST_CADDY_BUILD_CACHE_DIR"); cache != "" && entry.Software == "caddy" && mode == "build" {
+		if info, err := os.Lstat(cache); !filepath.IsAbs(cache) || err != nil || !info.IsDir() {
+			t.Fatal("the fixture build cache must be an existing absolute directory")
+		}
+		e.testCaddyBuildCache = cache
+	}
 	if err := e.Initialize(); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Minute)
+	buildDeadline := time.Now().Add(80 * time.Minute)
+	if testDeadline, ok := t.Deadline(); ok {
+		buildDeadline = testDeadline.Add(-time.Minute)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), buildDeadline)
 	defer cancel()
 	outputDir := os.Getenv("OPSVIEW_NATIVE_OUTPUT")
 	if outputDir == "" {
@@ -177,6 +196,14 @@ func TestFastPackageAcceptance(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if entry.Software == "caddy" {
+			if report == nil {
+				report = model.Config{}
+			}
+			verifyCaddyInstallation(t, ctx, e, r, base, entry, log, func(site model.Resource) model.Resource {
+				return verifyCaddyVersionSwitch(t, ctx, e, r, site, mode, outputDir, report, log)
+			})
+		}
 		if entry.Software == "nginx" {
 			verifyNginxPackage(t, ctx, r, base, entry.Version, log)
 			probe := r
@@ -188,14 +215,22 @@ func TestFastPackageAcceptance(t *testing.T) {
 		}
 	}
 	if mode == "build" {
-		packages, er := runtimePackages(ctx, base+"/runtime")
+		packageRoot := base + "/runtime"
+		if entry.Software == "caddy" {
+			packageRoot = filepath.Join(e.nginxRecovery(r.ID), "runtime")
+		}
+		packages, er := runtimePackages(ctx, packageRoot)
 		if er != nil {
 			t.Fatal(er)
 		}
+		switchDigest := report.String("switchPackageSHA256")
 		report = model.Config{"catalogId": entry.ID, "software": entry.Software, "version": entry.Version, "system": hostSystem(), "buildPrefix": base + "/runtime", "recipeRevision": entry.RecipeRevision, "runtimePackages": packages, "protocolVerified": true, "systemdVerified": true, "runtimeVerified": true, "binaryVerified": false, "official": official}
+		if switchDigest != "" {
+			report["switchPackageSHA256"] = switchDigest
+		}
 		if !official {
 			archive := filepath.Join(outputDir, name)
-			if err = run(ctx, log, "", nil, nil, "tar", "--dereference", "--hard-dereference", "-czf", archive, "-C", base+"/runtime", "."); err != nil {
+			if err = run(ctx, log, "", nil, nil, "tar", "--dereference", "--hard-dereference", "-czf", archive, "-C", packageRoot, "."); err != nil {
 				t.Fatal(err)
 			}
 			// Published runtime archives contain no instance data or credentials.
@@ -225,6 +260,10 @@ func TestFastPackageAcceptance(t *testing.T) {
 		report["binaryVerified"] = true
 		report["verifiedAt"] = time.Now().UTC().Format(time.RFC3339)
 	}
+	if entry.Software == "caddy" {
+		report["liveVersionSwitchVerified"] = true
+	}
+	report["architecture"] = runtime.GOARCH
 	b, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		t.Fatal(err)

@@ -45,7 +45,7 @@ watch(
   { immediate: true },
 )
 const groups = computed(() =>
-  ['nginx', 'mysql', 'php', 'redis', 'postgresql', 'nodejs'].map((software) => ({
+  ['nginx', 'caddy', 'mysql', 'php', 'redis', 'postgresql', 'nodejs'].map((software) => ({
     software,
     versions: panel.catalog.filter((v) => v.software === software),
     title:
@@ -55,11 +55,13 @@ const groups = computed(() =>
           ? 'Redis'
           : software === 'nginx'
             ? 'Nginx'
-            : software === 'mysql'
-              ? 'MySQL'
-              : software === 'nodejs'
-                ? 'Node.js'
-                : 'PostgreSQL',
+            : software === 'caddy'
+              ? 'Caddy'
+              : software === 'mysql'
+                ? 'MySQL'
+                : software === 'nodejs'
+                  ? 'Node.js'
+                  : 'PostgreSQL',
     symbol:
       software === 'php'
         ? 'PHP'
@@ -67,11 +69,13 @@ const groups = computed(() =>
           ? 'R'
           : software === 'nginx'
             ? 'N'
-            : software === 'mysql'
-              ? 'M'
-              : software === 'nodejs'
-                ? 'JS'
-                : 'P',
+            : software === 'caddy'
+              ? 'C'
+              : software === 'mysql'
+                ? 'M'
+                : software === 'nodejs'
+                  ? 'JS'
+                  : 'P',
     description:
       software === 'php'
         ? '多版本 PHP 与独立 FPM，为每个网站选择运行环境和扩展。'
@@ -79,11 +83,13 @@ const groups = computed(() =>
           ? '高性能内存数据库与缓存，支持持久化、实例隔离和资源控制。'
           : software === 'nginx'
             ? '高性能 Web 服务与反向代理，连接域名、静态站点和你的应用。'
-            : software === 'mysql'
-              ? '为业务应用提供可靠的关系型数据存储，独立版本与实例管理。'
-              : software === 'nodejs'
-                ? '安装独立的 Node.js LTS 运行时，为应用选择准确版本的可执行文件。'
-                : '功能丰富的开源关系型数据库，为复杂查询与数据应用提供支持。',
+            : software === 'caddy'
+              ? '支持静态站、PHP、反向代理与 HTTPS 的 Web 服务。'
+              : software === 'mysql'
+                ? '为业务应用提供可靠的关系型数据存储，独立版本与实例管理。'
+                : software === 'nodejs'
+                  ? '安装独立的 Node.js LTS 运行时，为应用选择准确版本的可执行文件。'
+                  : '功能丰富的开源关系型数据库，为复杂查询与数据应用提供支持。',
   })),
 )
 const marketRows = computed(() => {
@@ -302,8 +308,14 @@ watch(
   { immediate: true },
 )
 function openInstall(software: string) {
-  if (software === 'nginx' && panel.kind('instance').some((r) => r.config.software === 'nginx')) {
-    ElMessage.warning('只能保留一个受管 Nginx，请从设置中更换版本')
+  const webEngines = ['nginx', 'caddy']
+  const occupied = panel.kind('instance').find((r) => webEngines.includes(r.config.software))
+  if (webEngines.includes(software) && occupied) {
+    ElMessage.warning(
+      occupied.config.software === software
+        ? '此 Web 服务已有受管实例，可在实例设置中更换版本'
+        : '当前 Web 入口由 ' + occupied.name + ' 占用，请先处理关联站点并清理实例记录',
+    )
     return
   }
   const entry =

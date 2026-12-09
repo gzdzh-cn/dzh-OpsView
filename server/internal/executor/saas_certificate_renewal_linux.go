@@ -353,10 +353,10 @@ func (e *Engine) saasRenewCertificate(ctx context.Context, op model.Operation, l
 		if err := checkConfig(); err != nil {
 			return err
 		}
-		if err := e.nginx(ctx, target.Instance, log, "-t"); err != nil {
+		if err := e.webConfig(ctx, target.Instance, log, false); err != nil {
 			return err
 		}
-		return e.nginx(ctx, target.Instance, log, "-s", "reload")
+		return e.webConfig(ctx, target.Instance, log, true)
 	}
 	state, err := saasSwitchManagedCertificate(ctx, site, work, change, verify, reload, log)
 	if err != nil || state != "verified" {

@@ -61,6 +61,7 @@ test.beforeAll(async ({ request }) => {
 })
 test.beforeEach(async ({ page }) => {
   await page.goto('/')
+  await expect(page).toHaveTitle('opsview 运维面板')
   await page.getByRole('textbox', { name: '用户名', exact: true }).fill(username)
   await page.getByRole('textbox', { name: '密码', exact: true }).fill(password)
   await page.getByRole('button', { name: '进入控制台' }).click()
@@ -101,6 +102,109 @@ test('sidebar navigates all embedded management pages without missing assets', a
   expect(missingAssets).toEqual([])
   expect(errors).toEqual([])
 })
+test('SSL library and website settings deploy only a covering certificate', async ({ page }) => {
+  const site = {
+    id: 'ssl-site', kind: 'site', name: 'ssl.example.test', status: 'ready', revision: 4,
+    config: { instanceId: nginxFixture.id, domains: 'ssl.example.test', type: 'static' },
+  }
+  const certificate = {
+    id: '0123456789abcdef0123456789abcdef', source: 'letsencrypt', method: 'http', renewalSource: 'panel',
+    domains: [site.name], expires: '2099-01-01T00:00:00Z', notBefore: '2020-01-01T00:00:00Z',
+    fingerprint: 'test-fingerprint',
+  }
+  const unrelated = { ...certificate, id: 'unrelated', domains: ['other.example.test'] }
+  await page.route('**/api/v1/resources', (route) => route.fulfill({ json: [nginxFixture, site] }))
+  await page.route('**/api/v1/ssl', (route) =>
+    route.fulfill({ json: { rows: [certificate, unrelated], deployments: {} } }))
+  await page.route('**/api/v1/tasks', (route) =>
+    route.fulfill({ json: [{ id: 'failed-renewal', resourceId: certificate.id, operation: 'ssl.renew', state: 'failed' }] }))
+  await page.route('**/api/v1/settings/groups/panel', (route) =>
+    route.fulfill({ json: { config: { certificateEmail: 'certificates@example.test' } } }))
+  await page.route('**/api/v1/sites/ssl-site/traffic', (route) =>
+    route.fulfill({ json: { todayBytes: 0, hours: {} } }))
+  let deployed: unknown
+  await page.route('**/api/v1/ssl/*/deploy', (route) => {
+    expect(route.request().url()).toContain(certificate.id)
+    deployed = route.request().postDataJSON()
+    return route.fulfill({ status: 202, json: { id: 'ssl-deploy', state: 'queued' } })
+  })
+  await page.route('**/api/v1/tasks/ssl-deploy', (route) =>
+    route.fulfill({ json: { id: 'ssl-deploy', state: 'succeeded' } }))
+  await page.locator('.sidebar a[href="/ssl"]').click()
+  await expect(page.getByRole('main', { name: 'SSL 管理' })).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('cell', { name: site.name })).toBeVisible()
+  await expect(page.getByRole('row').filter({ hasText: site.name })).toContainText('上次续期失败')
+  await page.getByRole('button', { name: '申请免费证书', exact: true }).click()
+  await expect(page.getByRole('dialog').getByText('certificates@example.test')).toBeVisible()
+  await page.getByRole('dialog').getByRole('button', { name: '关闭此对话框' }).click()
+  await expect(page).toHaveTitle('opsview 运维面板')
+  await page.goto('/sites?tab=php')
+  await page.getByRole('button', { name: site.name, exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: site.name + ' · 网站设置' })
+  await dialog.getByRole('button', { name: 'SSL 证书', exact: true }).click()
+  await dialog.getByRole('combobox', { name: '从证书库部署' }).press('Enter')
+  await expect(page.getByRole('option', { name: /other\.example\.test/ })).toHaveCount(0)
+  await page.getByRole('option', { name: /ssl\.example\.test/ }).click()
+  await dialog.getByRole('button', { name: '部署证书', exact: true }).click()
+  await expect(page.getByText('证书已部署并通过 HTTPS 检查')).toBeVisible()
+  expect(deployed).toEqual({ siteId: site.id, revision: site.revision })
+})
+
+test('SSL management can continue a saved manual DNS order', async ({ page }) => {
+  const order = {
+    id: '0123456789abcdef0123456789abcdef', domains: ['*.manual.example.test'], renewal: false, closed: false,
+    records: [{ host: '_acme-challenge.manual.example.test.', value: 'example-order-txt' }],
+  }
+  let completed = false
+  await page.route('**/api/v1/ssl', (route) => route.fulfill({
+    json: { rows: [], deployments: {}, manualOrders: completed ? [] : [order] },
+  }))
+  await page.route('**/api/v1/settings/groups/panel', (route) =>
+    route.fulfill({ json: { config: { certificateEmail: 'certificates@example.test' } } }))
+  await page.route('**/api/v1/ssl/' + order.id + '/dns-order', (route) => {
+    expect(route.request().method()).toBe('POST')
+    completed = true
+    return route.fulfill({ status: 202, json: { id: 'dns-order-task', state: 'queued' } })
+  })
+  await page.route('**/api/v1/tasks/dns-order-task', (route) =>
+    route.fulfill({ json: { id: 'dns-order-task', state: 'succeeded' } }))
+  await page.locator('.sidebar a[href="/ssl"]').click()
+  await expect(page.getByText(order.records[0].value)).toBeVisible()
+  await page.getByRole('button', { name: '继续验证' }).click()
+  await expect(page.getByRole('button', { name: '继续验证' })).toHaveCount(0)
+  expect(completed).toBe(true)
+})
+
+test('traffic and disk trends show device filters, summaries and fit on mobile', async ({ page }) => {
+  await page.route('**/api/v1/overview', (route) => route.fulfill({ json: {
+    timestamp: new Date().toISOString(), cpu: 10, memory: { usedPercent: 20 },
+    networkDevices: {
+      eth0: { bytesSent: 1024, bytesRecv: 4096 },
+      bridge0: { bytesSent: 2048, bytesRecv: 8192 },
+    },
+    networkTotals: ['eth0'],
+    diskDevices: { sda: { readBytes: 4096, writeBytes: 8192, readCount: 5, writeCount: 8, readTime: 7, writeTime: 9 } },
+  }}))
+  await page.reload()
+  const trend = page.locator('.chart-panel')
+  await trend.getByRole('tab', { name: '流量', exact: true }).click()
+  await expect(trend.locator('.trend-summary > div')).toHaveCount(4)
+  const sent = trend.locator('.trend-summary > div').filter({ hasText: '总发送' })
+  await expect(sent).toContainText('1.0 KB')
+  await trend.getByRole('combobox', { name: '网卡' }).press('Enter')
+  await page.getByRole('option', { name: 'bridge0', exact: true }).click()
+  await expect(sent).toContainText('2.0 KB')
+  await trend.getByRole('tab', { name: '磁盘 I/O', exact: true }).click()
+  await expect(trend.locator('.trend-summary > div')).toHaveCount(4)
+  await trend.getByRole('combobox', { name: '磁盘' }).press('Enter')
+  await page.getByRole('option', { name: 'sda', exact: true }).click()
+  await expect(trend.locator('.resource-chart canvas')).toBeVisible()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(trend.getByRole('tab', { name: '磁盘 I/O', exact: true })).toBeVisible()
+  expect(await trend.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+})
+
 test('SaaS settings issue an independent read-only connection credential', async ({ page }) => {
   const node = {
     enabled: true, listening: true, listen: '127.0.0.1:19443',
@@ -257,10 +361,11 @@ const nginxFixture = {
   revision: 1,
   config: { software: 'nginx', version: '1.30.6', mode: 'native', port: 80 },
 }
-test('websites require Nginx and expose exact tab columns', async ({ page }) => {
+test('websites offer both Web engines and expose exact tab columns', async ({ page }) => {
   await page.route('**/api/v1/resources', (route) => route.fulfill({ json: [] }))
   await page.goto('/sites')
-  await expect(page.getByRole('button', { name: '前往软件市场安装' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '安装 Nginx' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '安装 Caddy' })).toBeVisible()
   await page.unroute('**/api/v1/resources')
   await page.route('**/api/v1/resources', (route) => route.fulfill({ json: [nginxFixture] }))
   await page.reload()
@@ -646,7 +751,7 @@ test('PHP Session memcached settings preserve masked credentials and confirm sco
   await page.goto('/software')
   await page
     .locator('.software-list .el-table__body tr')
-    .filter({ hasText: 'PHP' })
+    .filter({ has: page.getByText('PHP', { exact: true }) })
     .getByRole('button', { name: '设置', exact: true })
     .click()
   const dialog = page.locator('.software-settings')
@@ -711,6 +816,7 @@ test('Docker engine states gate resource requests and negotiate older engines', 
   })
   await page.goto('/docker')
   await expect(page.getByRole('button', { name: '安装 Docker 引擎', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '启动 Docker 服务', exact: true })).toHaveCount(0)
   expect(resources).toBe(0)
   state = 'ready'
   await page.getByRole('button', { name: '重新检测', exact: true }).click()
@@ -1624,7 +1730,7 @@ test('website toolbar displays real results and confirms Nginx restart', async (
   await page.getByRole('button', { name: '网站安全', exact: true }).click()
   await expect(page.getByRole('dialog')).toContainText('安全响应头')
   await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: 'Nginx 1.30.6 ▾', exact: true }).click()
+  await page.getByRole('button', { name: 'Nginx 1.30.6 · 已启用 ▾', exact: true }).click()
   await page.getByText('重启 Nginx', { exact: true }).click()
   await expect(page.getByRole('dialog')).toContainText('影响 1 个关联网站')
   expect(restarts).toBe(0)
@@ -1822,7 +1928,8 @@ test('unified market categories keep every installed version without a separate 
   await expect(rows).toHaveCount(1)
   await expect(rows).toContainText('企业扩展')
   await categories.getByRole('button', { name: '运行环境', exact: true }).click()
-  await expect(rows).toHaveCount(6)
+  await expect(rows).toHaveCount(7)
+  await expect(rows.filter({ has: page.getByText('Caddy', { exact: true }) })).toHaveCount(1)
   await categories.getByRole('button', { name: '免费应用', exact: true }).click()
   await expect(page.getByText('专业扩展', { exact: true })).toHaveCount(0)
   await expect(page.getByText('企业扩展', { exact: true })).toHaveCount(0)

@@ -70,7 +70,7 @@ func (e *Engine) saasPreparedCertificate(ctx context.Context, op model.Operation
 		return nil, errSaaSConflict
 	}
 	inst, err := e.load(instID)
-	if err != nil || inst.Kind != "instance" || inst.Config.String("software") != "nginx" || inst.Config.String("mode") != "native" ||
+	if err != nil || inst.Kind != "instance" || !model.IsWebServer(inst.Config.String("software")) || inst.Config.String("mode") != "native" ||
 		inst.Config.Int("port") != 80 || inst.Config.Bool("installationIncomplete") {
 		return nil, errSaaSConflict
 	}

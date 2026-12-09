@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"github.com/go-acme/lego/v4/challenge"
 	"github.com/go-acme/lego/v4/challenge/http01"
+	standardlog "log"
 	"net"
-	"opsview/internal/logic"
+	"opsview/internal/dao"
 	"opsview/internal/model"
 	"opsview/internal/runtimeconfig"
 	"opsview/internal/security"
@@ -19,27 +21,41 @@ import (
 	"time"
 )
 
+func (e *Engine) panelRenewalMetadata() (model.Config, error) {
+	path := filepath.Join(e.Root, "panel-acme", "renewal.enc")
+	encoded, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	data, err := e.Vault.Decrypt(string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	var metadata model.Config
+	err = json.Unmarshal(data, &metadata)
+	return metadata, err
+}
+
 func (e *Engine) panelCertificate(ctx context.Context, p model.Config, log func(string)) (model.Config, error) {
 	e.siteMu.Lock()
 	defer e.siteMu.Unlock()
 	if p.Bool("renew") {
-		b, err := os.ReadFile(filepath.Join(e.Root, "panel-acme", "renewal.enc"))
+		saved, err := e.panelRenewalMetadata()
 		if err != nil {
-			return nil, errors.New("没有自动续期记录，请先执行 ov ssl issue")
+			return nil, errors.New("没有有效自动续期记录，请先通过面板申请证书")
 		}
-		b, err = e.Vault.Decrypt(string(b))
-		if err != nil {
-			return nil, err
-		}
-		var saved model.Config
-		if err = json.Unmarshal(b, &saved); err != nil {
-			return nil, err
-		}
-		for _, key := range []string{"host", "email", "acceptTerms"} {
+		for _, key := range []string{"host", "acceptTerms"} {
 			if _, ok := p[key]; !ok {
 				p[key] = saved[key]
 			}
 		}
+	}
+	if p.String("email") == "" {
+		email, err := dao.ReadCertificateEmail(filepath.Dir(e.panelCertificatePath()))
+		if err != nil {
+			return nil, err
+		}
+		p["email"] = email
 	}
 	host := p.String("host")
 	if !runtimeconfig.ValidHost(host) {
@@ -56,39 +72,16 @@ func (e *Engine) panelCertificate(ctx context.Context, p model.Config, log func(
 		return nil, err
 	}
 	var provider challenge.Provider
-	for _, site := range e.states() {
-		if site.Kind != "site" {
-			continue
-		}
-		for _, domain := range logic.SiteDomainNames(site.Config) {
-			if domain == host {
-				if inst, err := e.load(site.Config.String("instanceId")); err == nil && inst.Config.Int("port") == 80 && inst.Status == "ready" {
-					provider = webroot{filepath.Join(e.Root, "sites", site.ID, "acme", ".well-known", "acme-challenge")}
-				}
-			}
-		}
-	}
 	var cleanup func()
-	if provider == nil {
-		for _, inst := range e.states() {
-			if inst.Kind == "instance" && inst.Config.String("software") == "nginx" && inst.Config.Int("port") == 80 && inst.Status == "ready" {
-				path := filepath.Join(e.Root, "instances", inst.ID, "conf", "sites", "opsview-panel-acme.conf")
-				text := "server { listen 80; server_name " + host + "; location ^~ /.well-known/acme-challenge/ { root " + base + "/acme; } location / { return 404; } }\n"
-				if err := security.WriteAtomic(path, []byte(text), 0644); err != nil {
-					return nil, err
-				}
-				cleanup = func() { _ = os.Remove(path); _ = e.nginx(context.Background(), inst, func(string) {}, "-s", "reload") }
-				if err := e.nginx(ctx, inst, func(string) {}, "-t"); err != nil {
-					cleanup()
-					return nil, err
-				}
-				if err := e.nginx(ctx, inst, func(string) {}, "-s", "reload"); err != nil {
-					cleanup()
-					return nil, err
-				}
-				provider = webroot{base + "/acme/.well-known/acme-challenge"}
-				break
+	for _, instance := range e.states() {
+		if instance.Kind == "instance" && model.IsWebServer(instance.Config.String("software")) &&
+			instance.Config.Int("port") == 80 && (instance.Status == "ready" || instance.Status == "running") {
+			var err error
+			provider, cleanup, err = e.managedHTTPProvider(ctx, []string{host}, log)
+			if err != nil {
+				return nil, err
 			}
+			break
 		}
 	}
 	if cleanup != nil {
@@ -104,14 +97,22 @@ func (e *Engine) panelCertificate(ctx context.Context, p model.Config, log func(
 	}
 	r := model.Resource{Config: model.Config{"domains": host, "email": p.String("email"), "acceptACMETerms": true}}
 	log("通过 HTTP-01 验证申请证书，必须从公网访问 TCP 80")
-	if err := e.issueCertificateProvider(ctx, r, base, provider); err != nil {
-		return nil, err
-	}
-	crt, err := os.ReadFile(base + "/cert/fullchain.pem")
+	stage, err := os.MkdirTemp(base, "issue-")
 	if err != nil {
 		return nil, err
 	}
-	key, err := os.ReadFile(base + "/cert/key.pem")
+	defer os.RemoveAll(stage)
+	if err = os.Mkdir(filepath.Join(stage, "cert"), 0700); err != nil {
+		return nil, err
+	}
+	if err := e.issueCertificateProvider(ctx, r, stage, provider); err != nil {
+		return nil, err
+	}
+	crt, err := os.ReadFile(stage + "/cert/fullchain.pem")
+	if err != nil {
+		return nil, err
+	}
+	key, err := os.ReadFile(stage + "/cert/key.pem")
 	if err != nil {
 		return nil, err
 	}
@@ -134,6 +135,9 @@ func (e *Engine) panelCertificate(ctx context.Context, p model.Config, log func(
 	if err != nil {
 		return nil, err
 	}
+	if err := e.archivePanelCertificate(old); err != nil {
+		return nil, fmt.Errorf("无法归档面板原证书：%w", err)
+	}
 	combined := append(append(crt, '\n'), key...)
 	if err = writeOwnedAtomic(panelPath, combined, 0600); err != nil {
 		return nil, err
@@ -143,6 +147,9 @@ func (e *Engine) panelCertificate(ctx context.Context, p model.Config, log func(
 	if err = security.WriteAtomic(base+"/renewal.enc", []byte(e.Vault.Encrypt(b)), 0600); err != nil {
 		_ = writeOwnedAtomic(panelPath, old, 0600)
 		return nil, err
+	}
+	if err := e.refreshPanelCertificateInventory(); err != nil {
+		log("面板证书已更新，证书库等待下次同步")
 	}
 	return model.Config{"expires": leaf.NotAfter.UTC().Format(time.RFC3339), "host": host}, nil
 }
@@ -180,7 +187,7 @@ func (e *Engine) watchCertificates(ctx context.Context) {
 				threshold = 30 * 24 * time.Hour
 			}
 			if time.Until(expires) < threshold {
-				_, _ = e.panelCertificate(ctx, p, func(string) {})
+				_, _ = e.panelCertificate(ctx, model.Config{"renew": true}, func(string) {})
 			}
 		}
 	}
@@ -241,6 +248,9 @@ func (e *Engine) uploadPanelCertificate(p model.Config) (model.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := e.archivePanelCertificate(old); err != nil {
+		return nil, fmt.Errorf("无法归档面板原证书：%w", err)
+	}
 	if err = writeOwnedAtomic(path, append(append(cert, '\n'), key...), 0600); err != nil {
 		return nil, err
 	}
@@ -248,6 +258,9 @@ func (e *Engine) uploadPanelCertificate(p model.Config) (model.Config, error) {
 	if err = os.Remove(renewal); err != nil && !os.IsNotExist(err) {
 		_ = writeOwnedAtomic(path, old, 0600)
 		return nil, errors.New("无法停止旧 ACME 续期，已恢复原证书")
+	}
+	if err := e.refreshPanelCertificateInventory(); err != nil {
+		standardlog.Print("面板证书已更新，证书库等待下次同步")
 	}
 	return model.Config{"expires": leaf.NotAfter.UTC().Format(time.RFC3339), "autoRenew": false}, nil
 }

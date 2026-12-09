@@ -42,6 +42,10 @@ func (e *Engine) installPrecompiled(ctx context.Context, r model.Resource, entry
 	}
 	deps := []string{"install", "-y", "--no-install-recommends", "ca-certificates"}
 	deps = append(deps, artifact.RuntimePackages...)
+	if entry.Software == "caddy" {
+		deps = append([]string{"-o", caddyPackageLockTimeout}, deps...)
+		deps = append(deps, "acl")
+	}
 	if entry.Software == "postgresql" {
 		deps = append(deps, "patchelf")
 	}
@@ -100,7 +104,7 @@ func (e *Engine) installPrecompiled(ctx context.Context, r model.Resource, entry
 			}
 		}
 	}
-	executable := map[string]string{"nginx": "sbin/nginx", "php": "bin/php", "redis": "bin/redis-server", "postgresql": "bin/postgres"}[entry.Software]
+	executable := map[string]string{"caddy": "bin/caddy", "nginx": "sbin/nginx", "php": "bin/php", "redis": "bin/redis-server", "postgresql": "bin/postgres"}[entry.Software]
 	if executable == "" {
 		return errors.New("此软件没有预编译初始化器")
 	}
@@ -111,7 +115,7 @@ func (e *Engine) installPrecompiled(ctx context.Context, r model.Resource, entry
 	if err = run(ctx, log, "", nil, nil, filepath.Join(runtimePath, executable), args...); err != nil {
 		return errors.New("预编译包不能在当前系统运行，已保留诊断现场")
 	}
-	if r.Config.Bool("stageRuntime") && entry.Software == "nginx" {
+	if r.Config.Bool("stageRuntime") && model.IsWebServer(entry.Software) {
 		return prepareRuntimePermissions(base + "/runtime")
 	}
 	return e.configureNative(ctx, r, base, log)

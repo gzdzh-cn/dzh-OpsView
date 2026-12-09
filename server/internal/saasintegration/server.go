@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -37,15 +38,20 @@ type Instance struct {
 }
 
 type Node struct {
-	ID             string                  `json:"node_id"`
-	APIVersion     int                     `json:"api_version"`
-	OpsViewVersion string                  `json:"opsview_version"`
-	Capabilities   []string                `json:"capabilities"`
-	Nginx          *Instance               `json:"nginx"`
-	NginxRuntime   string                  `json:"nginx_runtime,omitempty"`
-	Certificates   *NodeCertificateSummary `json:"certificate_summary,omitempty"`
-	MySQL          []Instance              `json:"mysql"`
-	DiskAvailable  *uint64                 `json:"disk_available_bytes"`
+	ID                string                  `json:"node_id"`
+	APIVersion        int                     `json:"api_version"`
+	OpsViewVersion    string                  `json:"opsview_version"`
+	Capabilities      []string                `json:"capabilities"`
+	WebServer         string                  `json:"web_server,omitempty"`
+	WebServerID       string                  `json:"web_server_id,omitempty"`
+	WebServerRevision int                     `json:"web_server_revision,omitempty"`
+	WebServerStatus   string                  `json:"web_server_status,omitempty"`
+	WebServerRuntime  string                  `json:"web_server_runtime,omitempty"`
+	Nginx             *Instance               `json:"nginx"`
+	NginxRuntime      string                  `json:"nginx_runtime,omitempty"`
+	Certificates      *NodeCertificateSummary `json:"certificate_summary,omitempty"`
+	MySQL             []Instance              `json:"mysql"`
+	DiskAvailable     *uint64                 `json:"disk_available_bytes"`
 }
 
 type access struct {
@@ -148,40 +154,41 @@ type Config struct {
 	PreparedCertificates              PreparedCertificateBackend                                  `json:"-"`
 	// The node operator explicitly enables this in addition to the inbox
 	// and candidate verifier.
-	EnableActivation     bool                  `json:"enable_managed_activation"`
-	IngressAddresses     []netip.Addr          `json:"managed_ingress_addresses"`
-	Activation           ActivationBackend     `json:"-"`
-	EnableReleaseRetire  bool                  `json:"enable_release_retirement"`
-	ReleaseRetire        ReleaseRetireBackend  `json:"-"`
-	EnableReleaseReclaim bool                  `json:"enable_release_reclamation"`
-	ReleaseReclaim       ReleaseReclaimBackend `json:"-"`
-	managedReadSlots     chan struct{}
-	EnableMySQLMessages  bool                                                            `json:"enable_mysql_messages"`
-	EnableProvision      bool                                                            `json:"enable_site_provision"`
-	EnableCandidate      bool                                                            `json:"enable_static_candidate"`
-	CheckCandidate       func(context.Context, CandidateInput) (CandidateReceipt, error) `json:"-"`
-	candidateSlots       chan struct{}
-	Provision            ProvisionBackend `json:"-"`
-	provisionSlots       chan struct{}
-	TestIngress          *LocalTestIngress                                           `json:"local_test_ingress"`
-	ChangeLocalRelease   func(context.Context, LocalChange) (LocalActivation, error) `json:"-"`
-	activationSlots      chan struct{}
-	Address              string                                            `json:"listen"`
-	CertFile             string                                            `json:"certificate_file"`
-	KeyFile              string                                            `json:"key_file"`
-	ClientCA             string                                            `json:"client_ca_file"`
-	Allowlist            string                                            `json:"allowlist_file"`
-	EnableInbox          bool                                              `json:"enable_release_inbox"`
-	InboxParent          string                                            `json:"-"`
-	AuditRelease         func(action, site, request, principal, ip string) `json:"-"`
-	inbox                *releaseInbox
-	CheckPreflight       func(context.Context, PreflightInput) (SitePreflight, error) `json:"-"`
-	preflightSlots       chan struct{}
-	Describe             func(context.Context, []string) (Node, error)             `json:"-"`
-	CheckNginxRuntime    func(context.Context, Instance) string                    `json:"-"`
-	ReadManagedSite      func(context.Context, string) (*ManagedSite, error)       `json:"-"`
-	CheckManagedSite     func(context.Context, string) (*ManagedSiteHealth, error) `json:"-"`
-	healthSlots          chan struct{}
+	EnableActivation      bool                  `json:"enable_managed_activation"`
+	IngressAddresses      []netip.Addr          `json:"managed_ingress_addresses"`
+	Activation            ActivationBackend     `json:"-"`
+	EnableReleaseRetire   bool                  `json:"enable_release_retirement"`
+	ReleaseRetire         ReleaseRetireBackend  `json:"-"`
+	EnableReleaseReclaim  bool                  `json:"enable_release_reclamation"`
+	ReleaseReclaim        ReleaseReclaimBackend `json:"-"`
+	managedReadSlots      chan struct{}
+	EnableMySQLMessages   bool                                                            `json:"enable_mysql_messages"`
+	EnableProvision       bool                                                            `json:"enable_site_provision"`
+	EnableCandidate       bool                                                            `json:"enable_static_candidate"`
+	CheckCandidate        func(context.Context, CandidateInput) (CandidateReceipt, error) `json:"-"`
+	candidateSlots        chan struct{}
+	Provision             ProvisionBackend `json:"-"`
+	provisionSlots        chan struct{}
+	TestIngress           *LocalTestIngress                                           `json:"local_test_ingress"`
+	ChangeLocalRelease    func(context.Context, LocalChange) (LocalActivation, error) `json:"-"`
+	activationSlots       chan struct{}
+	Address               string                                            `json:"listen"`
+	CertFile              string                                            `json:"certificate_file"`
+	KeyFile               string                                            `json:"key_file"`
+	ClientCA              string                                            `json:"client_ca_file"`
+	Allowlist             string                                            `json:"allowlist_file"`
+	EnableInbox           bool                                              `json:"enable_release_inbox"`
+	InboxParent           string                                            `json:"-"`
+	AuditRelease          func(action, site, request, principal, ip string) `json:"-"`
+	inbox                 *releaseInbox
+	CheckPreflight        func(context.Context, PreflightInput) (SitePreflight, error) `json:"-"`
+	preflightSlots        chan struct{}
+	Describe              func(context.Context, []string) (Node, error)             `json:"-"`
+	CheckWebServerRuntime func(context.Context, string, Instance) string            `json:"-"`
+	CheckNginxRuntime     func(context.Context, Instance) string                    `json:"-"`
+	ReadManagedSite       func(context.Context, string) (*ManagedSite, error)       `json:"-"`
+	CheckManagedSite      func(context.Context, string) (*ManagedSiteHealth, error) `json:"-"`
+	healthSlots           chan struct{}
 }
 
 func Load(path string) (Config, error) {
@@ -865,8 +872,14 @@ func handler(cfg Config, nodeID string) http.Handler {
 				}
 			}
 		}
+		if cfg.inbox != nil && slices.Contains(report.Capabilities, "release.read") && slices.Contains(report.Capabilities, "release.write") {
+			report.Capabilities = append(report.Capabilities, "release.publish_faults")
+		}
 		if cfg.inbox != nil && cfg.candidateSlots != nil && slices.Contains(report.Capabilities, "release.write") && slices.Contains(client.Scopes, candidateScope) {
-			report.Capabilities = append(report.Capabilities, "release.cdn_assets", "release.cdn_versions")
+			report.Capabilities = append(report.Capabilities, "release.cdn_assets", "release.cdn_versions", "release.form_captcha_optional")
+			if _, ok := cfg.Activation.(releaseDeltaBackend); ok && runtime.GOOS == "linux" {
+				report.Capabilities = append(report.Capabilities, releaseDeltaCapability)
+			}
 		}
 		if cfg.preflightSlots != nil && slices.Contains(client.Scopes, "release.preflight") {
 			report.Capabilities = append(report.Capabilities, "release.preflight")
@@ -898,10 +911,11 @@ func handler(cfg Config, nodeID string) http.Handler {
 			report.MySQL = []Instance{}
 		}
 		if slices.Equal(r.Header.Values("SaaS-Include-Node-Health"), []string{"1"}) {
-			checkNginx := report.Nginx != nil && cfg.CheckNginxRuntime != nil
+			checkWeb := report.WebServerID != "" && cfg.CheckWebServerRuntime != nil ||
+				report.Nginx != nil && cfg.CheckNginxRuntime != nil
 			checkCertificates := cfg.ReadManagedSite != nil && slices.Contains(client.Scopes, "site.read")
-			if checkNginx || checkCertificates {
-				addNodeHealth(ctx, cfg, nodeID, client, &report, nodeHealthSlots, checkNginx, checkCertificates)
+			if checkWeb || checkCertificates {
+				addNodeHealth(ctx, cfg, nodeID, client, &report, nodeHealthSlots, checkWeb, checkCertificates)
 				latest, err := machineAccess(cfg, nodeID, r)
 				if err != nil || !managedAdmissionEqual(client, latest) || !slices.Equal(latest.Scopes, client.Scopes) || !slices.Equal(latest.MySQL, client.MySQL) {
 					writeReleaseError(w, errRevoked)
@@ -1229,6 +1243,10 @@ func handler(cfg Config, nodeID string) http.Handler {
 				serveRelease(cfg, nodeID, w, r, match, true)
 				return
 			}
+			if match := publishFaultsPath.FindStringSubmatch(canonical); match != nil {
+				servePublishFaults(cfg, nodeID, w, r, match[1], match[2])
+				return
+			}
 			if match := releaseRoute.FindStringSubmatch(canonical); match != nil {
 				serveRelease(cfg, nodeID, w, r, match, false)
 				return
@@ -1242,28 +1260,43 @@ func handler(cfg Config, nodeID string) http.Handler {
 	})
 }
 
-func addNodeHealth(ctx context.Context, cfg Config, node string, client access, report *Node, slots chan struct{}, nginx, certificates bool) {
+func addNodeHealth(ctx context.Context, cfg Config, node string, client access, report *Node, slots chan struct{}, web, certificates bool) {
 	select {
 	case slots <- struct{}{}:
 		defer func() { <-slots }()
 	default:
-		if nginx {
-			report.NginxRuntime = "busy"
+		if web {
+			report.WebServerRuntime = "busy"
+			if report.Nginx != nil {
+				report.NginxRuntime = "busy"
+			}
 		}
 		if certificates {
 			report.Certificates = &NodeCertificateSummary{State: "busy"}
 		}
 		return
 	}
-	if nginx {
+	if web {
 		check, done := context.WithTimeout(ctx, 1500*time.Millisecond)
-		state := cfg.CheckNginxRuntime(check, *report.Nginx)
+		state := "unavailable"
+		if cfg.CheckWebServerRuntime != nil && report.WebServerID != "" {
+			state = cfg.CheckWebServerRuntime(check, report.WebServer, Instance{
+				ID: report.WebServerID, Revision: report.WebServerRevision, Status: report.WebServerStatus,
+			})
+		} else if cfg.CheckNginxRuntime != nil && report.Nginx != nil {
+			state = cfg.CheckNginxRuntime(check, *report.Nginx)
+		}
 		done()
 		switch state {
 		case "ready", "configuration_invalid", "module_missing", "unavailable", "busy":
-			report.NginxRuntime = state
 		default:
-			report.NginxRuntime = "unavailable"
+			state = "unavailable"
+		}
+		if report.WebServerID != "" {
+			report.WebServerRuntime = state
+		}
+		if report.Nginx != nil {
+			report.NginxRuntime = state
 		}
 	}
 	if certificates {

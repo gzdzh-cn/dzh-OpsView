@@ -12,18 +12,23 @@ import (
 func TestInstallEntranceAndUpdatePreservation(t *testing.T) {
 	original := runtimeconfig.Default()
 	a, err := initOptions(original, []string{"--new-install", "--public-host", "panel.example.com"}, true)
-	if err != nil || len(a.Entry) != 32 || a.PublicHost != "panel.example.com" {
+	if err != nil || len(a.Entry) != 32 || a.PublicHost != "panel.example.com" || a.Scheme() != "https" {
 		t.Fatal("new installation missing entrance", err)
 	}
 	b, err := initOptions(original, []string{"--new-install"}, true)
-	if err != nil || a.Entry == b.Entry {
+	if err != nil || a.Entry == b.Entry || b.Scheme() != "http" {
 		t.Fatal("entrances are not independent", err)
 	}
-	for _, c := range []runtimeconfig.Config{original, a} {
+	ip, err := initOptions(original, []string{"--new-install", "--public-host", "192.0.2.40"}, true)
+	if err != nil || ip.Scheme() != "http" || !strings.HasPrefix(ip.LocalHealthURL(), "http://") ||
+		!strings.HasPrefix(ip.URL(ip.PublicHost), "http://192.0.2.40:") {
+		t.Fatal("fresh IP installation did not use HTTP", err)
+	}
+	for _, c := range []runtimeconfig.Config{original, a, b, ip} {
 		for _, flags := range [][]string{nil, {"--new-install"}} {
 			updated, err := initOptions(c, flags, false)
-			if err != nil || updated.Entry != c.Entry {
-				t.Fatal("initialization changed existing entrance", err)
+			if err != nil || updated.Entry != c.Entry || updated.Protocol != c.Protocol {
+				t.Fatal("initialization changed existing access settings", err)
 			}
 		}
 	}

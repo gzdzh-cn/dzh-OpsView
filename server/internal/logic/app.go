@@ -10,10 +10,12 @@ import (
 	"log"
 	"opsview/internal/dao"
 	"opsview/internal/model"
+	"opsview/internal/preferences"
 	"opsview/internal/saasintegration"
 	"opsview/internal/scheduling"
 	"opsview/internal/security"
 	"opsview/internal/service"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,10 +60,15 @@ func (a *App) Start() {
 	_, _ = a.Store.DB.Exec(`UPDATE tasks SET state='interrupted',error='服务重启，请检查实际状态后重试',updated_at=? WHERE state IN ('queued','running')`, dao.Now())
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
+	if !a.Development {
+		migration, cancel := context.WithTimeout(ctx, 15*time.Second)
+		a.initializeCertificateLibrary(migration)
+		cancel()
+	}
 	// Reconcile a completed or recovered in-place version swap after a panel/executor interruption.
 	instancesForRecovery, _ := a.Store.Resources("instance")
 	for _, i := range instancesForRecovery {
-		if i.Config.String("software") == "nginx" && i.Config.String("mode") == "native" {
+		if model.IsWebServer(i.Config.String("software")) && i.Config.String("mode") == "native" {
 			recovery, cancelRecovery := context.WithTimeout(ctx, 15*time.Second)
 			v, er := a.Executor.Execute(recovery, model.Operation{Name: "instance.version-identity", Resource: i, Params: model.Config{}}, func(string) {})
 			cancelRecovery()
@@ -69,9 +76,9 @@ func (a *App) Start() {
 				for k, value := range v {
 					i.Config[k] = value
 				}
-				i.Name = "nginx-" + v.String("version")
+				i.Name = i.Config.String("software") + "-" + v.String("version")
 				if er = a.Store.Update(&i); er != nil {
-					log.Printf("Nginx 版本元数据核对失败：%v", er)
+					log.Printf("Web 服务版本元数据核对失败：%v", er)
 				}
 			}
 		}
@@ -159,6 +166,11 @@ func (a *App) ReloadSchedules() {
 			}
 		}
 	})
+	_, _ = a.schedule.AddFunc("51 3 * * *", a.queueLibraryRenewals)
+	_, _ = a.schedule.AddFunc("* * * * *", a.QueueCaddyCertificateContactUpdate)
+	_, _ = a.schedule.AddFunc("37 * * * *", func() {
+		_, _ = a.QueueLibraryCertificate("ssl.scan", "", model.Config{})
+	})
 	_, _ = a.schedule.AddFunc("17 * * * *", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -178,7 +190,7 @@ func (a *App) ReloadSchedules() {
 				_, _ = a.QueueSaaSScheduledRenewal(ctx, site, now)
 				continue
 			}
-			if certificateRenewalDue(site, now) {
+			if site.Config.String("certificateId") == "" && certificateRenewalDue(site, now) {
 				_, _ = a.Queue(site, "renew", model.Config{})
 			}
 
@@ -196,23 +208,35 @@ func (a *App) Queue(r model.Resource, action string, p model.Config) (model.Task
 	if r.Kind == "instance" && action == "install" && (r.Status == "error" || r.Status == "uninstalled" || r.Config.Bool("retainedData")) {
 		return model.Task{}, errors.New("失败或已卸载的实例仍保留版本占用，请卸载并明确清理记录后重新安装")
 	}
-	if r.Kind == "instance" && r.Config.String("software") == "nginx" && action == "switch-version" {
+	if r.Kind == "instance" && model.IsWebServer(r.Config.String("software")) && action == "switch-version" {
 		all, err := a.Store.Resources("instance")
 		if err != nil {
 			return model.Task{}, err
 		}
 		count := 0
 		for _, i := range all {
-			if i.Config.String("software") == "nginx" {
+			if model.IsWebServer(i.Config.String("software")) {
 				count++
 			}
 		}
 		if count != 1 {
-			return model.Task{}, errors.New("请先合并清理历史 Nginx 多实例")
+			return model.Task{}, errors.New("请先清理历史 Web 服务多实例")
 		}
 	}
 	if p == nil {
 		p = model.Config{}
+	}
+	if r.Kind == "site" && action == "renew" && r.Config.String("saasPrepareProof") == "" && r.Config.String("saasManagedRevision") == "" {
+		if id := r.Config.String("certificateId"); id != "" && r.Config.String("certificateProvider") == "acme" {
+			return a.QueueLibraryCertificate("ssl.renew", id, model.Config{"acceptTerms": r.Config.Bool("acceptACMETerms")})
+		}
+		settings := model.Config{}
+		_ = a.Store.Setting("panel", &settings)
+		email := settings.String("certificateEmail")
+		if !preferences.ValidCertificateEmail(email) {
+			return model.Task{}, errors.New("请先在面板设置 → 常用设置填写证书申请邮箱")
+		}
+		r.Config["email"] = email
 	}
 	if r.Kind == "database" {
 		if r.Status == "recycled" {
@@ -235,23 +259,21 @@ func (a *App) Queue(r model.Resource, action string, p model.Config) (model.Task
 		if e != nil {
 			return model.Task{}, e
 		}
+		var dependents []string
 		for _, x := range all {
 			if x.ID == r.ID {
 				continue
 			}
-			for _, id := range scheduling.TargetIDs(x.Config) {
-				if id == r.ID {
-					return model.Task{}, fmt.Errorf("资源仍被 %s 使用", x.Name)
-				}
+			ids := scheduling.TargetIDs(x.Config)
+			for _, key := range []string{"instanceId", "targetId", "phpInstanceId", "appId", "sessionRedisInstanceId", "storageId"} {
+				ids = append(ids, x.Config.String(key))
 			}
-			if x.Config.String("storageId") == r.ID {
-				return model.Task{}, fmt.Errorf("存储仍被 %s 使用", x.Name)
+			if slices.Contains(ids, r.ID) {
+				dependents = append(dependents, x.Name)
 			}
-			for _, k := range []string{"instanceId", "targetId", "phpInstanceId", "appId", "sessionRedisInstanceId"} {
-				if x.Config.String(k) == r.ID {
-					return model.Task{}, fmt.Errorf("资源仍被 %s 使用", x.Name)
-				}
-			}
+		}
+		if len(dependents) > 0 {
+			return model.Task{}, fmt.Errorf("资源仍被以下配置使用：%s", strings.Join(dependents, "、"))
 		}
 	}
 	if r.Kind == "site" || r.Kind == "database" {
@@ -259,8 +281,8 @@ func (a *App) Queue(r model.Resource, action string, p model.Config) (model.Task
 		if e != nil {
 			return model.Task{}, errors.New("关联实例不存在")
 		}
-		if r.Kind == "site" && i.Config.String("software") != "nginx" {
-			return model.Task{}, errors.New("网站必须关联 Nginx")
+		if r.Kind == "site" && !model.IsWebServer(i.Config.String("software")) {
+			return model.Task{}, errors.New("网站必须关联受管 Web 服务")
 		}
 		if r.Kind == "database" && i.Config.String("software") != "mysql" && i.Config.String("software") != "postgresql" {
 			return model.Task{}, errors.New("请选择数据库实例")
@@ -387,6 +409,20 @@ func (a *App) runNext(ctx context.Context) {
 		return
 	}
 	if op.Name == "site.certificate" || op.Name == "site.renew" {
+		if op.Params.String("certificateId") != "" {
+			current, err := a.Store.Resource(op.Resource.ID)
+			if err == nil && current.Revision != op.Resource.Revision {
+				err = dao.ErrRevision
+			}
+			if err == nil {
+				err = a.checkLibrarySite(ctx, current)
+			}
+			if err != nil {
+				_ = a.Store.Finish(t.ID, "failed", err.Error())
+				emit(err.Error())
+				return
+			}
+		}
 		managed, err := a.Store.SaaSPreparedTLS(ctx, op.Resource)
 		if err != nil || managed {
 			if err == nil {
@@ -425,6 +461,12 @@ func (a *App) runNext(ctx context.Context) {
 	} else {
 		data, e = a.Executor.Execute(ctx, op, emit)
 	}
+	if e == nil && op.Name == "ssl.scan" {
+		a.syncLibraryBindings(ctx, data)
+		delete(data, "panelCertificateEmail")
+		delete(data, "panelCertificateEmailKnown")
+		delete(data, "bindings")
+	}
 	if data != nil {
 		if saveErr := a.Store.SaveTaskResult(t.ID, data); saveErr != nil && op.Name == "sites.delete" {
 			e = fmt.Errorf("删除结果保存失败，请核对现场：%w", saveErr)
@@ -447,6 +489,13 @@ func (a *App) runNext(ctx context.Context) {
 				_ = a.Store.Update(&r)
 			}
 		}
+		return
+	}
+	if (op.Name == "ssl.renew" || op.Name == "ssl.dns-continue" && data.Bool("renewed")) && data.String("certificateId") != "" {
+		result := a.redeployLibraryCertificate(ctx, data.String("certificateId"), emit)
+		_ = a.Store.SaveTaskResult(t.ID, result)
+		_ = a.Store.Finish(t.ID, "succeeded", "")
+		emit("证书续期完成，请查看各站点部署结果")
 		return
 	}
 	if op.Name == "sites.delete" {
@@ -565,7 +614,7 @@ func (a *App) runNext(ctx context.Context) {
 				r.Config[k] = v
 			}
 			if op.Name == "instance.switch-version" {
-				r.Name = "nginx-" + r.Config.String("version")
+				r.Name = r.Config.String("software") + "-" + r.Config.String("version")
 			}
 			r.Status = "ready"
 			if status, ok := data["runtimeStatus"].(string); ok && (status == "stopped" || status == "expired") {
@@ -577,7 +626,7 @@ func (a *App) runNext(ctx context.Context) {
 			er = a.Store.Update(&r)
 		}
 	}
-	if er == nil && op.Name == "site.apply" {
+	if er == nil && op.Name == "site.apply" && !op.Params.Bool("syncCertificateEmail") {
 		_ = a.Store.Set("site-draft:"+r.ID, nil)
 	}
 	if er != nil && !errors.Is(er, sql.ErrNoRows) {
@@ -586,6 +635,9 @@ func (a *App) runNext(ctx context.Context) {
 	}
 	_ = a.Store.Finish(t.ID, "succeeded", "")
 	a.Store.Event(t.ID, "任务完成")
+	if op.Name == "ssl.scan" {
+		a.queueCaddyRenewalDeployments(ctx)
+	}
 }
 
 func (a *App) auditFileTask(op model.Operation, result string) {

@@ -30,7 +30,7 @@ type saasCandidateProof struct {
 }
 
 // A candidate receipt attests only to private static validation. It does not
-// create, enable or reload the site's configured Nginx virtual host.
+// create, enable or reload the site's configured public virtual host.
 func (e *Engine) saasCandidate(ctx context.Context, op model.Operation) (model.Config, error) {
 	e.siteMu.Lock()
 	defer e.siteMu.Unlock()
@@ -62,7 +62,7 @@ func (e *Engine) saasCandidate(ctx context.Context, op model.Operation) (model.C
 	}
 	inst, err := e.load(iid)
 	if err != nil || inst.ID != iid || inst.Kind != "instance" ||
-		inst.Config.String("software") != "nginx" || inst.Config.String("mode") != "native" || inst.Config.Bool("installationIncomplete") ||
+		!model.IsWebServer(inst.Config.String("software")) || inst.Config.String("mode") != "native" || inst.Config.Bool("installationIncomplete") ||
 		current.ID != ref.ID || current.Kind != "site" || current.Config.String("type") != "static" || current.Config.Bool("expirySuspended") || siteExpired(current, time.Now()) {
 		return status("blocked", attempt)
 	}
@@ -220,9 +220,12 @@ func (e *Engine) saasCandidate(ctx context.Context, op model.Operation) (model.C
 	if saved.Namespace != "" {
 		err = e.saasPrivateDomainHandoffCandidate(ctx, root, handoff.Target, current, inst, versionDir, version, layout, definition)
 	} else {
-		err = e.saasPrivateNginx(ctx, inst, versionDir, version, layout, definition)
+		err = e.saasPrivateWebServer(ctx, inst, versionDir, version, layout, definition)
 	}
 	if err != nil {
+		if e.testSaaSCandidateError != nil {
+			e.testSaaSCandidateError(err)
+		}
 		return status("candidate_failed", saved)
 	}
 	if ctx.Err() != nil || !checkIngress() {

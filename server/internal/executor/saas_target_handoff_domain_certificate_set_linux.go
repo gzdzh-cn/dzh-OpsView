@@ -31,7 +31,7 @@ func (e *Engine) saasCheckTargetHandoffCertificateSet(ctx context.Context, op mo
 	cfg, err := saasRead(root, filepath.Join(config, base.Site.ID+".conf"), 1<<20)
 	if err != nil || base.Site.Config.String("configHash") != saasHash(cfg) ||
 		!api.ConfirmTargetHandoffDomainDNS(ctx, base.Admission.Domains, base.Addresses) ||
-		probeNginx(ctx, base.Instance, cfg) != nil || probeSaaSDisabled(ctx, base.Instance, base.Admission.Domains.Primary) != nil {
+		probeSaaSWebConfig(ctx, base.Instance, cfg) != nil || probeSaaSDisabled(ctx, base.Instance, base.Admission.Domains.Primary) != nil {
 		return nil, errSaaSConflict
 	}
 	for _, member := range set.Members {

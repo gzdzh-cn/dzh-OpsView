@@ -6,7 +6,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, action, post, errorText, size, date, type Config, type Resource } from '../lib/api'
 import { usePanel } from '../stores/panel'
 import SoftwareSettings from './SoftwareSettings.vue'
-const props = defineProps<{ nginx: Resource[] }>()
+const props = defineProps<{ webServers: Resource[] }>()
 const emit = defineEmits<{ settings: [site: Resource, page: string] }>()
 const panel = usePanel(),
   dialog = ref(''),
@@ -20,10 +20,11 @@ const instanceId = ref(''),
 const sites = computed(() => panel.kind('site'))
 const instance = computed(
   () =>
-    props.nginx.find((r) => r.id === instanceId.value) ||
-    props.nginx.find((r) => r.status === 'ready') ||
-    props.nginx[0],
+    props.webServers.find((r) => r.id === instanceId.value) ||
+    props.webServers.find((r) => r.status === 'ready') ||
+    props.webServers[0],
 )
+const engine = computed(() => (instance.value?.config.software === 'caddy' ? 'Caddy' : 'Nginx'))
 const selected = computed(() => sites.value.find((r) => r.id === selectedId.value))
 let reads: AbortController | undefined
 let generation = 0
@@ -80,7 +81,7 @@ async function load(kind = dialog.value) {
   }
   if (sequence === generation) busy.value = false
 }
-async function nginxAction(op: string) {
+async function webAction(op: string) {
   const r = instance.value
   if (!r) return
   if (op === 'settings') {
@@ -92,7 +93,7 @@ async function nginxAction(op: string) {
     const affected = sites.value.filter((s) => s.config.instanceId === r.id)
     await ElMessageBox.confirm(
       `${labels[op]} ${r.name} 将影响 ${affected.length} 个关联网站${op === 'restart' || op === 'stop' ? '，可能中断访问' : ''}。确认继续？`,
-      'Nginx 服务',
+      engine.value + ' 服务',
       { confirmButtonText: '确认', cancelButtonText: '取消' },
     )
     await action(r.id, op)
@@ -125,28 +126,31 @@ async function applySecurity() {
 const totalBytes = computed(() => results.value.reduce((n, r) => n + Number(r.todayBytes || 0), 0))
 </script>
 <template>
-  <el-button @click="nginxAction('settings')">高级设置</el-button>
+  <el-button @click="webAction('settings')">高级设置</el-button>
   <el-button @click="show('traffic')">网站统计</el-button>
   <el-button @click="show('scan')">漏洞扫描</el-button>
   <el-button @click="show('security')">网站安全</el-button>
   <el-select
-    v-if="nginx.length > 1"
+    v-if="webServers.length > 1"
     v-model="instanceId"
     :placeholder="instance?.name"
     aria-label="网站入口实例"
     style="width: 170px"
   >
-    <el-option v-for="r in nginx" :key="r.id" :value="r.id" :label="r.name" />
+    <el-option v-for="r in webServers" :key="r.id" :value="r.id" :label="r.name" />
   </el-select>
-  <el-dropdown trigger="click" @command="nginxAction">
-    <el-button>Nginx {{ instance?.config.version }} ▾</el-button>
+  <el-dropdown trigger="click" @command="webAction">
+    <el-button>
+      {{ engine }} {{ instance?.config.version }} ·
+      {{ instance?.status === 'stopped' ? '已停止' : '已启用' }} ▾
+    </el-button>
     <template #dropdown>
       <el-dropdown-menu>
         <el-dropdown-item command="settings">服务与配置</el-dropdown-item>
-        <el-dropdown-item command="reload">平滑重载 Nginx</el-dropdown-item>
-        <el-dropdown-item command="restart">重启 Nginx</el-dropdown-item>
-        <el-dropdown-item command="start">启动 Nginx</el-dropdown-item>
-        <el-dropdown-item command="stop">停止 Nginx</el-dropdown-item>
+        <el-dropdown-item command="reload">平滑重载 {{ engine }}</el-dropdown-item>
+        <el-dropdown-item command="restart">重启 {{ engine }}</el-dropdown-item>
+        <el-dropdown-item command="start">启动 {{ engine }}</el-dropdown-item>
+        <el-dropdown-item command="stop">停止 {{ engine }}</el-dropdown-item>
       </el-dropdown-menu>
     </template>
   </el-dropdown>

@@ -60,11 +60,13 @@ func (b *SaaSProvision) checkHandoffDomainIngress(ctx context.Context, m saasint
 			out.Blocker, out.BlockingDomain = probe.Blocker, domain
 			return out, nil
 		}
-		if probe.Nginx == "" || probe.NginxRevision <= 0 ||
-			out.Nginx != "" && (probe.Nginx != out.Nginx || probe.NginxRevision != out.NginxRevision) {
+		id, revision := probe.Instance()
+		if id == "" || revision <= 0 ||
+			out.Nginx != "" && (id != out.Nginx || revision != out.NginxRevision || probe.WebServer != out.WebServer) {
 			return out, saasintegration.ErrActivationConflict
 		}
-		out.Nginx, out.NginxRevision = probe.Nginx, probe.NginxRevision
+		out.Nginx, out.NginxRevision = id, revision
+		out.WebServer, out.WebServerID, out.WebServerRevision = probe.WebServer, id, revision
 	}
 	return out, nil
 }
@@ -79,7 +81,8 @@ func (b *SaaSProvision) Check(ctx context.Context, key saasintegration.Provision
 	if out.Blocker != "" {
 		return out, nil
 	}
-	if check.Nginx == "" || check.NginxRevision <= 0 {
+	instance, revision := check.Instance()
+	if instance == "" || revision <= 0 {
 		return out, errors.New("local preflight did not bind an ingress revision")
 	}
 	mysqlRevision, blocker, err := b.checkProvisionMySQL(ctx, key.Site, in)
@@ -87,7 +90,7 @@ func (b *SaaSProvision) Check(ctx context.Context, key saasintegration.Provision
 	if err != nil || blocker != "" {
 		return out, err
 	}
-	token, expires, err := b.Store.IssueSaaSProvision(ctx, key, in, check.Nginx, check.NginxRevision, mysqlRevision, authorize)
+	token, expires, err := b.Store.IssueSaaSProvision(ctx, key, in, instance, revision, mysqlRevision, authorize)
 	if err != nil {
 		return out, err
 	}

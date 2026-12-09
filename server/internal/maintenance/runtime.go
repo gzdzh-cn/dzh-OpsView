@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"opsview/internal/runtimeconfig"
 	"opsview/internal/security"
 	"os"
@@ -54,7 +55,10 @@ func Runtime(args []string) error {
 			host = runtimeconfig.LocalHost()
 			fmt.Println("公网 IP 获取失败，登录地址使用本机地址。")
 		}
-		fmt.Printf("\nOpsView 安装完成\n\n登录地址：%s\n本机地址：%s\n用户名：%s\n密码：%s\n\n密码仅显示一次，请立即保存。\n终端管理命令：ov\n请在防火墙和云安全组放行 TCP %d。\n首次使用自签名 HTTPS 证书，请核对服务器地址。\n出口 IP 检测不代表公网入站已经验证。\n", c.URL(host), c.URL(runtimeconfig.LocalHost()), creds.Username, creds.Password, c.Port)
+		fmt.Printf("\nOpsView 安装完成\n\n登录地址：%s\n本机地址：%s\n用户名：%s\n密码：%s\n\n密码仅显示一次，请立即保存。\n终端管理命令：ov\n请在防火墙和云安全组放行 TCP %d。\n出口 IP 检测不代表公网入站已经验证。\n", c.URL(host), c.URL(runtimeconfig.LocalHost()), creds.Username, creds.Password, c.Port)
+		if c.Scheme() == "https" {
+			fmt.Println("首次使用自签名 HTTPS 证书，请核对服务器地址。")
+		}
 	default:
 		return errors.New("未知 runtime-config 操作")
 	}
@@ -79,8 +83,13 @@ func initOptions(c runtimeconfig.Config, args []string, fresh bool) (runtimeconf
 			return c, errors.New("用法：runtime-config init [--new-install] [--public-host 主机]")
 		}
 	}
-	if newInstall && fresh && c.Entry == "" {
-		c.Entry = security.ID()
+	if newInstall && fresh {
+		if c.Entry == "" {
+			c.Entry = security.ID()
+		}
+		if c.PublicHost == "" || net.ParseIP(c.PublicHost) != nil {
+			c.Protocol = "http"
+		}
 	}
 	return c, c.Validate()
 }

@@ -496,7 +496,7 @@ func checkSaaSSourceHandoffFixture(t *testing.T, ctx context.Context, e *Engine,
 		visit("/", 410, false)
 		must(os.Remove(ingress))
 		send("GET", retirementPath, nil, 409)
-		must(restarted.saasDrainReclaimNginx(ctx, inst, []string{domain}))
+		must(restarted.saasDrainReclaimWeb(ctx, inst, []string{domain}))
 		must(json.Unmarshal(send("GET", retirementPath, nil, 200), &fresh))
 		if fresh.Live == nil || !fresh.Live.Verify(pub, time.Now()) {
 			t.Fatal("source could not verify retirement after the old workers drained")
@@ -511,5 +511,5 @@ func checkSaaSSourceHandoffFixture(t *testing.T, ctx context.Context, e *Engine,
 		t.Fatal("physical retirement lost the source relay fence")
 	}
 	neighbor()
-	t.Logf("SQLite retirement resumed after removal, drained old Nginx workers, preserved archives and left the neighboring ingress online; domain group=%v", recycled.DomainsSHA != "")
+	t.Logf("SQLite retirement resumed after removal, verified the old web server workers or process exited, preserved archives and left the neighboring ingress online; domain group=%v", recycled.DomainsSHA != "")
 }

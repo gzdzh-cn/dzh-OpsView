@@ -65,10 +65,10 @@ func (e *Engine) saasSwitchManagedIngress(ctx context.Context, site, ingress *os
 	reload := func(parent context.Context) error {
 		bound, cancel := context.WithTimeout(parent, 5*time.Second)
 		defer cancel()
-		if err := e.nginx(bound, inst, log, "-t"); err != nil {
+		if err := e.webConfig(bound, inst, log, false); err != nil {
 			return err
 		}
-		return e.nginx(bound, inst, log, "-s", "reload")
+		return e.webConfig(bound, inst, log, true)
 	}
 	var journal, receipt saasManagedJournal
 	hasPending, hasReceipt := false, false

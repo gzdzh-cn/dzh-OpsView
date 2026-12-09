@@ -146,7 +146,9 @@ const instances = computed(() =>
   panel
     .kind('instance')
     .filter(
-      (r) => r.config.software === 'nginx' && ['ready', 'running', 'stopped'].includes(r.status),
+      (r) =>
+        ['nginx', 'caddy'].includes(r.config.software) &&
+        ['ready', 'running', 'stopped'].includes(r.status),
     ),
 )
 const php = computed(() =>
@@ -280,7 +282,7 @@ async function save() {
   const signal = observer!.signal
   try {
     if (!name.value || !form.value.domains.trim()) throw new Error('请填写域名及项目名称')
-    if (instances.value.length !== 1) throw new Error('请先安装唯一受管 Nginx，或清理历史多实例')
+    if (instances.value.length !== 1) throw new Error('请先安装唯一受管 Web 服务，或清理历史多实例')
     if (
       form.value.type !== 'proxy' &&
       !props.editing &&
@@ -399,7 +401,7 @@ async function save() {
           placeholder="每行一个域名，例如 example.com&#10;www.example.com"
           aria-label="绑定域名"
         />
-        <small>多个域名绑定同一个项目；入口自动使用当前 Nginx。</small>
+        <small>多个域名绑定同一个项目；入口自动使用当前 Web 服务。</small>
       </el-form-item>
       <el-form-item label="项目名称" required>
         <el-input

@@ -294,9 +294,18 @@ func TestSaaSManagedWorkflowSystemd(t *testing.T) {
 			timeout = 44 * time.Minute
 		}
 	}
-	e, inst, _, _ := saasNginxFixtureFor(t, "/var/lib", 80, timeout)
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
+	var e *Engine
+	var inst model.Resource
+	if caddy := os.Getenv("OPSVIEW_TEST_SYSTEM_CADDY"); caddy != "" {
+		e, inst = saasCaddySystemdFixture(t, ctx, caddy)
+	} else {
+		e, inst, _, _ = saasNginxFixtureFor(t, "/var/lib", 80, timeout)
+	}
+	if fixtureNode != "" {
+		e.testSaaSCandidateError = func(err error) { t.Logf("private candidate probe failed: %v", err) }
+	}
 	// The container has no external network. Its dedicated loopback address,
 	// /etc/hosts entry and non-public CA exercise the same system DNS and
 	// certificate checks as the production operation.
@@ -711,7 +720,11 @@ func TestSaaSManagedWorkflowSystemd(t *testing.T) {
 			if err != nil {
 				return saasintegration.Node{}, err
 			}
-			info := saasintegration.Node{OpsViewVersion: "fixture", Nginx: &saasintegration.Instance{ID: nginx.ID, Status: nginx.Status, Revision: nginx.Revision}}
+			info := saasintegration.Node{OpsViewVersion: "fixture", WebServer: nginx.Config.String("software"),
+				WebServerID: nginx.ID, WebServerRevision: nginx.Revision, WebServerStatus: nginx.Status}
+			if info.WebServer == "nginx" {
+				info.Nginx = &saasintegration.Instance{ID: nginx.ID, Status: nginx.Status, Revision: nginx.Revision}
+			}
 			if (foreignDatabase || fixtureNode == "two" || queueMySQL) && mysql.ID != "" && slices.Contains(permitted, mysql.ID) {
 				current, err := store.ResourceContext(ctx, mysql.ID)
 				if err != nil {
@@ -730,7 +743,14 @@ func TestSaaSManagedWorkflowSystemd(t *testing.T) {
 				return saasintegration.SitePreflight{}, err
 			}
 			out, err := executor.Execute(ctx, model.Operation{Name: "instance.saas-preflight", Resource: r, Params: model.Config{"domain": in.Domain, "requireNativeHTTPS": in.RequireNativeHTTPS}}, func(string) {})
-			return saasintegration.SitePreflight{Nginx: r.ID, NginxRevision: r.Revision, Blocker: out.String("blocker")}, err
+			if err != nil {
+				t.Logf("Web entry preflight probe: %v", err)
+			}
+			check := saasintegration.SitePreflight{WebServer: r.Config.String("software"), WebServerID: r.ID, WebServerRevision: r.Revision, Blocker: out.String("blocker")}
+			if check.WebServer == "nginx" {
+				check.Nginx, check.NginxRevision = r.ID, r.Revision
+			}
+			return check, err
 		}},
 		ReadManagedSite: func(ctx context.Context, id string) (*saasintegration.ManagedSite, error) {
 			return logic.ReadSaaSManagedSite(ctx, store, id, true)
@@ -4290,7 +4310,7 @@ func TestSaaSManagedWorkflowSystemd(t *testing.T) {
 		if _, err = store.DB.Exec("UPDATE resources SET config=? WHERE id=? AND revision=?", store.Vault.Encrypt(siteCfg), res, currentSite.Revision); err != nil {
 			t.Fatal(err)
 		}
-		if err := e.nginx(ctx, inst, func(line string) { t.Log(line) }, "-s", "reload"); err != nil {
+		if err := e.webConfig(ctx, inst, func(line string) { t.Log(line) }, true); err != nil {
 			t.Fatal(err)
 		}
 		poll(func() bool {

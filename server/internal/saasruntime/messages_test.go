@@ -34,7 +34,7 @@ func messageStoreFixture(t *testing.T) (*MessageStore, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	s.captcha = func() (string, string, error) { return "41329", "fixture", nil }
+	s.captcha = func() (string, string, error) { return "4132", "fixture", nil }
 	return s, dir
 }
 
@@ -46,7 +46,7 @@ func TestMessageOutboxDurableAtomicAndSiteBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := FormSubmission{Token: ch.Token, Captcha: "41329", Mobile: true, Values: map[string][]string{"attr_4": {"张三"}, "attr_8": {"产品", "网站"}}}
+	in := FormSubmission{Token: ch.Token, Captcha: "4132", Mobile: true, Values: map[string][]string{"attr_4": {"张三"}, "attr_8": {"产品", "网站"}}}
 	// An outbox failure must roll back the accepted token and the message.
 	if _, err := store.db.ExecContext(ctx, "CREATE TRIGGER unavailable_outbox BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT, 'fixture: outbox unavailable'); END"); err != nil {
 		t.Fatal(err)
@@ -146,7 +146,7 @@ func TestFormCaptchaRateAndRevisionFences(t *testing.T) {
 			t.Fatalf("wrong captcha did not consume exactly one attempt: %v", err)
 		}
 	}
-	in.Captcha = "41329"
+	in.Captcha = "4132"
 	if _, err := store.Submit(t.Context(), fixtureRevision, fixtureForm, fixtureVisitor, ip, in); !faultIs(err, "FORM_TOKEN") {
 		t.Fatalf("captcha reused after attempt cap: %v", err)
 	}
@@ -172,10 +172,10 @@ func TestFormsHTTPWorksWithoutControlPlaneAndWithChangedRelease(t *testing.T) {
 	store, _ := messageStoreFixture(t)
 	store.captcha = func() (string, string, error) {
 		answer, image, err := newFormCaptcha()
-		if !strings.HasPrefix(image, "data:image/png;base64,") || len(answer) != 5 {
+		if !strings.HasPrefix(image, "data:image/png;base64,") || len(answer) != 4 {
 			return "", "", errors.New("captcha renderer failed")
 		}
-		return "41329", image, err
+		return "4132", image, err
 	}
 	site := "forms.test"
 	previous, err := NewForms(store, fixtureRevision, "https", []string{site}, map[string]FormDefinition{fixtureForm.Key(): fixtureForm})
@@ -211,7 +211,7 @@ func TestFormsHTTPWorksWithoutControlPlaneAndWithChangedRelease(t *testing.T) {
 		t.Fatal("visitor cookie missing required attributes")
 	}
 	send(previous, "submit", origin, `{"values":{"attr_4":["x"],"attr_4":["y"]}}`, cookies[0], 400)
-	body := fmt.Sprintf(`{"token":%q,"captcha":"41329","values":{"attr_4":["王五"]}}`, ch.Data.Token)
+	body := fmt.Sprintf(`{"token":%q,"captcha":"4132","values":{"attr_4":["王五"]}}`, ch.Data.Token)
 	send(previous, "submit", origin, body, cookies[0], 200)
 	send(previous, "submit", origin, strings.Replace(body, "王五", "different", 1), cookies[0], 409)
 	// A later revision no longer has this form. The visitor can still
@@ -229,5 +229,36 @@ func TestFormsHTTPWorksWithoutControlPlaneAndWithChangedRelease(t *testing.T) {
 	items, err := store.Pending(context.Background(), 1)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("old message unavailable after release: %d (%v)", len(items), err)
+	}
+}
+
+func TestFormWithoutCaptchaStillRequiresBoundOneTimeChallenge(t *testing.T) {
+	store, _ := messageStoreFixture(t)
+	store.captcha = func() (string, string, error) {
+		t.Fatal("captcha renderer called with verification disabled")
+		return "", "", nil
+	}
+	ctx := t.Context()
+	optional := fixtureForm
+	optional.CaptchaOptional = true
+	ip := "192.0.2.17"
+	ch, err := store.Challenge(ctx, fixtureRevision, optional, fixtureVisitor, ip)
+	if err != nil || ch.CaptchaRequired || ch.Captcha != "" || ch.CaptchaLength != 0 || !hashPattern.MatchString(ch.Token) {
+		t.Fatalf("expected opaque challenge only: %v", err)
+	}
+	in := FormSubmission{Token: ch.Token, Values: map[string][]string{"attr_4": {"中文留言"}}}
+	if _, err := store.Submit(ctx, fixtureRevision, fixtureForm, fixtureVisitor, ip, in); !faultIs(err, "FORM_POLICY_CHANGED") {
+		t.Fatalf("challenge crossed into release requiring captcha: %v", err)
+	}
+	if _, err := store.Submit(ctx, fixtureRevision, optional, strings.Repeat("a", 64), ip, in); !faultIs(err, "FORM_TOKEN") {
+		t.Fatalf("challenge crossed visitor identities: %v", err)
+	}
+	for range 2 {
+		if result, err := store.Submit(ctx, fixtureRevision, optional, fixtureVisitor, ip, in); err != nil || !result.Accepted {
+			t.Fatalf("valid submission or original receipt not accepted: %v", err)
+		}
+	}
+	if messages, err := store.Pending(ctx, 10); err != nil || len(messages) != 1 {
+		t.Fatalf("expected exactly one persisted outbox item: %v", err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"net/http"
 	"opsview/internal/model"
+	"opsview/internal/preferences"
 	"opsview/internal/runtimeconfig"
 	"opsview/internal/security"
 	"path/filepath"
@@ -61,7 +62,13 @@ func (c *Controller) issuePanelCertificate(w http.ResponseWriter, r *http.Reques
 		fail(w, 400, "域名或公网 IP 无效")
 		return
 	}
-	task, err := c.App.Store.Enqueue(model.Operation{Name: "system.panel-certificate", Params: p})
+	email := c.panelPreferences().String("certificateEmail")
+	if !preferences.ValidCertificateEmail(email) {
+		fail(w, 400, "请先在面板设置 → 常用设置填写证书申请邮箱")
+		return
+	}
+	params := model.Config{"host": p.String("host"), "email": email, "acceptTerms": true}
+	task, err := c.App.Store.Enqueue(model.Operation{Name: "system.panel-certificate", Params: params})
 	if err != nil {
 		fail(w, 409, err.Error())
 		return

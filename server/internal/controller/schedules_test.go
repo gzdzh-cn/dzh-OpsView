@@ -12,6 +12,9 @@ import (
 func TestSchedulesUseFreshTargetsPauseAndTaskAttribution(t *testing.T) {
 	c, h := testController(t)
 	cookie, csrf := setupAndLogin(t, h)
+	if err := c.App.Store.Set("panel", model.Config{"certificateEmail": "admin@example.com"}); err != nil {
+		t.Fatal(err)
+	}
 	instance := model.Resource{ID: "nginx-test", Kind: "instance", Name: "nginx", Status: "ready", Config: model.Config{"software": "nginx"}}
 	if err := c.App.Store.Create(&instance); err != nil {
 		t.Fatal(err)

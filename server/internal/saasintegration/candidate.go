@@ -120,6 +120,12 @@ func serveCandidate(cfg Config, node string, w http.ResponseWriter, r *http.Requ
 		id, err := resolve(ctx, latest)
 		return err == nil && id == in.Resource
 	}
+	fault := ""
+	defer func() {
+		if !group && fault != "" {
+			cfg.inbox.recordPublishFault(releaseRecord{releaseReceipt: releaseReceipt{Node: node, Site: site, Request: request}, Principal: client.Principal}, "candidate", fault)
+		}
+	}()
 	if in.Action == "verify" {
 		// Copy only verified inbox bytes, with cancellation locked out until
 		// the independent candidate reader has finished with the package.
@@ -157,6 +163,7 @@ func serveCandidate(cfg Config, node string, w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if err != nil || ctx.Err() != nil {
+		fault = "CANDIDATE_UNAVAILABLE"
 		failure(w, http.StatusServiceUnavailable, "CANDIDATE_UNAVAILABLE")
 		return
 	}
@@ -172,6 +179,12 @@ func serveCandidate(cfg Config, node string, w http.ResponseWriter, r *http.Requ
 	default:
 		failure(w, http.StatusServiceUnavailable, "CANDIDATE_UNAVAILABLE")
 		return
+	}
+	switch out.State {
+	case "candidate_failed":
+		fault = "CANDIDATE_FAILED"
+	case "disk_insufficient":
+		fault = "RELEASE_STAGING_FULL"
 	}
 	out.Node, out.Site, out.Request = node, site, request
 	if r.Method == http.MethodPut && cfg.AuditRelease != nil {

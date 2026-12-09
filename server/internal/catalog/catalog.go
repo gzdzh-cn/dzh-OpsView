@@ -117,7 +117,7 @@ func Validate(e Entry) error {
 	if !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$`).MatchString(e.ID) || e.Version == "" {
 		return errors.New("配方 ID 或版本无效")
 	}
-	if e.Software != "nginx" && e.Software != "mysql" && e.Software != "postgresql" && e.Software != "nodejs" && e.Software != "php" && e.Software != "redis" {
+	if e.Software != "nginx" && e.Software != "caddy" && e.Software != "mysql" && e.Software != "postgresql" && e.Software != "nodejs" && e.Software != "php" && e.Software != "redis" {
 		return errors.New("配方只能选择已实现的核心软件安装器")
 	}
 	if e.Source != "" {

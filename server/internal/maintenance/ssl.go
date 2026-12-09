@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"opsview/internal/dao"
 	"opsview/internal/executor"
 	"opsview/internal/model"
 	"opsview/internal/runtimeconfig"
@@ -35,7 +36,7 @@ func (r *Runner) ssl(args []string) error {
 		}
 		for i := 1; i < len(args); i++ {
 			switch args[i] {
-			case "--host", "--email":
+			case "--host":
 				if i+1 >= len(args) {
 					return errors.New("参数缺少值")
 				}
@@ -44,9 +45,14 @@ func (r *Runner) ssl(args []string) error {
 			case "--accept-terms":
 				p["acceptTerms"] = true
 			default:
-				return errors.New("用法：ov ssl issue --host 域名或公网IP --email 邮箱 --accept-terms")
+				return errors.New("用法：ov ssl issue --host 域名或公网IP --accept-terms")
 			}
 		}
+		email, err := dao.ReadCertificateEmail("/var/lib/opsview/panel")
+		if err != nil {
+			return err
+		}
+		p["email"] = email
 		client := executor.NewClient("/run/opsview/executor.sock")
 		data, err := client.Execute(context.Background(), model.Operation{Name: "system.panel-certificate", Params: p}, func(s string) { fmt.Fprintln(r.Out, s) })
 		if err == nil {

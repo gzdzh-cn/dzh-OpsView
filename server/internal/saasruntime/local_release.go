@@ -359,7 +359,8 @@ func (r *LocalRelease) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 func (r *LocalRelease) serveStatic(w http.ResponseWriter, req *http.Request, expires time.Time) {
 	device := requestDevice(req)
 	f, ok := r.files[device+":"+req.URL.Path]
-	cdn := req.Header.Get("X-OpsView-CDN-Route") == "1" && CDNAssetPath(req.URL.Path)
+	delivery := req.Header.Get("X-OpsView-CDN-Route")
+	cdn := (delivery == "1" || delivery == "inline") && CDNAssetPath(req.URL.Path)
 	if !ok || cdn {
 		f, ok = r.files[":"+req.URL.Path]
 	}
@@ -391,14 +392,17 @@ func (r *LocalRelease) serveStatic(w http.ResponseWriter, req *http.Request, exp
 		if !slices.Contains(cfg.Assets[f.URL], f.SHA256) || expires.Unix()-1 <= now.Unix() {
 			// The origin bytes were bundled with explicit approval. Let
 			// Nginx serve the exact sealed file without copying it via Go.
-			w.Header().Set("Content-Type", content)
-			w.Header().Set("X-Accel-Redirect", "/__opsview/cdn-origin/"+f.SHA256)
-			return
-		}
-		link, err = cfg.signed(f.URL, f.SHA256, now, expires)
-		if err != nil {
-			http.Error(w, "SITE_CDN_UNAVAILABLE", http.StatusServiceUnavailable)
-			return
+			if delivery == "1" {
+				w.Header().Set("Content-Type", content)
+				w.Header().Set("X-Accel-Redirect", "/__opsview/cdn-origin/"+f.SHA256)
+				return
+			}
+		} else {
+			link, err = cfg.signed(f.URL, f.SHA256, now, expires)
+			if err != nil {
+				http.Error(w, "SITE_CDN_UNAVAILABLE", http.StatusServiceUnavailable)
+				return
+			}
 		}
 	}
 	raw, err := readLocalFile(r.root, r.base+"/"+f.SHA256, f.Size, false)

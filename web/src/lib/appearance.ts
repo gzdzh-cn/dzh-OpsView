@@ -22,7 +22,6 @@ function render() {
     ?.setAttribute('content', palette.colors['--ops-page']!)
   document.documentElement.style.setProperty('--ops-font-size', (appearance.fontSize || 14) + 'px')
   resolvedTheme.value = palette
-  document.title = appearance.name || 'OpsView'
   let icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
   if (!icon) {
     icon = document.createElement('link')

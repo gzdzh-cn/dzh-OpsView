@@ -157,6 +157,24 @@ func (e *Engine) watchSites(ctx context.Context) {
 		}
 	}
 }
+func (e *Engine) watchCaddyCertificates(ctx context.Context) {
+	tick := time.NewTicker(5 * time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			e.siteMu.Lock()
+			for _, site := range e.states() {
+				if site.Kind == "site" && site.Config.String("tlsMode") == "caddy-auto" {
+					_ = e.archiveCaddySite(ctx, site)
+				}
+			}
+			e.siteMu.Unlock()
+		}
+	}
+}
 func (e *Engine) enforceSiteExpiry(ctx context.Context) {
 	e.siteMu.Lock()
 	defer e.siteMu.Unlock()
@@ -194,7 +212,7 @@ func (e *Engine) enforceSiteExpiry(ctx context.Context) {
 		}
 		base := filepath.Join(e.Root, "sites", r.ID)
 		candidate := e.renderSite(r, inst, base)
-		if e.applyNginx(ctx, inst, path, []byte(candidate), old, func(string) {}) == nil {
+		if e.applySiteWebConfig(ctx, r, inst, path, []byte(candidate), old, func(string) {}) == nil {
 			r.Status = "expired"
 			r.Config["configHash"] = security.Hash(candidate)
 			r.Config["renderedConfig"] = candidate
@@ -227,7 +245,11 @@ func (e *Engine) siteTraffic(r model.Resource) (model.Config, error) {
 	if cur.Requests == nil {
 		cur.Requests = map[string]uint64{}
 	}
-	f, err := os.Open(base + "/logs/access.json")
+	logDir := base + "/logs"
+	if instance, err := e.load(r.Config.String("instanceId")); err == nil && instance.Config.String("software") == "caddy" {
+		logDir = base + "/web-logs"
+	}
+	f, err := os.Open(logDir + "/access.json")
 	if os.IsNotExist(err) {
 		return model.Config{"todayBytes": 0, "hours": cur.Hours, "requests": cur.Requests}, nil
 	}
@@ -243,7 +265,7 @@ func (e *Engine) siteTraffic(r model.Resource) (model.Config, error) {
 	backlog := false
 	if cur.FileID != "" && cur.FileID != id {
 		// Drain the previous inode after rename before consuming the replacement log.
-		paths, _ := filepath.Glob(base + "/logs/access.json.*")
+		paths, _ := filepath.Glob(logDir + "/access.json.*")
 		for _, path := range paths {
 			rotated, er := os.Open(path)
 			if er != nil {
@@ -333,15 +355,21 @@ func consumeTraffic(f *os.File, cur *trafficCursor, limit int) error {
 	if end >= 0 {
 		for _, line := range strings.Split(chunk[:end], "\n") {
 			var item struct {
-				Time  string `json:"time"`
-				Bytes uint64 `json:"bytes"`
+				Time      string  `json:"time"`
+				Bytes     uint64  `json:"bytes"`
+				Timestamp float64 `json:"ts"`
+				Size      uint64  `json:"size"`
 			}
 			if json.Unmarshal([]byte(line), &item) != nil {
 				continue
 			}
 			at, er := time.Parse(time.RFC3339, item.Time)
 			if er != nil {
-				continue
+				if item.Timestamp <= 0 {
+					continue
+				}
+				at = time.Unix(int64(item.Timestamp), 0)
+				item.Bytes = item.Size
 			}
 			hour := at.In(time.Local).Format("2006-01-02T15")
 			cur.Hours[hour] += item.Bytes

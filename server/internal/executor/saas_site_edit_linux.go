@@ -62,7 +62,7 @@ func (e *Engine) saasEditPreparedSite(ctx context.Context, op model.Operation, s
 		}
 	}
 	inst, err := e.load(iid)
-	if err != nil || inst.Kind != "instance" || inst.Config.String("software") != "nginx" || inst.Config.String("mode") != "native" {
+	if err != nil || inst.Kind != "instance" || !model.IsWebServer(inst.Config.String("software")) || inst.Config.String("mode") != "native" {
 		return nil, errSaaSConflict
 	}
 	root, err := os.OpenRoot(e.Root)
@@ -75,7 +75,7 @@ func (e *Engine) saasEditPreparedSite(ctx context.Context, op model.Operation, s
 	if err != nil || saasHash(raw) != ingressHash {
 		return nil, errSaaSConflict
 	}
-	if err := probeNginx(ctx, inst, raw); err != nil {
+	if err := probeSaaSWebConfig(ctx, inst, raw); err != nil {
 		return nil, err
 	}
 	if err := probeSaaSDisabled(ctx, inst, domain); err != nil {

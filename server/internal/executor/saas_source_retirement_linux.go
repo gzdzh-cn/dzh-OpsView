@@ -193,8 +193,11 @@ func (e *Engine) saasRetireHandoffSource(ctx context.Context, op model.Operation
 		if err := proveFrozen(); err != nil {
 			return err
 		}
-		if err := e.saasNginxReclaimSafe(ctx, target.Instance, blocked); err != nil {
+		if err := e.saasWebReclaimSafe(ctx, target.Instance, blocked); err != nil {
 			return err
+		}
+		if target.Instance.Config.String("software") == "caddy" {
+			return saasCheckRetiredSourceSockets(ctx, endpoints, source.Owner.Resource, source.Request)
 		}
 		if _, err := saasNginxProcesses(ctx, filepath.Join(e.Root, "instances", target.Instance.ID)); err != nil {
 			return err
@@ -242,7 +245,7 @@ func (e *Engine) saasRetireHandoffSource(ctx context.Context, op model.Operation
 		}
 		// A missing file or a new response is insufficient. Reload and wait
 		// for all previous workers, including ones still draining requests.
-		if err := e.saasDrainReclaimNginx(ctx, target.Instance, blocked); err != nil {
+		if err := e.saasDrainReclaimWeb(ctx, target.Instance, blocked); err != nil {
 			return nil, err
 		}
 		if err := verifyGone(); err != nil {

@@ -74,6 +74,25 @@ func (b *SaaSActivation) Difference(ctx context.Context, key saasintegration.Act
 	return out, nil
 }
 
+func (b *SaaSActivation) SeedRelease(ctx context.Context, ref saasintegration.LocalPackage, resource string, delta *saasintegration.ReleaseDelta, panelDir string) error {
+	if b.App.saasActivationPolicy.Load() == nil || b.App.Executor == nil || delta == nil {
+		return saasintegration.ErrActivationDenied
+	}
+	site, err := b.App.Store.ResourceContext(ctx, resource)
+	if err != nil || site.Kind != "site" || site.Revision != delta.ResourceVersion {
+		return saasintegration.ErrActivationConflict
+	}
+	data, err := json.Marshal(delta)
+	if err != nil {
+		return err
+	}
+	_, err = b.App.Executor.Execute(ctx, model.Operation{Name: "site.saas-seed-release", Resource: site, Params: model.Config{
+		"saasNode": ref.Node, "saasPrincipal": ref.Principal, "saasSite": ref.Site, "saasRequest": ref.Upload,
+		"manifest": ref.Manifest, "panel_dir": panelDir, "delta": string(data),
+	}}, func(string) {})
+	return err
+}
+
 func (a *App) SetSaaSActivationPolicy(allowlist string, addresses []netip.Addr, targetRestore ...bool) {
 	a.saasActivationPolicy.Store(&saasActivationPolicy{Allowlist: allowlist, Addresses: slices.Clone(addresses),
 		TargetRestore: len(targetRestore) > 0 && targetRestore[0], TargetMySQL: len(targetRestore) > 1 && targetRestore[1]})

@@ -27,11 +27,19 @@ func (s *Store) CheckFreshSaaSHandoffDomains(ctx context.Context, key api.Activa
 
 func (s *Store) checkFreshSaaSHandoffDomainsTx(ctx context.Context, tx *sql.Tx, key api.ActivationKey, nginx string, revision int,
 	m api.HandoffDomainManifest, taken func(model.Config, int, string) (bool, bool)) (string, error) {
-	inst, err := s.saasProvisionInstance(ctx, tx, nginx, "nginx", revision)
+	inst, err := s.saasProvisionInstance(ctx, tx, nginx, "", revision)
 	if err != nil {
 		return "", err
 	}
 	if inst.Config.Int("port") != 80 {
+		return "", api.ErrProvisionPreflight
+	}
+	var uninstalling bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks
+ WHERE resource_id=? AND operation='instance.uninstall' AND state IN ('queued','running'))`, inst.ID).Scan(&uninstalling); err != nil {
+		return "", err
+	}
+	if uninstalling {
 		return "", api.ErrProvisionPreflight
 	}
 	owner := api.ProvisionKey{Node: key.Node, Principal: key.Principal, Site: key.Site, Request: key.Request}

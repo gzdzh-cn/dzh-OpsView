@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   Monitor,
   Connection,
+  Key,
   Coin,
   Box,
   Grid,
@@ -36,6 +37,7 @@ const panel = usePanel(),
 const menus = [
   { path: '/', label: '概览', icon: Monitor },
   { path: '/sites', label: '网站', icon: Connection },
+  { path: '/ssl', label: 'SSL 管理', icon: Key },
   { path: '/databases', label: '数据库', icon: Coin },
   { path: '/docker', label: 'Docker', icon: Box },
   { path: '/software', label: '插件市场', icon: Grid },
@@ -246,7 +248,9 @@ onUnmounted(() => {
           <div class="topbar-divider"></div>
           <el-dropdown trigger="click" @command="logout">
             <button type="button" class="profile" aria-label="账号菜单">
-              <span class="avatar" aria-hidden="true">{{ (panel.auth.username || 'A')[0]?.toUpperCase() }}</span>
+              <span class="avatar" aria-hidden="true">
+                {{ (panel.auth.username || 'A')[0]?.toUpperCase() }}
+              </span>
               <span>{{ panel.auth.username }}</span>
             </button>
             <template #dropdown>

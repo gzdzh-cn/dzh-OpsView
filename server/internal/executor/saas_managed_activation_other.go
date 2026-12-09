@@ -32,3 +32,7 @@ func (e *Engine) saasManagedHealth(context.Context, model.Resource, model.Resour
 }
 
 func saasDeploymentRuntimeAvailable(context.Context) bool { return false }
+
+func (e *Engine) saasSeedRelease(context.Context, model.Operation) (model.Config, error) {
+	return nil, errSaaSConflict
+}

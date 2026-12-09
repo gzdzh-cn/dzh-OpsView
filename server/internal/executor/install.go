@@ -39,14 +39,6 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 		if r.Config.String("mode") != "native" {
 			return nil, errors.New("软件市场仅支持原生安装")
 		}
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		if previous, err := e.load(r.ID); err == nil {
-			if previous.Config.Bool("installationIncomplete") {
-				return nil, errors.New("此实例安装未完成；请先卸载服务（保留现场数据），再新建实例安装，禁止覆盖残留目录")
-			}
-			return nil, errors.New("实例已安装，请使用启动或重启操作")
-		}
 		entry, ok := e.catalogEntry(r.Config.String("catalogId"))
 		if !ok {
 			return nil, errors.New("执行器未信任此软件版本")
@@ -56,6 +48,20 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 		}
 		if err := checkOS(); err != nil {
 			return nil, err
+		}
+		if model.IsWebServer(entry.Software) {
+			// Serialize installation with start, uninstall, and site/config writes.
+			// The install branch does not hold any site or database resource lock.
+			e.siteMu.Lock()
+			defer e.siteMu.Unlock()
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if previous, err := e.load(r.ID); err == nil {
+			if previous.Config.Bool("installationIncomplete") {
+				return nil, errors.New("此实例安装未完成；请先卸载服务（保留现场数据），再新建实例安装，禁止覆盖残留目录")
+			}
+			return nil, errors.New("实例已安装，请使用启动或重启操作")
 		}
 		r.Name = entry.Software + "-" + entry.Version
 		if !e.allowUnverifiedNative {
@@ -70,11 +76,11 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 			if other.Kind == "instance" && other.Config.String("software") == entry.Software && other.Config.String("version") == entry.Version {
 				return nil, errors.New("该软件的准确版本已存在")
 			}
-			if entry.Software != "nodejs" && other.Kind == "instance" && other.Config.Int("port") == r.Config.Int("port") && !(entry.Software == "nginx" && other.Config.String("software") == "nginx") {
-				return nil, errors.New("端口已被其他实例使用")
+			if model.IsWebServer(entry.Software) && other.Kind == "instance" && model.IsWebServer(other.Config.String("software")) {
+				return nil, &model.WebServerOccupied{ResourceID: other.ID, Software: other.Config.String("software")}
 			}
-			if entry.Software == "nginx" && other.Kind == "instance" && other.Config.String("software") == "nginx" {
-				return nil, errors.New("只能安装一个受管 Nginx，请从现有实例更换版本")
+			if entry.Software != "nodejs" && other.Kind == "instance" && other.Config.Int("port") == r.Config.Int("port") {
+				return nil, errors.New("端口已被其他实例使用")
 			}
 		}
 
@@ -96,9 +102,23 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 		if !r.Config.Bool("deferStart") && entry.Software != "nodejs" {
 			conn, er := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(r.Config.Int("port"))))
 			if er != nil {
-				return nil, errors.New("实例端口已被占用")
+				return nil, fmt.Errorf("TCP %d 端口已被占用", r.Config.Int("port"))
 			}
 			_ = conn.Close()
+		}
+		if entry.Software == "caddy" && !r.Config.Bool("deferStart") {
+			for _, network := range []string{"tcp", "udp"} {
+				var listener interface{ Close() error }
+				if network == "tcp" {
+					listener, err = net.Listen(network, ":443")
+				} else {
+					listener, err = net.ListenPacket(network, ":443")
+				}
+				if err != nil {
+					return nil, fmt.Errorf("%s 443 端口已被占用", strings.ToUpper(network))
+				}
+				_ = listener.Close()
+			}
 		}
 		r.Config["software"] = entry.Software
 		r.Config["version"] = entry.Version
@@ -180,19 +200,27 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 		}
 		return nil, err
 	}
-	if r.Config.String("software") == "nginx" {
+	if model.IsWebServer(r.Config.String("software")) {
 		e.siteMu.Lock()
 		defer e.siteMu.Unlock()
+		r, err = e.load(r.ID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if action == "uninstall" {
 		if r.Config.String("software") == "nodejs" {
 			log("运行时文件保留，以免影响已部署的应用")
 			return model.Config{}, e.forget(r.ID)
 		}
+		var dependents []string
 		for _, other := range e.states() {
 			if other.Config.String("instanceId") == r.ID || other.Config.String("phpInstanceId") == r.ID || other.Config.String("sessionRedisInstanceId") == r.ID {
-				return nil, errors.New("执行器检测到关联资源，禁止卸载")
+				dependents = append(dependents, other.Name)
 			}
+		}
+		if len(dependents) > 0 {
+			return nil, fmt.Errorf("资源仍被以下配置使用：%s", strings.Join(dependents, "、"))
 		}
 		if r.Config.String("mode") == "docker" {
 			_, err = dockerRequest(ctx, "DELETE", "/containers/opsview-"+r.ID+"?force=true", nil)
@@ -201,7 +229,15 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 				err = nil
 			}
 		} else {
-			_ = systemctl(ctx, log, "stop", serviceName(r))
+			stopErr := systemctl(ctx, log, "stop", serviceName(r))
+			if model.IsWebServer(r.Config.String("software")) {
+				state, stateErr := output(ctx, "systemctl", "show", "--property=ActiveState", "--value", serviceName(r))
+				switch strings.TrimSpace(state) {
+				case "inactive", "failed":
+				default:
+					return nil, errors.Join(errors.New("无法确认 Web 入口已经停止"), stopErr, stateErr)
+				}
+			}
 			_ = systemctl(ctx, log, "disable", serviceName(r))
 			err = os.Remove(filepath.Join("/etc/systemd/system", serviceName(r)))
 			if err == nil || os.IsNotExist(err) {
@@ -210,6 +246,21 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 		}
 		if err != nil {
 			return nil, err
+		}
+		if r.Config.String("software") == "caddy" {
+			// The originals are held by the executor. The stopped service no
+			// longer needs its readable copies.
+			conf, err := os.OpenRoot(filepath.Join(e.Root, "instances", r.ID, "conf"))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
+			if conf != nil {
+				err = conf.RemoveAll("saas-tls")
+				_ = conf.Close()
+				if err != nil {
+					return nil, err
+				}
+			}
 		}
 		log("已卸载服务，原始数据保留在 instances/" + r.ID)
 		return model.Config{}, e.forget(r.ID)
@@ -223,10 +274,10 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 	if r.Config.String("software") == "nodejs" {
 		return nil, errors.New("Node.js 为运行时，不需要启动或停止服务")
 	}
-	if action != "stop" && r.Config.String("software") == "nginx" {
+	if action != "stop" && model.IsWebServer(r.Config.String("software")) {
 		for _, other := range e.states() {
-			if other.ID != r.ID && other.Kind == "instance" && other.Config.String("software") == "nginx" && other.Status != "stopped" {
-				return nil, errors.New("请先停止当前 Nginx 入口，再启动此版本")
+			if other.ID != r.ID && other.Kind == "instance" && model.IsWebServer(other.Config.String("software")) {
+				return nil, &model.WebServerOccupied{ResourceID: other.ID, Software: other.Config.String("software")}
 			}
 		}
 	}
@@ -234,7 +285,7 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 		_, err = dockerRequest(ctx, "POST", "/containers/opsview-"+r.ID+"/"+action, nil)
 	} else {
 
-		if r.Config.String("software") == "nginx" {
+		if model.IsWebServer(r.Config.String("software")) {
 			mode := "enable"
 			if action == "stop" {
 				mode = "disable"
@@ -356,6 +407,9 @@ func (e *Engine) installNative(ctx context.Context, r model.Resource, entry cata
 	}
 	if r.Config.String("installMethod") == "binary" && entry.Software != "mysql" && entry.Software != "nodejs" {
 		return e.installPrecompiled(ctx, r, entry, base, log)
+	}
+	if entry.Software == "caddy" {
+		return e.buildCaddy(ctx, r, entry, base, log)
 	}
 	if entry.Software == "nginx" || entry.Software == "php" || entry.Software == "redis" || entry.Software == "postgresql" {
 		return e.installSource(ctx, r, entry, base, log)

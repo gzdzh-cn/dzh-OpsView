@@ -588,7 +588,7 @@ func TestSaaSMySQLHandoffCaptureSystemd(t *testing.T) {
 		defer workspace.Close()
 		must(saasJSON(workspace, "owner.json", saasCandidateOwner{target, owner.Principal, site, prepared.ID}))
 		requestPath := "requests/" + targetCandidate
-		must(e.saasPrivateNginx(ctx, nginx, versionPath, saasActivated{Revision: targetCandidate, Manifest: manifest}, layout, &def))
+		must(e.saasPrivateWebServer(ctx, nginx, versionPath, saasActivated{Revision: targetCandidate, Manifest: manifest}, layout, &def))
 		must(saasJSON(workspace, requestPath, attempt))
 		must(saasJSON(workspace, requestPath+".verified", saasCandidateProof{Attempt: attempt, State: "runtime_verified"}))
 		addresses := []netip.Addr{netip.MustParseAddr("192.0.2.40")}

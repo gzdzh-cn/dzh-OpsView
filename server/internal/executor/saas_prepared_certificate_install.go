@@ -111,10 +111,10 @@ func (e *Engine) installSaaSPreparedCertificate(ctx context.Context, root, works
 		return errSaaSConflict
 	}
 	reload := func(ctx context.Context) error {
-		if err := e.nginx(ctx, inst, log, "-t"); err != nil {
+		if err := e.webConfig(ctx, inst, log, false); err != nil {
 			return err
 		}
-		return e.nginx(ctx, inst, log, "-s", "reload")
+		return e.webConfig(ctx, inst, log, true)
 	}
 	restore := func() error {
 		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 24*time.Second)
@@ -128,7 +128,7 @@ func (e *Engine) installSaaSPreparedCertificate(ctx context.Context, root, works
 		if err := reload(recovery); err != nil {
 			return err
 		}
-		if err := probeNginx(recovery, inst, before); err != nil {
+		if err := probeSaaSWebConfig(recovery, inst, before); err != nil {
 			return err
 		}
 		if err := probeSaaSDisabled(recovery, inst, order.Domain); err != nil {

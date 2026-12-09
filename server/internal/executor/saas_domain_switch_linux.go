@@ -74,8 +74,7 @@ func (e *Engine) saasSwitchDomain(ctx context.Context, op model.Operation, log f
 	}
 	defer ingress.Close()
 	inst, err := e.load(instance)
-	if err != nil || inst.Kind != "instance" || inst.Config.String("software") != "nginx" || inst.Config.String("mode") != "native" ||
-		inst.Config.Int("port") != 80 || inst.Config.Bool("installationIncomplete") || !e.saasNginxAuthRequest(ctx, inst) {
+	if err != nil || !e.saasManagedWebReady(ctx, inst) {
 		return nil, errSaaSConflict
 	}
 	if _, err := ingress.Lstat("saas-domain-challenge-" + ref.ID + ".conf"); !errors.Is(err, os.ErrNotExist) {
@@ -232,7 +231,7 @@ func (e *Engine) saasSwitchDomain(ctx context.Context, op model.Operation, log f
 		if err := service.start(ctx, def, spec.Domain); err != nil {
 			return nil, err
 		}
-		conf, err = layout.managedHTTPSConfig(filepath.Join(managed.Name(), "versions", manifest), spec.Domain, 80, 443, key.Request, service.socket(), def,
+		conf, err = layout.managedWebHTTPSConfig(inst, filepath.Join(managed.Name(), "versions", manifest), spec.Domain, 80, 443, key.Request, service.socket(), def,
 			certDir, ref.Config.Bool("redirectHTTPS"), slices.ContainsFunc(approved, netip.Addr.Is6))
 		if err != nil {
 			return nil, err

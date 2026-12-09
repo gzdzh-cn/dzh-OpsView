@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -15,6 +18,50 @@ type dockerRoundTrip func(*http.Request) (*http.Response, error)
 func (f dockerRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 func dockerResponse(code int, body string) *http.Response {
 	return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}
+}
+
+func TestDockerOfflineStatusChecksServiceAndEngine(t *testing.T) {
+	for _, tc := range []struct {
+		name, load, active, want string
+		cli, daemon              bool
+		err                      error
+	}{
+		{"clean server", "not-found", "inactive", "not_installed", false, false, syscall.ENOENT},
+		{"only a stale socket", "not-found", "inactive", "not_installed", false, false, syscall.ECONNREFUSED},
+		{"only the client", "not-found", "inactive", "error", true, false, syscall.ENOENT},
+		{"engine without a unit", "not-found", "inactive", "error", true, true, syscall.ECONNREFUSED},
+		{"unit without the engine", "loaded", "inactive", "error", false, false, syscall.ENOENT},
+		{"installed but stopped", "loaded", "inactive", "stopped", true, true, syscall.ECONNREFUSED},
+		{"running but socket unavailable", "loaded", "active", "error", true, true, syscall.ENOENT},
+		{"systemd unavailable", "", "", "error", false, false, syscall.ENOENT},
+		{"socket access denied", "loaded", "inactive", "error", true, true, syscall.EACCES},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			t.Setenv("PATH", bin)
+			write := func(name, body string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.load != "" {
+				write("systemctl", fmt.Sprintf("printf 'LoadState=%%s\\nActiveState=%%s\\n' %s %s\n", tc.load, tc.active))
+			}
+			if tc.daemon {
+				write("dockerd", "exit 0\n")
+			}
+			if tc.cli {
+				write("docker", "exit 0\n")
+			}
+			g := &dockerGateway{http: &http.Client{Transport: dockerRoundTrip(func(*http.Request) (*http.Response, error) {
+				return nil, &os.PathError{Op: "connect", Path: "/run/docker.sock", Err: tc.err}
+			})}}
+			if got := g.status(context.Background()); got.String("status") != tc.want {
+				t.Fatalf("status = %v, want %s", got, tc.want)
+			}
+		})
+	}
 }
 func TestDockerNegotiatesHighestIntersectionAndCaches(t *testing.T) {
 	for _, tc := range []struct {

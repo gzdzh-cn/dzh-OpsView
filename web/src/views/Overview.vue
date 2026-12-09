@@ -18,13 +18,15 @@ import {
 import { size, date } from '../lib/api'
 import StatusBadge from '../components/StatusBadge.vue'
 import { resolvedTheme } from '../lib/appearance'
+import { measureIO, type OverviewSample } from '../lib/overviewTrend'
 import type * as ECharts from 'echarts/core'
 let echarts: Pick<typeof ECharts, 'init' | 'graphic'>
 let alive = true
 const panel = usePanel(),
   graph = ref<HTMLElement>(),
-  interval = ref('实时'),
-  samples = ref<{ time: string; cpu: number; memory: number }[]>([])
+  trend = ref<'usage' | 'network' | 'disk'>('usage'),
+  devices = ref({ network: '', disk: '' }),
+  samples = ref<OverviewSample[]>([])
 let chart: ECharts.ECharts
 const overview = computed(() => panel.overview)
 const healthy = computed(() => panel.resources.filter((r) => r.status === 'ready').length)
@@ -85,77 +87,147 @@ const shortcuts = computed(() => [
   },
 ])
 const net = computed(() => overview.value?.network?.[0])
+const ioKind = computed(() => (trend.value === 'usage' ? undefined : trend.value))
+const availableDevices = computed(() => {
+  const kind = ioKind.value
+  return kind ? Object.keys(samples.value.at(-1)?.[kind] || {}).sort() : []
+})
+const selectedDevice = computed({
+  get: () => (ioKind.value ? devices.value[ioKind.value] : ''),
+  set: (value: string) => {
+    if (ioKind.value) devices.value[ioKind.value] = value
+  },
+})
+const chartSamples = computed(() =>
+  samples.value.map((sample, index) => {
+    const kind = ioKind.value
+    return kind
+      ? measureIO(samples.value[index - 1], sample, kind, selectedDevice.value)
+      : undefined
+  }),
+)
+const chartNames = computed(() =>
+  trend.value === 'network'
+    ? ['上行', '下行']
+    : trend.value === 'disk'
+      ? ['读取', '写入']
+      : ['CPU 使用率', '内存使用率'],
+)
+const seriesColors = computed(() => {
+  const colors = resolvedTheme.value.colors
+  if (trend.value === 'network')
+    return [colors['--el-color-success']!, colors['--el-color-warning']!]
+  if (trend.value === 'disk')
+    return [colors['--el-color-danger']!, colors['--ops-chart-secondary']!]
+  return [colors['--el-color-primary']!, colors['--ops-chart-secondary']!]
+})
+function rate(value: number | undefined) {
+  if (value == null || !Number.isFinite(value)) return '—'
+  if (value > 0 && value < 1) return Number(value.toFixed(2)) + ' B/s'
+  return size(value) + '/s'
+}
+const ioSummary = computed(() => {
+  const latest = chartSamples.value.at(-1)
+  const totals = latest?.totals
+  const number = (value: number | undefined, unit: string) =>
+    value == null ? '—' : Number(value.toFixed(1)).toLocaleString() + ' ' + unit
+  return [
+    { label: chartNames.value[0], value: rate(latest?.first), color: seriesColors.value[0] },
+    { label: chartNames.value[1], value: rate(latest?.second), color: seriesColors.value[1] },
+    ...(trend.value === 'network'
+      ? [
+          { label: '总发送', value: totals ? size(totals[0]) : '—' },
+          { label: '总接收', value: totals ? size(totals[1]) : '—' },
+        ]
+      : [
+          { label: '每秒读写', value: number(latest?.operations, '次') },
+          { label: '平均 I/O 延迟', value: number(latest?.latency, 'ms') },
+        ]),
+  ]
+})
 function draw() {
   if (!chart) return
   const color = (name: string) => resolvedTheme.value.colors[name]!
-  chart.setOption({
-    animationDuration: 250,
-    color: [color('--el-color-primary'), color('--ops-chart-secondary')],
-    grid: { left: 8, right: 18, top: 22, bottom: 6, containLabel: true },
-    tooltip: {
-      trigger: 'axis',
-      backgroundColor: color('--ops-raised'),
-      textStyle: { color: color('--ops-text'), fontSize: 12 },
-      borderWidth: 1,
-      borderColor: color('--ops-border'),
-      valueFormatter: (v: unknown) => `${Number(v).toFixed(1)}%`,
-    },
-    xAxis: {
-      type: 'category',
-      boundaryGap: false,
-      data: samples.value.map((v) => v.time),
-      axisLine: { show: false },
-      axisTick: { show: false },
-      axisLabel: { color: color('--ops-text-muted'), fontFamily: 'monospace', fontSize: 10 },
-    },
-    yAxis: {
-      type: 'value',
-      min: 0,
-      max: 100,
-      splitNumber: 4,
-      axisLabel: { color: color('--ops-text-muted'), formatter: '{value}%', fontSize: 10 },
-      splitLine: { lineStyle: { color: color('--ops-border-soft'), type: 'dashed' } },
-    },
-    series: [
-      {
-        name: 'CPU',
+  const usage = trend.value === 'usage'
+  const format = (v: number | null) =>
+    usage ? (v == null ? '—' : v.toFixed(1) + '%') : rate(v ?? undefined)
+  const timestamps = samples.value.map((sample) =>
+    new Date(sample.at).toLocaleTimeString('zh-CN', { hour12: false }),
+  )
+  const data = usage
+    ? [samples.value.map((v) => v.cpu), samples.value.map((v) => v.memory)]
+    : [
+        chartSamples.value.map((v) => v?.first ?? null),
+        chartSamples.value.map((v) => v?.second ?? null),
+      ]
+  chart.setOption(
+    {
+      animationDuration: 250,
+      color: seriesColors.value,
+      grid: { left: 8, right: 18, top: 18, bottom: 6, containLabel: true },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: color('--ops-raised'),
+        textStyle: { color: color('--ops-text'), fontSize: 12 },
+        borderWidth: 1,
+        borderColor: color('--ops-border'),
+        valueFormatter: (v: unknown) => format(typeof v === 'number' ? v : null),
+      },
+      xAxis: {
+        type: 'category',
+        boundaryGap: false,
+        data: timestamps,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: color('--ops-text-muted'), fontSize: 10 },
+      },
+      yAxis: {
+        type: 'value',
+        min: 0,
+        max: usage ? 100 : undefined,
+        splitNumber: 4,
+        axisLabel: { color: color('--ops-text-muted'), formatter: format, fontSize: 10 },
+        splitLine: { lineStyle: { color: color('--ops-border-soft'), type: 'dashed' } },
+      },
+      series: chartNames.value.map((name, index) => ({
+        name,
         type: 'line',
-        smooth: true,
-        showSymbol: samples.value.length < 2,
+        smooth: 0.25,
+        connectNulls: false,
+        showSymbol: samples.value.length < 3,
         lineStyle: { width: 2 },
         areaStyle: {
           color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: color('--el-color-primary') + '30' },
-            { offset: 1, color: color('--el-color-primary') + '00' },
+            { offset: 0, color: seriesColors.value[index] + '36' },
+            { offset: 1, color: seriesColors.value[index] + '00' },
           ]),
         },
-        data: samples.value.map((v) => v.cpu),
-      },
-      {
-        name: '内存',
-        type: 'line',
-        smooth: true,
-        showSymbol: samples.value.length < 2,
-        lineStyle: { width: 2, type: 'dashed' },
-        data: samples.value.map((v) => v.memory),
-      },
-    ],
-  })
+        data: data[index],
+      })),
+    },
+    { notMerge: true },
+  )
 }
 watch(
   overview,
   (v) => {
     if (!v) return
+    const at = Date.parse(v.timestamp)
+    if (!Number.isFinite(at) || at <= (samples.value.at(-1)?.at ?? 0)) return
     samples.value.push({
-      time: new Date(v.timestamp).toLocaleTimeString('zh-CN', { hour12: false }),
-      cpu: v.cpu,
-      memory: v.memory?.usedPercent || 0,
+      at,
+      cpu: v.cpu ?? null,
+      memory: v.memory?.usedPercent ?? null,
+      network: v.networkDevices || {},
+      networkTotals: v.networkTotals,
+      disk: v.diskDevices || {},
     })
     if (samples.value.length > 60) samples.value.shift()
     draw()
   },
   { immediate: true },
 )
+watch([trend, selectedDevice], draw, { flush: 'post' })
 function resize() {
   chart?.resize()
 }
@@ -227,25 +299,45 @@ onUnmounted(() => {
     <div class="dashboard-middle">
       <section class="surface chart-panel">
         <div class="section-heading">
-          <h3>
-            资源趋势
-            <span class="live-label">
-              <i></i>
-              LIVE
-            </span>
-          </h3>
-          <el-select v-model="interval" size="small" style="width: 100px">
-            <el-option label="实时" value="实时" />
+          <h3>资源趋势</h3>
+        </div>
+        <div class="trend-toolbar">
+          <el-tabs v-model="trend" aria-label="资源趋势">
+            <el-tab-pane label="用量" name="usage" />
+            <el-tab-pane label="流量" name="network" />
+            <el-tab-pane label="磁盘 I/O" name="disk" />
+          </el-tabs>
+          <el-select
+            v-if="ioKind"
+            v-model="selectedDevice"
+            :aria-label="ioKind === 'network' ? '网卡' : '磁盘'"
+            class="trend-device"
+          >
+            <el-option label="所有设备" value="" />
+            <el-option
+              v-for="device in [
+                ...new Set([...availableDevices, ...(selectedDevice ? [selectedDevice] : [])]),
+              ]"
+              :key="device"
+              :value="device"
+              :label="device"
+              :disabled="!availableDevices.includes(device)"
+            />
           </el-select>
         </div>
-        <div class="chart-legend">
-          <span>
+        <div v-if="ioKind" class="trend-summary">
+          <div v-for="item in ioSummary" :key="item.label">
+            <span>
+              <i v-if="item.color" :style="{ backgroundColor: item.color }"></i>
+              {{ item.label }}
+            </span>
+            <strong>{{ item.value }}</strong>
+          </div>
+        </div>
+        <div v-else class="chart-legend">
+          <span v-for="name in chartNames" :key="name">
             <i></i>
-            CPU 使用率
-          </span>
-          <span>
-            <i></i>
-            内存使用率
+            {{ name }}
           </span>
           <small>当前会话</small>
         </div>
@@ -268,7 +360,7 @@ onUnmounted(() => {
           <span class="quick-icon blue"><Box /></span>
           <div>
             <strong>安装运行环境</strong>
-            <small>Nginx / MySQL / PostgreSQL</small>
+            <small>Nginx / Caddy / MySQL / PostgreSQL</small>
           </div>
           <el-icon><ArrowRight /></el-icon>
         </router-link>
@@ -373,3 +465,49 @@ onUnmounted(() => {
     </div>
   </LoadingContent>
 </template>
+
+<style scoped>
+.trend-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.trend-toolbar :deep(.el-tabs__header) {
+  margin-bottom: 0;
+}
+.trend-toolbar :deep(.el-tabs__content) {
+  display: none;
+}
+.trend-device {
+  width: min(156px, 100%);
+}
+.trend-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+  gap: 8px;
+  margin: 12px 0 4px;
+}
+.trend-summary > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--ops-border-soft);
+  border-radius: var(--el-border-radius-base);
+  font-size: 12px;
+}
+.trend-summary strong {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.trend-summary i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 3px;
+  border-radius: 50%;
+}
+</style>

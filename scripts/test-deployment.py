@@ -85,6 +85,26 @@ def login(username, password, scheme='https'):
 def authenticated(opener, scheme='https'):
     return api('auth', opener=opener, scheme=scheme)['authenticated']
 
+def assert_first_ip_install_http():
+    address = '192.0.2.42'
+    output = run(['bash', RELEASE/'deploy/install.sh', '--public-host', address])
+    username = re.search(r'用户名：(ov_[a-f0-9]{12})', output).group(1)
+    password = re.search(r'密码：([A-Za-z0-9_-]{32})', output).group(1)
+    assert f'http://{address}:{PORT}/' in output
+    assert f'https://{address}:{PORT}/' not in output
+    del output
+    assert json.loads(CONFIG.read_text())['protocol'] == 'http'
+    assert run(['opsview', 'runtime-config', 'health-url']).strip() == f'http://127.0.0.1:{PORT}/api/v1/health'
+    assert authenticated(login(username, password, 'http'), 'http')
+    run(['bash', RELEASE/'deploy/update.sh'])
+    assert json.loads(CONFIG.read_text())['protocol'] == 'http'
+    assert authenticated(login(username, password, 'http'), 'http')
+    print('PASS: first IP install used HTTP for the summary, health check and login, and update preserved HTTP')
+
+if os.environ.get('OPSVIEW_DEPLOYMENT_TEST_IP_ONLY') == '1':
+    assert_first_ip_install_http()
+    raise SystemExit(0)
+
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -500,3 +520,7 @@ with tempfile.TemporaryDirectory() as stage:
             login(username,password)
             assert not (PANEL/'setup.token').exists()
     print('PASS: actual v0.1.0 migration preserved administrator and uninitialized setup with explicit ov init')
+
+    cleanup_install()
+    PORT = 18790
+    assert_first_ip_install_http()

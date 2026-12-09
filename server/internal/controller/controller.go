@@ -111,7 +111,10 @@ func (c *Controller) Handler() http.Handler {
 		"GET /api/v1/overview": c.overview, "GET /api/v1/resources": c.resources, "POST /api/v1/resources": c.createResource, "PUT /api/v1/resources/{id}": c.updateResource, "DELETE /api/v1/resources/{id}": c.deleteResource, "POST /api/v1/resources/{id}/actions/{action}": c.action,
 		"GET /api/v1/catalog": func(w http.ResponseWriter, r *http.Request) { send(w, 200, catalog.ForSystem(catalogSystem())) }, "GET /api/v1/plugins": c.plugins, "POST /api/v1/plugins/import": c.importPlugin, "POST /api/v1/catalog/import": c.importCatalog,
 		"POST /api/v1/schedules/import": c.importSchedules,
-		"GET /api/v1/schedules":         c.schedules, "GET /api/v1/tasks": c.tasks, "GET /api/v1/tasks/{id}": c.taskStatus, "GET /api/v1/tasks/{id}/events": c.events, "GET /api/v1/audit": c.audit, "GET /api/v1/settings": c.settings, "POST /api/v1/settings/certificate": c.panelCertificate, "POST /api/v1/repositories/{id}/refresh": c.refreshRepository, "PUT /api/v1/settings": c.saveSettings,
+		"GET /api/v1/ssl":               c.certificates, "POST /api/v1/ssl/issue": c.certificates, "POST /api/v1/ssl/import": c.certificates,
+		"POST /api/v1/ssl/{id}/renew": c.certificates, "POST /api/v1/ssl/{id}/renewal": c.certificates, "POST /api/v1/ssl/{id}/deploy": c.certificates, "DELETE /api/v1/ssl/{id}": c.certificates,
+		"POST /api/v1/ssl/scan": c.certificates, "POST /api/v1/ssl/{id}/dns-order": c.certificates, "DELETE /api/v1/ssl/{id}/dns-order": c.certificates, "GET /api/v1/ssl/dns": c.certificates, "POST /api/v1/ssl/dns": c.certificates,
+		"GET /api/v1/schedules": c.schedules, "GET /api/v1/tasks": c.tasks, "GET /api/v1/tasks/{id}": c.taskStatus, "GET /api/v1/tasks/{id}/events": c.events, "GET /api/v1/audit": c.audit, "GET /api/v1/settings": c.settings, "POST /api/v1/settings/certificate": c.panelCertificate, "POST /api/v1/repositories/{id}/refresh": c.refreshRepository, "PUT /api/v1/settings": c.saveSettings,
 		"POST /api/v1/files":         c.files,
 		"GET /api/v1/files/transfer": c.fileTransfer, "PUT /api/v1/files/transfer": c.fileTransfer, "GET /api/v1/files/tasks/{id}": c.fileTaskResult, "GET /api/v1/system": c.system, "POST /api/v1/system/actions/{action}": c.systemAction,
 		"POST /api/v1/system/firewall/{action}": c.firewallAdmin,
@@ -292,6 +295,11 @@ func (c *Controller) createResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if e := c.App.Store.Create(&res); e != nil {
+		var occupied *model.WebServerOccupied
+		if errors.As(e, &occupied) {
+			send(w, 409, model.Config{"error": occupied.Error(), "resourceId": occupied.ResourceID, "code": "web_server_occupied"})
+			return
+		}
 		var duplicate *model.DuplicateVersion
 		if errors.As(e, &duplicate) {
 			send(w, 409, model.Config{"error": duplicate.Error(), "resourceId": duplicate.ResourceID})

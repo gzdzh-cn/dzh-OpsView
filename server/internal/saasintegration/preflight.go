@@ -14,13 +14,23 @@ import (
 // SitePreflight only checks local prerequisites. An unblocked result is not a
 // DNS, certificate, site ownership or activation receipt.
 type SitePreflight struct {
-	NginxRevision int      `json:"-"`
-	Node          string   `json:"node_id"`
-	Site          string   `json:"site_id"`
-	Domain        string   `json:"domain"`
-	Nginx         string   `json:"nginx_id,omitempty"`
-	Blocker       string   `json:"local_blocker,omitempty"`
-	Pending       []string `json:"pending_checks"`
+	WebServer         string   `json:"web_server,omitempty"`
+	WebServerID       string   `json:"web_server_id,omitempty"`
+	WebServerRevision int      `json:"web_server_revision,omitempty"`
+	NginxRevision     int      `json:"-"`
+	Node              string   `json:"node_id"`
+	Site              string   `json:"site_id"`
+	Domain            string   `json:"domain"`
+	Nginx             string   `json:"nginx_id,omitempty"`
+	Blocker           string   `json:"local_blocker,omitempty"`
+	Pending           []string `json:"pending_checks"`
+}
+
+func (p SitePreflight) Instance() (string, int) {
+	if p.WebServerID != "" {
+		return p.WebServerID, p.WebServerRevision
+	}
+	return p.Nginx, p.NginxRevision
 }
 
 type PreflightInput struct {

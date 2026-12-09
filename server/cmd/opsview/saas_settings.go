@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"opsview/internal/dao"
 	"opsview/internal/logic"
 	"opsview/internal/saasintegration"
 	"path/filepath"
@@ -131,7 +132,11 @@ func (m *saasSettings) config(state saasintegration.EnrollmentSettings) (saasint
 	if !state.Publish {
 		return cfg, nil
 	}
-	if runtime.GOOS != "linux" || !saasintegration.ValidACMEContact(state.ACMEContact) || !state.ACMETerms {
+	contact := state.ACMEContact
+	if shared, err := dao.ReadCertificateEmail(m.data); err == nil {
+		contact = shared
+	}
+	if runtime.GOOS != "linux" || !saasintegration.ValidACMEContact(contact) || !state.ACMETerms {
 		return cfg, errors.New("发布需要 Linux 节点、有效证书联系邮箱及同意订户协议")
 	}
 	for _, raw := range state.Ingress {
@@ -144,7 +149,7 @@ func (m *saasSettings) config(state saasintegration.EnrollmentSettings) (saasint
 	if saasintegration.ValidateActivationAddresses(cfg.IngressAddresses) != nil {
 		return cfg, errors.New("请填写有效的企业站入口 IP，供 Nginx、域名和证书预检")
 	}
-	cfg.ACMEContact, cfg.ACMETermsAccepted = state.ACMEContact, true
+	cfg.ACMEContact, cfg.ACMETermsAccepted = contact, true
 	cfg.EnableInbox, cfg.EnableCandidate, cfg.EnableProvision = true, true, true
 	cfg.EnableActivation, cfg.EnablePreparedCertificates = true, true
 	cfg.EnableSitePolicy, cfg.EnableSiteEdit = true, true
@@ -165,6 +170,14 @@ func (m *saasSettings) Update(state saasintegration.EnrollmentSettings) (saasint
 	}
 	if old.Version != state.Version {
 		return old, errors.New("SaaS 设置已变化，请刷新")
+	}
+	// Keep the historical contact for upgrades, while new enrollment uses
+	// the same setting as every other certificate request.
+	state.ACMEContact = old.ACMEContact
+	if !m.legacy && state.Publish && !old.Publish {
+		if _, err := dao.ReadCertificateEmail(m.data); err != nil {
+			return old, err
+		}
 	}
 	if err = saasintegration.ValidateEnrollmentSettings(state); err != nil {
 		return old, err

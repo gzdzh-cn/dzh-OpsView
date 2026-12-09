@@ -230,11 +230,11 @@ func (e *Engine) saasReclaimRelease(ctx context.Context, op model.Operation, log
 	}
 	info, err := e.load(req.Instance)
 	if err != nil || info.ID != req.Instance || info.Kind != "instance" || info.Config.String("mode") != "native" ||
-		info.Config.String("software") != "nginx" {
+		!model.IsWebServer(info.Config.String("software")) {
 		return nil, errSaaSConflict
 	}
 	refs := []string{service.Manifest, service.SockDir}
-	if err := e.saasNginxReclaimSafe(ctx, info, refs); err != nil {
+	if err := e.saasWebReclaimSafe(ctx, info, refs); err != nil {
 		return nil, err
 	}
 	noFollow := []string{"reclaims", "versions", "registrations"}
@@ -343,7 +343,7 @@ func (e *Engine) saasReclaimRelease(ctx context.Context, op model.Operation, log
 			return nil, err
 		}
 	}
-	if err := e.saasDrainReclaimNginx(ctx, info, refs); err != nil {
+	if err := e.saasDrainReclaimWeb(ctx, info, refs); err != nil {
 		return nil, err
 	}
 	if _, err := e.saasVerifyManagedLive(ctx, ref, active, approved); err != nil {

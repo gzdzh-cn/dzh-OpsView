@@ -15,7 +15,7 @@ import (
 // hash is stored. This does not need a font installation or a PHP extension.
 func newFormCaptcha() (string, string, error) {
 	answer := ""
-	for range 5 {
+	for range 4 {
 		n, e := rand.Int(rand.Reader, big.NewInt(10))
 		if e != nil {
 			return "", "", e
@@ -30,8 +30,9 @@ func newFormCaptcha() (string, string, error) {
 	if _, e := rand.Read(noise); e != nil {
 		return "", "", e
 	}
+	startX := (img.Bounds().Dx() - ((len(answer)-1)*28 + 20)) / 2
 	for i, c := range answer {
-		offset := image.Pt(9+i*28, 4+int(noise[i]%4))
+		offset := image.Pt(startX+i*28, 4+int(noise[i]%4))
 		for s, rect := range segments {
 			if masks[c-'0']&(1<<s) != 0 {
 				draw.Draw(img, rect.Add(offset), image.NewUniform(color.RGBA{35 + noise[10+i]%70, 55 + noise[20+i]%70, 100 + noise[30+i]%70, 255}), image.Point{}, draw.Src)

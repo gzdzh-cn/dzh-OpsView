@@ -1,0 +1,48 @@
+package main
+
+import (
+	"encoding/base64"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/caddyserver/caddy/v2"
+	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
+)
+
+func init() { caddy.RegisterModule(opsviewRootedFS{}) }
+
+type opsviewRootedFS struct{}
+
+func (opsviewRootedFS) CaddyModule() caddy.ModuleInfo {
+	return caddy.ModuleInfo{ID: "caddy.fs.opsview_root", New: func() caddy.Module { return new(opsviewRootedFS) }}
+}
+
+// Generated virtual roots encode the exact directory once. Request paths only
+// contribute the remaining relative path. os.Root confines link resolution.
+func (opsviewRootedFS) Open(name string) (fs.File, error) {
+	encoded, relative, _ := strings.Cut(name, "/")
+	path, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil || !filepath.IsAbs(string(path)) || filepath.Clean(string(path)) != string(path) {
+		return nil, fs.ErrInvalid
+	}
+	if relative == "" {
+		relative = "."
+	}
+	root, err := os.OpenRoot(string(path))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.Open(relative)
+}
+
+func (opsviewRootedFS) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
+	for d.Next() {
+		if d.NextArg() {
+			return d.ArgErr()
+		}
+	}
+	return nil
+}

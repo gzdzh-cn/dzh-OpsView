@@ -31,8 +31,8 @@ type saasCandidateTLS struct {
 	Host, Directory, Fingerprint string
 }
 
-func (e *Engine) saasPrivateNginx(ctx context.Context, inst model.Resource, base string, revision saasActivated, layout saasLayout, definition *saasruntime.Definition) error {
-	return e.saasPrivateNginxProbe(ctx, inst, base, revision, layout, definition, nil)
+func (e *Engine) saasPrivateWebServer(ctx context.Context, inst model.Resource, base string, revision saasActivated, layout saasLayout, definition *saasruntime.Definition) error {
+	return e.saasPrivateWebServerProbe(ctx, inst, base, revision, layout, definition, nil)
 }
 
 func (e *Engine) saasPrivateDomainHandoffCandidate(ctx context.Context, root *os.Root, q SaaSTargetHandoffBinding, site, inst model.Resource,
@@ -51,14 +51,14 @@ func (e *Engine) saasPrivateDomainHandoffCandidate(ctx context.Context, root *os
 			return err
 		}
 		tls := saasCandidateTLS{Host: m.Domain, Directory: cert, Fingerprint: m.Leaf}
-		if err := e.saasPrivateNginxProbe(ctx, inst, base, revision, layout, definition, &tls); err != nil {
+		if err := e.saasPrivateWebServerProbe(ctx, inst, base, revision, layout, definition, &tls); err != nil {
 			return err
 		}
 	}
 	return ctx.Err()
 }
 
-func (e *Engine) saasPrivateNginxProbe(ctx context.Context, inst model.Resource, base string, revision saasActivated, layout saasLayout, definition *saasruntime.Definition, https *saasCandidateTLS) error {
+func (e *Engine) saasPrivateWebServerProbe(ctx context.Context, inst model.Resource, base string, revision saasActivated, layout saasLayout, definition *saasruntime.Definition, https *saasCandidateTLS) error {
 	if !saasConfigRoot.MatchString(base) || !saasID.MatchString(revision.Revision) || !validateSaaSLayout(layout) {
 		return errors.New("invalid private static ingress")
 	}
@@ -95,22 +95,38 @@ func (e *Engine) saasPrivateNginxProbe(ctx context.Context, inst model.Resource,
 		}
 		defer closeService()
 	}
-	server, err := layout.staticIngress(base, host, listen, authority, revision.Revision, runtimeSocket, routeNames, managed)
+	var config []byte
+	var binary, configPath string
+	var args []string
+	caddy := inst.Config.String("software") == "caddy"
+	if caddy {
+		config, err = saasCaddyCandidateConfig(layout, base, host, scratch, revision.Revision, runtimeSocket, routeNames, https)
+		binary = filepath.Join(e.Root, "instances", inst.ID, "runtime/bin/caddy")
+		configPath = filepath.Join(scratch, "Caddyfile")
+		args = []string{"run", "--config", configPath, "--adapter", "caddyfile"}
+	} else {
+		var server []byte
+		server, err = layout.staticIngress(base, host, listen, authority, revision.Revision, runtimeSocket, routeNames, managed)
+		config = []byte("daemon off; master_process off; error_log stderr crit; pid " + scratch + "/nginx.pid; events { worker_connections 32; }\nhttp { access_log off; server_tokens off; client_body_temp_path body; proxy_temp_path proxy; fastcgi_temp_path fastcgi; uwsgi_temp_path uwsgi; scgi_temp_path scgi;\n")
+		config = append(append(config, server...), '}')
+		binary = filepath.Join(e.Root, "instances", inst.ID, "runtime/sbin/nginx")
+		configPath = filepath.Join(scratch, "nginx.conf")
+		args = []string{"-p", scratch + "/", "-c", configPath}
+	}
 	if err != nil {
 		return err
 	}
-	config := []byte("daemon off; master_process off; error_log stderr crit; pid " + scratch + "/nginx.pid; events { worker_connections 32; }\nhttp { access_log off; server_tokens off; client_body_temp_path body; proxy_temp_path proxy; fastcgi_temp_path fastcgi; uwsgi_temp_path uwsgi; scgi_temp_path scgi;\n")
-	config = append(append(config, server...), '}')
-	configPath := filepath.Join(scratch, "nginx.conf")
 	if err := os.WriteFile(configPath, config, 0600); err != nil {
 		return err
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	// Only this process has the socket path and it has no public listener.
-	// With no worker children, the verifier also stops on executor exit.
-	binary := filepath.Join(e.Root, "instances", inst.ID, "runtime/sbin/nginx")
-	command := exec.CommandContext(probeCtx, binary, "-p", scratch+"/", "-c", configPath)
+	// The socket is inside the private scratch directory. The verifier
+	// does not hold an admin or public listener and stops on executor exit.
+	command := exec.CommandContext(probeCtx, binary, args...)
+	if caddy {
+		command.Env = append(os.Environ(), caddyEnvironment(scratch)...)
+	}
 	command.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	if err := command.Start(); err != nil {
 		return err
@@ -136,7 +152,7 @@ func (e *Engine) saasPrivateNginxProbe(ctx context.Context, inst model.Resource,
 	return nil
 }
 
-// This is a disposable Nginx candidate check. It uses a separate SQLite
+// This is a disposable private candidate check. It uses a separate SQLite
 // directory, so candidate probes cannot leave records in site visitor data.
 func saasCandidateRuntime(ctx context.Context, scratch, socket, versionDir, host, scheme string, def saasruntime.Definition, layout saasLayout) (func(), error) {
 	database := filepath.Join(scratch, "state")
@@ -234,7 +250,13 @@ func saasProbeCandidateRuntime(ctx context.Context, client *http.Client, origin,
 			Code string
 			Data saasruntime.FormChallenge
 		}
-		if err != nil || json.Unmarshal(out, &result) != nil || result.Code != "OK" || !saasDigest.MatchString(result.Data.Token) || !strings.HasPrefix(result.Data.Captcha, "data:image/png;base64,") {
+		if err != nil || json.Unmarshal(out, &result) != nil || result.Code != "OK" || !saasDigest.MatchString(result.Data.Token) {
+			return errors.New("candidate form challenge unavailable")
+		}
+		captchaRequired := !definition.Forms[key].CaptchaOptional
+		if result.Data.CaptchaRequired != captchaRequired ||
+			captchaRequired && !strings.HasPrefix(result.Data.Captcha, "data:image/png;base64,") ||
+			!captchaRequired && result.Data.Captcha != "" {
 			return errors.New("candidate form challenge unavailable")
 		}
 		// Every definition has already been validated against the bundle.

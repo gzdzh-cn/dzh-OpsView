@@ -110,7 +110,7 @@ func (s *Store) SubmitSaaSHandoffDomainPreparation(ctx context.Context, key api.
 	if abandoned, err := isSaaSProvisionAbandoned(ctx, tx, pk); err != nil || abandoned {
 		return empty, errors.Join(err, api.ErrProvisionAbandoned)
 	}
-	inst, err := s.saasProvisionInstance(ctx, tx, nginx, "nginx", nginxRevision)
+	inst, err := s.saasProvisionInstance(ctx, tx, nginx, "", nginxRevision)
 	if err != nil || inst.Config.Int("port") != 80 {
 		return empty, errors.Join(err, api.ErrProvisionPreflight)
 	}

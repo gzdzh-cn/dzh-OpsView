@@ -1,0 +1,156 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"sync"
+
+	"github.com/caddyserver/caddy/v2"
+	"github.com/caddyserver/caddy/v2/caddyconfig/httpcaddyfile"
+	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
+	"golang.org/x/time/rate"
+)
+
+func init() {
+	caddy.RegisterModule(opsviewSiteLimits{})
+	httpcaddyfile.RegisterHandlerDirective("opsview_site_limits", parseOpsviewSiteLimits)
+}
+
+type opsviewSiteLimits struct {
+	Site    string `json:"site"`
+	Total   int    `json:"total"`
+	PerIP   int    `json:"per_ip"`
+	RateKiB int    `json:"rate_kib,omitempty"`
+}
+
+func (opsviewSiteLimits) CaddyModule() caddy.ModuleInfo {
+	return caddy.ModuleInfo{ID: "http.handlers.opsview_site_limits", New: func() caddy.Module { return new(opsviewSiteLimits) }}
+}
+
+func parseOpsviewSiteLimits(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHandler, error) {
+	h.Next()
+	var site string
+	if !h.Args(&site) {
+		return nil, h.ArgErr()
+	}
+	values := h.RemainingArgs()
+	if len(values) != 3 || h.NextBlock(0) {
+		return nil, h.ArgErr()
+	}
+	numbers := [3]int{}
+	for i, value := range values {
+		number, err := strconv.Atoi(value)
+		if err != nil {
+			return nil, h.ArgErr()
+		}
+		numbers[i] = number
+	}
+	return &opsviewSiteLimits{Site: site, Total: numbers[0], PerIP: numbers[1], RateKiB: numbers[2]}, nil
+}
+
+func (h opsviewSiteLimits) Validate() error {
+	if h.Site == "" || h.Total < 1 || h.Total > 1000000 || h.PerIP < 1 || h.PerIP > 100000 ||
+		h.RateKiB < 0 || h.RateKiB > 1048576 {
+		return errors.New("invalid OpsView site limits")
+	}
+	return nil
+}
+
+type opsviewActiveSite struct {
+	total int
+	byIP  map[string]int
+}
+
+var opsviewActive = struct {
+	sync.Mutex
+	sites map[string]*opsviewActiveSite
+}{sites: make(map[string]*opsviewActiveSite)}
+
+// All listeners and both configurations during a reload share the same
+// active-request counters. Caddy supplies RemoteAddr from its connection.
+func (h opsviewSiteLimits) acquire(ip string) bool {
+	opsviewActive.Lock()
+	defer opsviewActive.Unlock()
+	site := opsviewActive.sites[h.Site]
+	if site == nil {
+		site = &opsviewActiveSite{byIP: make(map[string]int)}
+		opsviewActive.sites[h.Site] = site
+	}
+	if site.total >= h.Total || site.byIP[ip] >= h.PerIP {
+		return false
+	}
+	site.total++
+	site.byIP[ip]++
+	return true
+}
+
+func (h opsviewSiteLimits) release(ip string) {
+	opsviewActive.Lock()
+	defer opsviewActive.Unlock()
+	site := opsviewActive.sites[h.Site]
+	site.byIP[ip]--
+	site.total--
+	if site.byIP[ip] == 0 {
+		delete(site.byIP, ip)
+	}
+	if site.total == 0 {
+		delete(opsviewActive.sites, h.Site)
+	}
+}
+
+func (h opsviewSiteLimits) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
+	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		ip = r.RemoteAddr
+	}
+	if !h.acquire(ip) {
+		return caddyhttp.Error(http.StatusTooManyRequests, errors.New("site active request limit reached"))
+	}
+	defer h.release(ip)
+	if h.RateKiB == 0 {
+		return next.ServeHTTP(w, r)
+	}
+	speed := h.RateKiB * 1024
+	paced := &opsviewPacedResponse{
+		ResponseWriterWrapper: &caddyhttp.ResponseWriterWrapper{ResponseWriter: w},
+		context:               r.Context(),
+		limiter:               rate.NewLimiter(rate.Limit(speed), min(16<<10, speed)),
+	}
+	return next.ServeHTTP(paced, r)
+}
+
+type opsviewPacedResponse struct {
+	*caddyhttp.ResponseWriterWrapper
+	context context.Context
+	limiter *rate.Limiter
+}
+
+func (w *opsviewPacedResponse) Write(p []byte) (int, error) {
+	written := 0
+	for len(p) > 0 {
+		size := min(len(p), w.limiter.Burst())
+		if err := w.limiter.WaitN(w.context, size); err != nil {
+			return written, err
+		}
+		n, err := w.ResponseWriter.Write(p[:size])
+		written += n
+		if err != nil {
+			return written, err
+		}
+		if n < size {
+			return written, io.ErrShortWrite
+		}
+		p = p[n:]
+	}
+	return written, nil
+}
+
+func (w *opsviewPacedResponse) ReadFrom(src io.Reader) (int64, error) {
+	// Route large static responses through Write even when the underlying
+	// server supports a direct file-to-socket copy.
+	return io.Copy(struct{ io.Writer }{w}, src)
+}

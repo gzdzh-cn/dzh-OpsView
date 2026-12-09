@@ -535,6 +535,9 @@ func saasRecycleConfig(t saasManagedTarget, marker string) ([]byte, error) {
 	if !logic.Domain.MatchString(t.Domain) || !saasSafeAbs(t.CertDir) || !saasDigest.MatchString(marker) {
 		return nil, errSaaSConflict
 	}
+	if t.Instance.Config.String("software") == "caddy" {
+		return saasCaddyStoppedIngress(t.Domain, filepath.Join(t.CertDir, "cert"), "", "X-OpsView-Recycle", marker, 410), nil
+	}
 	var data []byte
 	for _, port := range []int{80, 443} {
 		tls := ""

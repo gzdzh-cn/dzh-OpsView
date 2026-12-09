@@ -85,8 +85,7 @@ func (e *Engine) saasTargetHandoffDomainRuntime(ctx context.Context, op model.Op
 		return nil, errSaaSConflict
 	}
 	inst, err := e.load(iid)
-	if err != nil || inst.Kind != "instance" || inst.Config.String("software") != "nginx" || inst.Config.String("mode") != "native" ||
-		inst.Config.Int("port") != 80 || inst.Config.Bool("installationIncomplete") || !e.saasNginxAuthRequest(ctx, inst) {
+	if err != nil || !e.saasManagedWebReady(ctx, inst) {
 		return nil, errSaaSConflict
 	}
 	ingressDir := filepath.Join("instances", iid, "conf", "sites")
@@ -350,7 +349,7 @@ func (e *Engine) installTargetDomainRuntime(ctx context.Context, key api.Activat
 	}
 	rev := saasActivated{Revision: key.Request, Manifest: spec.Manifest}
 	dir := filepath.Join(workspacePath, "versions", spec.Manifest)
-	canonical, err := layout.managedHTTPSConfig(dir, registry.Registry.Primary, 80, 443, key.Request, service.socket(), definition,
+	canonical, err := layout.managedWebHTTPSConfig(inst, dir, registry.Registry.Primary, 80, 443, key.Request, service.socket(), definition,
 		primaryDir, ref.Config.Bool("redirectHTTPS"), slices.ContainsFunc(approved, netip.Addr.Is6))
 	if err != nil {
 		return nil, err

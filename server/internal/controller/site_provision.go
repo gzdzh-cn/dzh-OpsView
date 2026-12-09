@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"opsview/internal/logic"
 	"opsview/internal/model"
+	"opsview/internal/preferences"
 	"opsview/internal/security"
 	"path/filepath"
 )
@@ -40,7 +41,7 @@ func (c *Controller) bindSite(r *model.Resource) error {
 	}
 	candidates := []model.Resource{}
 	for _, i := range instances {
-		if i.Config.String("software") == "nginx" && i.Status != "uninstalled" {
+		if model.IsWebServer(i.Config.String("software")) && i.Status != "uninstalled" {
 			candidates = append(candidates, i)
 		}
 	}
@@ -55,11 +56,11 @@ func (c *Controller) bindSite(r *model.Resource) error {
 		}
 	}
 	if len(candidates) != 1 {
-		return errors.New("需要唯一受管 Nginx；请先安装，或合并清理历史多实例")
+		return errors.New("需要唯一受管 Web 入口；请先安装，或合并清理历史多实例")
 	}
 	i := candidates[0]
 	if i.Config.Bool("installationIncomplete") || (i.Status != "ready" && i.Status != "running" && i.Status != "stopped") {
-		return errors.New("Nginx 尚未完成安装，请检查实例")
+		return errors.New("Web 入口尚未完成安装，请检查实例")
 	}
 	if _, err := logic.SiteBindings(r.Config, i.Config.Int("port")); err != nil {
 		return err
@@ -135,6 +136,9 @@ func (c *Controller) createSite(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := c.validate(&site); err != nil {
 		fail(w, 400, err.Error())
+		return
+	}
+	if !c.prepareAutomaticSiteCertificate(w, &site) {
 		return
 	}
 	var db *model.Resource
@@ -258,6 +262,10 @@ func (c *Controller) saveSiteSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
+	if !c.prepareAutomaticSiteCertificate(w, &site) {
+		return
+	}
+
 	task, err := c.App.Store.Enqueue(model.Operation{Name: "site.apply", Resource: site, Params: model.Config{}})
 	if err != nil {
 		fail(w, 409, err.Error())
@@ -265,6 +273,23 @@ func (c *Controller) saveSiteSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	c.App.Store.Audit("site.settings", site.ID, clientIP(r))
 	send(w, 202, model.Config{"taskId": task.ID})
+}
+func (c *Controller) prepareAutomaticSiteCertificate(w http.ResponseWriter, site *model.Resource) bool {
+	if site.Config.String("tlsMode") != "caddy-auto" {
+		return true
+	}
+	instance, err := c.App.Store.Resource(site.Config.String("instanceId"))
+	if err != nil || instance.Kind != "instance" || instance.Config.String("software") != "caddy" {
+		fail(w, 400, "自动 HTTPS 需要 Caddy 入口")
+		return false
+	}
+	email := c.panelPreferences().String("certificateEmail")
+	if !preferences.ValidCertificateEmail(email) || !site.Config.Bool("acceptACMETerms") {
+		fail(w, 400, "启用 Caddy 自动 HTTPS 需要在常用设置填写证书申请邮箱并同意服务条款")
+		return false
+	}
+	site.Config["email"] = email
+	return true
 }
 func isLocalSite(kind string) bool { return kind == "php" || kind == "static" }
 

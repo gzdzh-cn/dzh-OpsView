@@ -62,8 +62,10 @@ func writeReleaseError(w http.ResponseWriter, err error) {
 		status = http.StatusNotFound
 	case errCapacity:
 		status = http.StatusInsufficientStorage
-	case errIncomplete, errOffset, errConflict:
+	case errIncomplete, errOffset, errConflict, errDeltaBaseline:
 		status = http.StatusConflict
+	case errDeltaUnsupported:
+		status = http.StatusUnsupportedMediaType
 	case errDigest:
 		status = http.StatusUnprocessableEntity
 	case errInboxBusy:
@@ -223,8 +225,27 @@ func serveRelease(cfg Config, node string, w http.ResponseWriter, r *http.Reques
 		audit = "verify"
 	case r.Method == http.MethodPut:
 		var m releaseManifest
-		raw, readErr := receiveBytes(w, r, "application/json", maxManifestBytes)
-		if readErr != nil || decodeJSON(raw, &m) != nil {
+		var delta *ReleaseDelta
+		var readErr error
+		if r.Header.Get("Content-Type") == releaseDeltaMedia && !group {
+			var envelope deltaReleaseEnvelope
+			raw, e := receiveBytes(w, r, releaseDeltaMedia, 9<<20)
+			readErr = e
+			if readErr == nil {
+				readErr = decodeJSON(raw, &envelope)
+				if envelope.Delta == nil || envelope.Manifest.ReleaseID != request {
+					readErr = errInput
+				}
+			}
+			m, delta = envelope.Manifest, envelope.Delta
+		} else {
+			var raw []byte
+			raw, readErr = receiveBytes(w, r, "application/json", maxManifestBytes)
+			if readErr == nil {
+				readErr = decodeJSON(raw, &m)
+			}
+		}
+		if readErr != nil {
 			err = errInput
 		} else {
 			if group {
@@ -242,7 +263,11 @@ func serveRelease(cfg Config, node string, w http.ResponseWriter, r *http.Reques
 					return cfg.candidateSlots != nil && lookupErr == nil && slices.Contains(current.Scopes, candidateScope) && authorize()
 				}
 			}
-			result, err = s.begin(key, m, canWrite)
+			if delta == nil {
+				result, err = s.begin(key, m, canWrite)
+			} else {
+				result, err = openDeltaRelease(r.Context(), cfg, node, client, key, m, delta, canWrite)
+			}
 		}
 		audit = "open"
 	case r.Method == http.MethodDelete:
@@ -260,6 +285,13 @@ func serveRelease(cfg Config, node string, w http.ResponseWriter, r *http.Reques
 		s.mu.Unlock()
 	}
 	if err != nil {
+		stage := "upload"
+		if action == "verify" {
+			stage = "verify"
+		}
+		if authorize() {
+			s.recordPublishFault(key, stage, err.Error())
+		}
 		writeReleaseError(w, err)
 		return
 	}
@@ -272,4 +304,36 @@ func serveRelease(cfg Config, node string, w http.ResponseWriter, r *http.Reques
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(result)
+}
+
+func openDeltaRelease(ctx context.Context, cfg Config, node string, client access, key releaseRecord, m releaseManifest, delta *ReleaseDelta, authorize func() bool) (releaseReceipt, error) {
+	backend, ok := cfg.Activation.(releaseDeltaBackend)
+	if !ok || cfg.candidateSlots == nil || !slices.Contains(client.Scopes, candidateScope) {
+		return releaseReceipt{}, errDeltaUnsupported
+	}
+	resource, err := resolveManagedSite(ctx, cfg, node, client, key.Site)
+	if err != nil || resource == "" {
+		return releaseReceipt{}, errDeltaBaseline
+	}
+	out, err := cfg.inbox.beginWithDelta(key, m, delta, authorize)
+	if err != nil || out.State != "receiving" {
+		return out, err
+	}
+	ref := LocalPackage{Node: node, Principal: client.Principal, Site: key.Site, Upload: key.Request, Manifest: out.Manifest}
+	if err := backend.SeedRelease(ctx, ref, resource, delta, cfg.InboxParent); err != nil {
+		if ctx.Err() != nil {
+			return releaseReceipt{}, errInbox
+		}
+		return releaseReceipt{}, errDeltaBaseline
+	}
+	cfg.inbox.mu.Lock()
+	defer cfg.inbox.mu.Unlock()
+	if !authorize() {
+		return releaseReceipt{}, errRevoked
+	}
+	current, err := cfg.inbox.boundRecord(key)
+	if err != nil || current.Manifest != out.Manifest || current.State == "canceled" {
+		return releaseReceipt{}, errConflict
+	}
+	return current.releaseReceipt, nil
 }

@@ -103,12 +103,12 @@ func TestLiveMySQLMessageOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer second.Close()
-	first.captcha = func() (string, string, error) { return "41329", "fixture", nil }
+	first.captcha = func() (string, string, error) { return "4132", "fixture", nil }
 	challenge, err := first.Challenge(ctx, fixtureRevision, fixtureForm, fixtureVisitor, "192.0.2.10")
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := FormSubmission{Token: challenge.Token, Captcha: "41329", Values: map[string][]string{"attr_4": {"张三"}}}
+	input := FormSubmission{Token: challenge.Token, Captcha: "4132", Values: map[string][]string{"attr_4": {"张三"}}}
 	execute(provision, `CREATE TRIGGER unavailable_outbox BEFORE INSERT ON outbox FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'fixture'`)
 	if _, err := first.Submit(ctx, fixtureRevision, fixtureForm, fixtureVisitor, "192.0.2.10", input); err == nil {
 		t.Fatal("accepted a submission without its outbox record")

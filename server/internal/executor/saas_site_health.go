@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -40,7 +41,7 @@ func (e *Engine) saasSiteHealth(ctx context.Context, op model.Operation) (model.
 		return status("drift")
 	}
 	inst, err := e.load(instanceID)
-	if err != nil || inst.Kind != "instance" || inst.Config.String("software") != "nginx" {
+	if err != nil || inst.Kind != "instance" || !model.IsWebServer(inst.Config.String("software")) {
 		return status("unavailable")
 	}
 	root, err := os.OpenRoot(e.Root)
@@ -80,10 +81,27 @@ func (e *Engine) saasSiteHealth(ctx context.Context, op model.Operation) (model.
 	}
 	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if err := probeNginx(probe, inst, raw); err != nil {
+	if err := probeSaaSWebConfig(probe, inst, raw); err != nil {
 		return status("unavailable")
 	}
 	return status("observed")
+}
+
+var (
+	saasCaddyHealth = regexp.MustCompile(`handle /[.]opsview-health-([a-f0-9]{32}) \{`)
+	saasCaddyHost   = regexp.MustCompile(`(?m)^http://([a-z0-9.-]+):([0-9]+) \{`)
+)
+
+func probeSaaSWebConfig(ctx context.Context, inst model.Resource, config []byte) error {
+	if inst.Config.String("software") != "caddy" {
+		return probeNginx(ctx, inst, config)
+	}
+	marker, host := saasCaddyHealth.FindSubmatch(config), saasCaddyHost.FindSubmatch(config)
+	if len(marker) != 2 || len(host) != 3 || string(host[2]) != strconv.Itoa(inst.Config.Int("port")) {
+		return errSaaSConflict
+	}
+	r := model.Resource{Config: model.Config{"domains": string(host[1]), "probeToken": string(marker[1])}}
+	return probeCaddySite(ctx, r, inst)
 }
 
 // Verify that the real local virtual host does not serve a just-prepared site.
@@ -134,7 +152,7 @@ func (e *Engine) observeSaaSPreparedSite(ctx context.Context, op model.Operation
 		return nil, fail
 	}
 	inst, err := e.load(iid)
-	if err != nil || inst.Kind != "instance" || inst.Config.String("software") != "nginx" || inst.Config.String("mode") != "native" {
+	if err != nil || inst.Kind != "instance" || !model.IsWebServer(inst.Config.String("software")) || inst.Config.String("mode") != "native" {
 		return nil, fail
 	}
 	if group != "" {
@@ -173,7 +191,7 @@ func (e *Engine) observeSaaSPreparedSite(ctx context.Context, op model.Operation
 	}
 	verify, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	if err = probeNginx(verify, inst, raw); err != nil {
+	if err = probeSaaSWebConfig(verify, inst, raw); err != nil {
 		return nil, fail
 	}
 	if err = probeSaaSDisabled(verify, inst, r.Config.String("domains")); err != nil {

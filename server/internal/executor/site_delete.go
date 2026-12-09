@@ -250,6 +250,16 @@ func (e *Engine) deleteSite(ctx context.Context, op model.Operation, log func(st
 	if p.Bool("deleteDirectory") && inspection.String("directoryReason") != "" {
 		return nil, errors.New(inspection.String("directoryReason"))
 	}
+	// Preserve legacy certificate material even when deletion precedes the
+	// first scheduled inventory. SaaS preparation material stays site-scoped.
+	if r.Config.Bool("tls") && r.Config.String("tlsMode") != "caddy-auto" &&
+		r.Config.String("certificateId") == "" && r.Config.String("saasPrepareProof") == "" &&
+		r.Config.String("saasPrepareOwner") == "" && r.Config.String("saasManagedRevision") == "" &&
+		r.Config.String("saasCertificateRequest") == "" {
+		if _, err := e.archiveOrdinarySiteCertificate(r); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("现有站点证书未能归档：%w", err)
+		}
+	}
 	rec, exists := e.deletionRecord(r.ID)
 	if !exists {
 		rec = model.Resource{ID: "delete-" + r.ID, Kind: "site-deletion", Name: r.Name, Config: model.Config{"site": r, "phase": "prepared", "legacyUnits": inspection["legacyUnits"], "deleteDirectory": p.Bool("deleteDirectory"), "deleteDatabase": p.Bool("deleteDatabase"), "deleteLogs": p.Bool("deleteLogs"), "startedAt": time.Now().UTC().Format(time.RFC3339Nano)}}
@@ -324,11 +334,6 @@ func (e *Engine) deleteSite(ctx context.Context, op model.Operation, log func(st
 			return inspection.String("directory")
 		}
 		return ""
-	}(), func() string {
-		if p.Bool("deleteLogs") {
-			return base + "/logs"
-		}
-		return ""
 	}()} {
 		if path != "" {
 			if er := e.validateDeletionPath(path); er != nil {
@@ -343,9 +348,12 @@ func (e *Engine) deleteSite(ctx context.Context, op model.Operation, log func(st
 	}
 	conf := filepath.Join(e.Root, "instances", r.Config.String("instanceId"), "conf", "sites", r.ID+".conf")
 	if !rec.Config.Bool("configRemoved") {
-		nginx, er := e.load(r.Config.String("instanceId"))
+		entry, er := e.load(r.Config.String("instanceId"))
 		if er != nil {
 			return result, er
+		}
+		if err := e.archiveCaddySite(ctx, r); err != nil {
+			return result, err
 		}
 		old, er := os.ReadFile(conf)
 		if er != nil && !os.IsNotExist(er) {
@@ -361,20 +369,23 @@ func (e *Engine) deleteSite(ctx context.Context, op model.Operation, log func(st
 			}
 		}
 		if len(old) > 0 || rec.Config.String("oldConfig") != "" {
-			if err = e.nginx(ctx, nginx, log, "-t"); err == nil {
-				if active, probeErr := output(ctx, "systemctl", "is-active", serviceName(nginx)); probeErr == nil && strings.TrimSpace(active) == "active" {
-					err = e.nginx(ctx, nginx, log, "-s", "reload")
-				} else if strings.TrimSpace(active) != "inactive" && strings.TrimSpace(active) != "failed" && nginx.Status != "stopped" {
-					err = e.nginx(ctx, nginx, log, "-s", "reload")
+			if err = e.webConfig(ctx, entry, log, false); err == nil {
+				if active, probeErr := output(ctx, "systemctl", "is-active", serviceName(entry)); probeErr == nil && strings.TrimSpace(active) == "active" {
+					err = e.webConfig(ctx, entry, log, true)
+				} else if strings.TrimSpace(active) != "inactive" && strings.TrimSpace(active) != "failed" && entry.Status != "stopped" {
+					err = e.webConfig(ctx, entry, log, true)
 				}
 			}
 			if err != nil {
 				if restore := rec.Config.String("oldConfig"); restore != "" {
 					_ = security.WriteAtomic(conf, []byte(restore), 0644)
-					_ = e.nginx(context.WithoutCancel(ctx), nginx, log, "-s", "reload")
+					_ = e.webConfig(context.WithoutCancel(ctx), entry, log, true)
 				}
-				return result, fmt.Errorf("Nginx 删除校验失败，已尝试恢复：%w", err)
+				return result, fmt.Errorf("Web 入口删除校验失败，已尝试恢复：%w", err)
 			}
+		}
+		if err := e.releaseCaddyRenewal(r, nil); err != nil {
+			return result, err
 		}
 		rec.Config["configRemoved"] = true
 		if err = save("config-removed"); err != nil {
@@ -458,7 +469,7 @@ func (e *Engine) deleteSite(ctx context.Context, op model.Operation, log func(st
 	for _, entry := range []struct {
 		key, path string
 		enabled   bool
-	}{{"directoryTrash", inspection.String("directory"), p.Bool("deleteDirectory")}, {"logsTrash", base + "/logs", p.Bool("deleteLogs")}} {
+	}{{"directoryTrash", inspection.String("directory"), p.Bool("deleteDirectory")}, {"logsTrash", base + "/logs", p.Bool("deleteLogs")}, {"webLogsTrash", base + "/web-logs", p.Bool("deleteLogs")}} {
 		if !entry.enabled || rec.Config.String(entry.key) != "" {
 			continue
 		}
@@ -508,7 +519,7 @@ func (e *Engine) deleteSite(ctx context.Context, op model.Operation, log func(st
 	if err = save("completed"); err != nil {
 		return result, err
 	}
-	result["steps"] = model.Config{"phase": "completed", "directoryTrash": rec.Config.String("directoryTrash"), "logsTrash": rec.Config.String("logsTrash"), "databaseRecycled": rec.Config.Bool("databaseRecycled")}
+	result["steps"] = model.Config{"phase": "completed", "directoryTrash": rec.Config.String("directoryTrash"), "logsTrash": rec.Config.String("logsTrash"), "webLogsTrash": rec.Config.String("webLogsTrash"), "databaseRecycled": rec.Config.Bool("databaseRecycled")}
 	// Never return the encrypted recovery record's credentials or raw config.
 	return result, nil
 }

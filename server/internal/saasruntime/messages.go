@@ -214,9 +214,11 @@ func (s *MessageStore) chargeChallenge(ctx context.Context, tx *sql.Tx, ip strin
 }
 
 type FormChallenge struct {
-	Token   string `json:"token"`
-	Captcha string `json:"captcha"`
-	Expires int64  `json:"expires_at"`
+	Token           string `json:"token"`
+	Captcha         string `json:"captcha"`
+	Expires         int64  `json:"expires_at"`
+	CaptchaLength   int    `json:"captcha_length,omitempty"`
+	CaptchaRequired bool   `json:"captcha_required"`
 }
 
 type FormSubmission struct {
@@ -315,20 +317,25 @@ func (s *MessageStore) Challenge(ctx context.Context, revision string, f FormDef
 	if err != nil {
 		return FormChallenge{}, err
 	}
-	answer, image, err := s.captcha()
-	if err != nil {
-		return FormChallenge{}, err
+	result := FormChallenge{Token: challenge, Expires: now + 300, CaptchaRequired: !f.CaptchaOptional}
+	answerHash := ""
+	if result.CaptchaRequired {
+		answer, image, err := s.captcha()
+		if err != nil {
+			return FormChallenge{}, err
+		}
+		result.Captcha, result.CaptchaLength = image, len(answer)
+		answerHash = hash([]byte(challenge + ":" + answer))
 	}
-	expires := now + 300
 	_, err = tx.ExecContext(ctx, `INSERT INTO challenges(token,revision,form,definition,visitor,ip,answer,expires)
- VALUES (?,?,?,?,?,?,?,?)`, hash([]byte(challenge)), revision, f.Key(), definition, browser, address, hash([]byte(challenge+":"+answer)), expires)
+ VALUES (?,?,?,?,?,?,?,?)`, hash([]byte(challenge)), revision, f.Key(), definition, browser, address, answerHash, result.Expires)
 	if err != nil {
 		return FormChallenge{}, err
 	}
 	if err = tx.Commit(); err != nil {
 		return FormChallenge{}, err
 	}
-	return FormChallenge{Token: challenge, Captcha: image, Expires: expires}, nil
+	return result, nil
 }
 
 type challengeRecord struct {
@@ -395,7 +402,7 @@ func (s *MessageStore) Submit(ctx context.Context, revision string, f FormDefini
 	if now >= r.expires || r.attempts >= 5 {
 		return FormResult{}, formFault(422, "FORM_TOKEN", "验证码已失效，请重新获取")
 	}
-	if answer := hash([]byte(in.Token + ":" + strings.TrimSpace(in.Captcha))); subtle.ConstantTimeCompare([]byte(answer), []byte(r.answer)) != 1 {
+	if answer := hash([]byte(in.Token + ":" + strings.TrimSpace(in.Captcha))); !f.CaptchaOptional && subtle.ConstantTimeCompare([]byte(answer), []byte(r.answer)) != 1 {
 		if _, err = tx.ExecContext(ctx, "UPDATE challenges SET attempts=attempts+1 WHERE token=?", hash([]byte(in.Token))); err != nil {
 			return FormResult{}, err
 		}

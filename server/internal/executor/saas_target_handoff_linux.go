@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"opsview/internal/logic"
+	"opsview/internal/model"
 	"opsview/internal/saasintegration"
 	"opsview/internal/saasruntime"
 	"opsview/internal/security"
@@ -110,7 +111,7 @@ func (e *Engine) verifySaaSTargetPrepared(ctx context.Context, q SaaSTargetHando
 		return errSaaSConflict
 	}
 	nginx, err := e.load(iid)
-	if err != nil || nginx.Kind != "instance" || nginx.Config.String("software") != "nginx" ||
+	if err != nil || nginx.Kind != "instance" || !model.IsWebServer(nginx.Config.String("software")) ||
 		nginx.Config.String("mode") != "native" || nginx.Config.Int("port") != 80 || nginx.Config.Bool("installationIncomplete") {
 		return errSaaSConflict
 	}
@@ -135,7 +136,7 @@ func (e *Engine) verifySaaSTargetPrepared(ctx context.Context, q SaaSTargetHando
 	}
 	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := probeNginx(probe, nginx, raw); err != nil {
+	if err := probeSaaSWebConfig(probe, nginx, raw); err != nil {
 		return errSaaSConflict
 	}
 	if err := probeSaaSDisabled(probe, nginx, domain); err != nil || !q.IsMySQL() {

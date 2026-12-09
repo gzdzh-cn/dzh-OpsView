@@ -30,12 +30,14 @@ const diffVisible = ref(false),
     source: 'values',
   })
 const versionMethod = ref('binary')
-const nginxVersions = computed(() =>
+const webVersions = computed(() =>
   panel.catalog.filter(
-    (v) => v.software === 'nginx' && v.version !== props.resource?.config.version,
+    (v) =>
+      v.software === props.resource?.config.software &&
+      v.version !== props.resource?.config.version,
   ),
 )
-const versionEntry = computed(() => nginxVersions.value.find((v) => v.id === targetVersion.value))
+const versionEntry = computed(() => webVersions.value.find((v) => v.id === targetVersion.value))
 const targetVersion = ref(''),
   scopeSite = ref(''),
   session = ref<Config>({ handler: 'files' }),
@@ -141,6 +143,12 @@ const menus = computed(
   () =>
     (
       ({
+        caddy: [
+          ['status', '运行状态'],
+          ['config', '配置文件'],
+          ['logs', '运行日志'],
+          ['version', '版本迁移'],
+        ],
         nginx: [
           ['service', '服务'],
           ['config', '配置文件'],
@@ -401,8 +409,8 @@ function params(source: 'text' | 'values') {
 async function switchVersion() {
   try {
     await ElMessageBox.confirm(
-      '将校验全部站点，在维护窗口切换 Nginx 入口。失败恢复原版本，业务文件保留。',
-      '切换 Nginx 版本',
+      '将校验全部站点，在维护窗口更换入口版本。失败时恢复原版本。',
+      '更换 Web 服务版本',
       { confirmButtonText: '确认切换', cancelButtonText: '取消' },
     )
     await submit('switch-version', {
@@ -760,7 +768,7 @@ const documentGlobal = window.document
         </template>
         <template v-else-if="page === 'version'">
           <h3>版本迁移</h3>
-          <template v-if="sw === 'nginx'">
+          <template v-if="['nginx', 'caddy'].includes(sw)">
             <el-form label-width="100px">
               <el-form-item label="目标版本">
                 <el-select
@@ -771,10 +779,12 @@ const documentGlobal = window.document
                   "
                 >
                   <el-option
-                    v-for="v in nginxVersions"
+                    v-for="v in webVersions"
                     :key="v.id"
                     :value="v.id"
-                    :label="v.version"
+                    :label="
+                      v.recipeRevision ? v.version + ' · OpsView r' + v.recipeRevision : v.version
+                    "
                     :disabled="!!v.disabledReason"
                   />
                 </el-select>
@@ -805,12 +815,12 @@ const documentGlobal = window.document
           </template>
           <p class="form-help">
             {{
-              sw === 'nginx'
+              ['nginx', 'caddy'].includes(sw)
                 ? '仅替换当前实例的运行程序，站点、证书和实例关联保持不变。'
                 : '数据库通过数据库页面迁移至新实例并验证，源实例和数据保留。'
             }}
           </p>
-          <DialogActions v-if="sw !== 'nginx'">
+          <DialogActions v-if="!['nginx', 'caddy'].includes(sw)">
             <el-button
               @click="
                 () => {

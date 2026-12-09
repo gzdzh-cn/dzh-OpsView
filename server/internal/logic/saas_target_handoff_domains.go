@@ -24,7 +24,7 @@ func (b *SaaSProvision) ReserveHandoffDomains(ctx context.Context, key api.Activ
 		return api.ErrActivationDenied
 	}
 	nginx, err := b.Store.ResourceContext(ctx, fresh.Nginx)
-	if err != nil || nginx.Kind != "instance" || nginx.Config.String("software") != "nginx" || nginx.Revision != fresh.NginxRevision {
+	if err != nil || nginx.Kind != "instance" || !model.IsWebServer(nginx.Config.String("software")) || nginx.Revision != fresh.NginxRevision {
 		return api.ErrProvisionPreflight
 	}
 	out, err := b.Executor.Execute(ctx, model.Operation{Name: "instance.saas-verify-target-domain-admission", Resource: nginx,

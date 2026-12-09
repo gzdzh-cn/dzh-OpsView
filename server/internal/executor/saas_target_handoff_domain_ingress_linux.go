@@ -98,6 +98,9 @@ func (e *Engine) saasTargetHandoffDomainIngressLocked(ctx context.Context, op mo
 			challenge = acme
 		}
 		part, err := saasRenderStoppedDomainIngress(m.Domain, certDir, challenge, marker(m.Domain), ipv6)
+		if err == nil && base.Instance.Config.String("software") == "caddy" {
+			part = saasCaddyStoppedIngress(m.Domain, certDir, challenge, saasStoppedIngressHeader, marker(m.Domain), 403)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -141,7 +144,7 @@ func (e *Engine) saasTargetHandoffDomainIngressLocked(ctx context.Context, op mo
 		return nil
 	}
 	probeOld := func(ctx context.Context, raw []byte) error {
-		if err := probeNginx(ctx, base.Instance, raw); err != nil {
+		if err := probeSaaSWebConfig(ctx, base.Instance, raw); err != nil {
 			return err
 		}
 		return probeSaaSDisabled(ctx, base.Instance, base.Admission.Domains.Primary)
@@ -222,10 +225,10 @@ func (e *Engine) saasTargetHandoffDomainIngressLocked(ctx context.Context, op mo
 	}
 
 	reload := func(ctx context.Context) error {
-		if err := e.nginx(ctx, base.Instance, func(string) {}, "-t"); err != nil {
+		if err := e.webConfig(ctx, base.Instance, func(string) {}, false); err != nil {
 			return err
 		}
-		return e.nginx(ctx, base.Instance, func(string) {}, "-s", "reload")
+		return e.webConfig(ctx, base.Instance, func(string) {}, true)
 	}
 	restore := func() error {
 		bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), 22*time.Second)
@@ -246,7 +249,7 @@ func (e *Engine) saasTargetHandoffDomainIngressLocked(ctx context.Context, op mo
 		if err := reload(bound); err != nil {
 			return err
 		}
-		if err := e.saasDrainReclaimNginx(bound, base.Instance, []string{marker(base.Admission.Domains.Primary)}); err != nil {
+		if err := e.saasDrainReclaimWeb(bound, base.Instance, []string{marker(base.Admission.Domains.Primary)}); err != nil {
 			return err
 		}
 		if err := probeOld(bound, before); err != nil {

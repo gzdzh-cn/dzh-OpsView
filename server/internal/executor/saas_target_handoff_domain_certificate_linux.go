@@ -59,7 +59,7 @@ func (e *Engine) saasStageTargetHandoffDomainCertificate(ctx context.Context, op
 		cfg, err := saasRead(ingress, ref.ID+".conf", 1<<20)
 		if keyErr != nil || currentProof.String("verified_admission_sha256") != digest || err != nil ||
 			stored.Config.String("configHash") != saasHash(cfg) ||
-			probeNginx(check, inst, cfg) != nil || probeSaaSDisabled(check, inst, admission.Domains.Primary) != nil {
+			probeSaaSWebConfig(check, inst, cfg) != nil || probeSaaSDisabled(check, inst, admission.Domains.Primary) != nil {
 			return errSaaSConflict
 		}
 		return check.Err()
@@ -100,7 +100,7 @@ func (e *Engine) saasStageTargetHandoffDomainCertificate(ctx context.Context, op
 		return nil, err
 	}
 	if !primary {
-		conf, err = saasDomainChallengeConfig(spec, challengeDir, slices.ContainsFunc(approved, netip.Addr.Is6))
+		conf, err = saasDomainChallengeConfig(inst, spec, challengeDir, slices.ContainsFunc(approved, netip.Addr.Is6))
 		if err != nil {
 			return nil, err
 		}
@@ -172,7 +172,7 @@ func (e *Engine) saasTargetHandoffCertificateBase(ctx context.Context, op model.
 		return saasTargetDomainCertificateBase{}, errSaaSConflict
 	}
 	inst, err := e.load(iid)
-	if err != nil || inst.Kind != "instance" || inst.Config.String("software") != "nginx" ||
+	if err != nil || inst.Kind != "instance" || !model.IsWebServer(inst.Config.String("software")) ||
 		inst.Config.String("mode") != "native" || inst.Config.Int("port") != 80 || inst.Config.Bool("installationIncomplete") {
 		return saasTargetDomainCertificateBase{}, errSaaSConflict
 	}

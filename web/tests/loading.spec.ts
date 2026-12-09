@@ -90,7 +90,7 @@ test('same-route login immediately shows loading, never missing Nginx, without a
     const state = { missing: false, firstFrameBusy: false, seen: false }
     ;(window as any).__loginLoading = state
     const observer = new MutationObserver(() => {
-      if (document.querySelector('.nginx-required')) state.missing = true
+      if (document.querySelector('.web-entry-required')) state.missing = true
       const main = document.querySelector('main[aria-label="网站"]')
       if (main && !state.seen) {
         state.seen = true
@@ -175,7 +175,7 @@ test('all cold menus show a local spinner with stable navigation on slow interfa
       ).toBeVisible()
       await expect(
         page.locator(
-          '.nginx-required, .engine-message, .page-content .el-empty, .page-content .el-table__empty-text',
+          '.web-entry-required, .engine-message, .page-content .el-empty, .page-content .el-table__empty-text',
         ),
       ).toHaveCount(0)
       if (url === '/files')
@@ -207,11 +207,11 @@ test('cold resource failure offers retry before a genuine empty result can show 
   await page.goto('/sites')
   const error = page.locator('.page-alert').filter({ hasText: '资源读取暂不可用' })
   await expect(error).toBeVisible()
-  await expect(page.locator('.nginx-required')).toHaveCount(0)
+  await expect(page.locator('.web-entry-required')).toHaveCount(0)
   await expect(page.locator('.page-content .loading-content[aria-busy="true"]')).toHaveCount(0)
   fail = false
   await error.getByRole('button', { name: '重试', exact: true }).click()
-  await expect(page.locator('.nginx-required')).toBeVisible()
+  await expect(page.locator('.web-entry-required')).toBeVisible()
 })
 
 test('cold settings errors never display default values and allow a successful retry', async ({
@@ -253,7 +253,7 @@ test('warm menu switches retain content and background resource failures never s
   await expect(
     page.getByRole('button', { name: 'loading.example.test', exact: true }),
   ).toBeVisible()
-  await expect(page.locator('.nginx-required')).toHaveCount(0)
+  await expect(page.locator('.web-entry-required')).toHaveCount(0)
 })
 
 for (const theme of ['light', 'dark']) {

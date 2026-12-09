@@ -804,3 +804,10 @@ rc.26 标签固定在 `1bc7ca8`，仅比上述提交补充建站目录文档。�
 [常规检查](https://github.com/gzdzh-cn/dzh-OpsView/actions/runs/44891183781)、[候选包](https://github.com/gzdzh-cn/dzh-OpsView/actions/runs/44890227698)及[发布](https://github.com/gzdzh-cn/dzh-OpsView/actions/runs/44891183783)全部通过。发布检查包含 73 项浏览器、实际包复测、公开安装更新、真实 SQL/Redis 与四系统网络回归。产品标签固定在 `2d4749d`；CI 准备和隔离数据库夹具的后续修正不改变产品代码。
 
 线上先备份并独立恢复校验，随后更新至 rc.31；面板/执行器 active，原站点 HTTP 200，静态资源及登录页正常。管理员、主密钥、资源和受管配置未变；仅验证菜单显示及 0 退出，不执行线上卸载。备份、回退位置及具体范围见 [卸载说明](uninstall.md)与[发布说明](releases/v0.1.3-rc.31.md)。
+
+## 2026-12-09 Caddy、SSL 管理与概览监控
+
+- Caddy 2.11.9-opsview.3、2.10.2-opsview.5、2.9.1-opsview.5 在 Ubuntu 22.04、24.04 和 Debian 12、13 的 Linux amd64 虚拟机完成 24 项原生安装验收。每组覆盖编译安装、独立干净系统上的极速安装、真实 systemd、HTTP/HTTPS、重载、卸载、互斥并发及版本切换与回退。部分编译使用预热的 Go 依赖缓存。归档和切换包的 SHA-256 已核对。[双阶段验收记录](releases/v0.1.6-caddy-native-acceptance.json)
+- 隔离 ACME 完成 HTTP-01、手动 DNS-01、真实阿里云 DNS 和 DNSPod 自动 DNS-01。两家云 DNS 分别完成普通和通配符域名的签发及续期，并向各自的权威服务器核对测试 TXT 清理。证书库覆盖 Caddy 自动签发、续期及归档、Nginx 与 Caddy 双向复用、续期部分部署失败后保留旧证书并重试、旧证书盘点和私钥隔离。
+- SaaS 双向跨引擎发布和交接通过真实入口及访客留言验证。两端 Go 测试与前端生产构建通过。面板回归包括 IP 首装 HTTP、证书管理、浏览器标签及桌面与移动布局。概览 API 使用 Linux 实际流量与磁盘读写验证计数器采样。
+- 三个版本的编译安装已在上述四个系统的市场目录中开放。12 个极速包已通过本地发布目录生成校验，正式市场下载待发行归档具有固定地址后启用。

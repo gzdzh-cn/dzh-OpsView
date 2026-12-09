@@ -351,7 +351,10 @@ func (e *Engine) saasRunSecondaryChange(ctx context.Context, op model.Operation,
 			return err
 		}
 		if removed != "" && spec.Previous != spec.Domain {
-			return e.saasDrainReclaimNginx(ctx, instance, []string{"server_name " + removed + ";"})
+			if instance.Config.String("software") == "caddy" {
+				return e.saasDrainReclaimWeb(ctx, instance, []string{removed})
+			}
+			return e.saasDrainReclaimWeb(ctx, instance, []string{"server_name " + removed + ";"})
 		}
 		return nil
 	}

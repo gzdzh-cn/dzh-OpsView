@@ -13,13 +13,15 @@ for attempt in $(seq 1 40); do
 done
 [ "$state" = running ] || [ "$state" = degraded ] || { docker logs "$container_name"; exit 1; }
 set +e
-docker exec -e GITHUB_ACTIONS=true -e "OPSVIEW_PACKAGE_MODE=$PACKAGE_MODE" -e "OPSVIEW_NATIVE_ENTRY=$NATIVE_ENTRY" -e OPSVIEW_NATIVE_OUTPUT=/output "$container_name" /native-smoke.test -test.run '^TestFastPackageAcceptance$' -test.v -test.timeout=85m 2>&1 | tee dist/native-acceptance.log
+docker exec -e GITHUB_ACTIONS=true -e "OPSVIEW_PACKAGE_MODE=$PACKAGE_MODE" -e "OPSVIEW_NATIVE_ENTRY=$NATIVE_ENTRY" -e OPSVIEW_NATIVE_OUTPUT=/output "$container_name" /native-smoke.test -test.run '^TestFastPackageAcceptance$' -test.v -test.timeout=85m 2>&1 | tee "dist/native-acceptance-${PACKAGE_MODE}.log"
 result=${PIPESTATUS[0]}
 set -e
+cp "dist/native-acceptance-${PACKAGE_MODE}.log" dist/native-acceptance.log
 if [ "$result" -ne 0 ]; then
   python3 - <<'REPORT'
+import os
 import pathlib
-text='\n'.join(pathlib.Path('dist/native-acceptance.log').read_text(errors='replace').splitlines()[-14:])[-3000:]
+text='\n'.join(pathlib.Path('dist/native-acceptance-' + os.environ['PACKAGE_MODE'] + '.log').read_text(errors='replace').splitlines()[-14:])[-3000:]
 text=text.replace('%','%25').replace('\r','%0D').replace('\n','%0A')
 print(f'::error title=Native acceptance failed::{text}')
 REPORT

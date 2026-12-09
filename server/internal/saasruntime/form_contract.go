@@ -20,14 +20,15 @@ var identifierLanguage = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
 // FormDefinition is captured with the release, never reconstructed from draft
 // fields during a visitor request. It contains no submission, token or secret.
 type FormDefinition struct {
-	TypeID       int64       `json:"type_id"`
-	Kind         int         `json:"form_type"`
-	Language     string      `json:"lang"`
-	Name         string      `json:"name"`
-	Review       bool        `json:"review"`
-	Interval     int         `json:"interval"`
-	ForeignPhone bool        `json:"foreign_phone"`
-	Fields       []FormField `json:"fields"`
+	TypeID          int64       `json:"type_id"`
+	Kind            int         `json:"form_type"`
+	Language        string      `json:"lang"`
+	Name            string      `json:"name"`
+	Review          bool        `json:"review"`
+	Interval        int         `json:"interval"`
+	ForeignPhone    bool        `json:"foreign_phone"`
+	CaptchaOptional bool        `json:"captcha_optional,omitempty"`
+	Fields          []FormField `json:"fields"`
 }
 type FormField struct {
 	ID       int64  `json:"attr_id"`

@@ -85,14 +85,18 @@ func verifySaaSLifecycleState(t *testing.T, ctx context.Context, path string, st
 func installSaaSLifecycleNeighbor(t *testing.T, ctx context.Context, e *Engine, inst model.Resource) string {
 	t.Helper()
 	sibling := filepath.Join(e.Root, "instances", inst.ID, "conf", "sites", "neighbor-fixture.conf")
-	if err := os.WriteFile(sibling, []byte("server { listen 80; server_name neighbor.opsview.invalid; return 200 'neighbor unchanged'; }\n"), 0644); err != nil {
+	config := "server { listen 80; server_name neighbor.opsview.invalid; return 200 'neighbor unchanged'; }\n"
+	if inst.Config.String("software") == "caddy" {
+		config = "http://neighbor.opsview.invalid {\n respond \"neighbor unchanged\" 200\n}\n"
+	}
+	if err := os.WriteFile(sibling, []byte(config), 0644); err != nil {
 		t.Fatal(err)
 	}
 	report := func(line string) { t.Log(line) }
-	if err := e.nginx(ctx, inst, report, "-t"); err != nil {
+	if err := e.webConfig(ctx, inst, report, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.nginx(ctx, inst, report, "-s", "reload"); err != nil {
+	if err := e.webConfig(ctx, inst, report, true); err != nil {
 		t.Fatal(err)
 	}
 	return sibling
@@ -126,7 +130,7 @@ func checkSaaSSiteLifecycleFixture(t *testing.T, ctx context.Context, e *Engine,
 			return nil
 		})
 		if err != nil {
-			t.Fatalf("another site's Nginx entry did not survive: %v", err)
+			t.Fatalf("another site's web entry did not survive: %v", err)
 		}
 	}
 	neighbor()

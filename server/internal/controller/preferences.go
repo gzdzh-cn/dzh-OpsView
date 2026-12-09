@@ -173,6 +173,9 @@ func (c *Controller) preferenceGroup(w http.ResponseWriter, r *http.Request) {
 		result["confirmSeconds"] = 120
 	}
 	c.App.ReloadSchedules()
+	if group == "panel" && b.Patch["certificateEmail"] != nil {
+		c.App.QueueCaddyCertificateContactUpdate()
+	}
 	send(w, 200, result)
 }
 func (c *Controller) publicPreferences(w http.ResponseWriter, r *http.Request) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"opsview/internal/catalog"
+	"opsview/internal/logic"
 	"opsview/internal/model"
 	"opsview/internal/security"
 	"os"
@@ -101,13 +102,14 @@ func (e *Engine) recoverNginxReplacements(ctx context.Context) error {
 	}
 	return nil
 }
-func (e *Engine) replaceNginx(ctx context.Context, r model.Resource, p model.Config, log func(string)) (result model.Config, retErr error) {
-	if r.Config.String("software") != "nginx" || r.Config.String("mode") != "native" {
-		return nil, errors.New("仅支持受管原生 Nginx")
+func (e *Engine) replaceWebServer(ctx context.Context, r model.Resource, p model.Config, log func(string)) (result model.Config, retErr error) {
+	engine := r.Config.String("software")
+	if !model.IsWebServer(engine) || r.Config.String("mode") != "native" {
+		return nil, errors.New("仅支持受管原生 Web 服务")
 	}
 	count := 0
 	for _, i := range e.states() {
-		if i.Kind == "instance" && i.Config.String("software") == "nginx" {
+		if i.Kind == "instance" && model.IsWebServer(i.Config.String("software")) {
 			count++
 		}
 	}
@@ -115,8 +117,8 @@ func (e *Engine) replaceNginx(ctx context.Context, r model.Resource, p model.Con
 		return nil, errors.New("存在历史多实例，请先合并清理后更换版本")
 	}
 	entry, ok := e.catalogEntry(p.String("catalogId"))
-	if !ok || entry.Software != "nginx" || entry.Version == r.Config.String("version") {
-		return nil, errors.New("请选择已验证的其他 Nginx 版本")
+	if !ok || entry.Software != engine || entry.Version == r.Config.String("version") {
+		return nil, errors.New("请选择同一 Web 服务的其他已验证版本")
 	}
 	if !p.Bool("maintenanceConfirmed") {
 		return nil, errors.New("请确认短暂维护窗口")
@@ -152,15 +154,10 @@ func (e *Engine) replaceNginx(ctx context.Context, r model.Resource, p model.Con
 		return nil, err
 	}
 	// Builder needs ancestor traversal, but cannot read recovery metadata or old binaries.
-	buildBase := filepath.Join(e.Root, "instances", "nginx-stage-"+security.ID())
-	if err := os.MkdirAll(buildBase, 0711); err != nil {
-		return nil, err
-	}
+	buildBase := filepath.Join(e.Root, "instances", engine+"-stage-"+security.ID())
 	defer os.RemoveAll(buildBase)
-	for _, sub := range []string{"runtime", "data", "logs", "conf"} {
-		if err := os.MkdirAll(filepath.Join(buildBase, sub), 0755); err != nil {
-			return nil, err
-		}
+	if err := prepareInstanceLayout(buildBase); err != nil {
+		return nil, err
 	}
 	candidate := r
 	candidate.Config = cloneConfig(r.Config)
@@ -172,6 +169,8 @@ func (e *Engine) replaceNginx(ctx context.Context, r model.Resource, p model.Con
 	var err error
 	if method == "binary" {
 		err = e.installPrecompiled(ctx, candidate, entry, buildBase, log)
+	} else if engine == "caddy" {
+		err = e.buildCaddy(ctx, candidate, entry, buildBase, log)
 	} else {
 		err = e.installSource(ctx, candidate, entry, buildBase, log)
 	}
@@ -180,13 +179,18 @@ func (e *Engine) replaceNginx(ctx context.Context, r model.Resource, p model.Con
 	}
 	delete(candidate.Config, "stageRuntime")
 	log("2/4 使用目标程序校验全部站点与模块")
-	if _, err = output(ctx, buildBase+"/runtime/sbin/nginx", "-t", "-p", base+"/runtime/", "-c", base+"/conf/nginx.conf"); err != nil {
+	if engine == "caddy" {
+		err = e.caddyCommand(ctx, candidate, buildBase+"/runtime/bin/caddy", base+"/conf/Caddyfile", log, "validate")
+	} else {
+		_, err = output(ctx, buildBase+"/runtime/sbin/nginx", "-t", "-p", base+"/runtime/", "-c", base+"/conf/nginx.conf")
+	}
+	if err != nil {
 		return nil, errors.New("目标版本不支持现有站点或模块，原服务未改动")
 	}
 	active, activeErr := output(ctx, "systemctl", "is-active", serviceName(r))
 	if strings.TrimSpace(active) != "active" {
 		if activeErr != nil && strings.TrimSpace(active) != "inactive" && strings.TrimSpace(active) != "failed" {
-			return nil, errors.New("无法确认 Nginx 运行状态")
+			return nil, errors.New("无法确认 Web 服务运行状态")
 		}
 		r.Status = "stopped"
 	} else {
@@ -220,7 +224,7 @@ func (e *Engine) replaceNginx(ctx context.Context, r model.Resource, p model.Con
 	if err = os.Rename(buildBase+"/runtime", base+"/runtime"); err != nil {
 		return nil, err
 	}
-	if err = e.nginx(ctx, candidate, log, "-t"); err != nil {
+	if err = e.webConfig(ctx, candidate, log, false); err != nil {
 		return nil, err
 	}
 	if r.Status != "stopped" {
@@ -230,20 +234,38 @@ func (e *Engine) replaceNginx(ctx context.Context, r model.Resource, p model.Con
 		if err = e.softwareHealth(ctx, candidate); err != nil {
 			return nil, err
 		}
+		if engine == "caddy" {
+			check, cancel := context.WithTimeout(ctx, siteReloadTimeout)
+			err = probeCaddyRuntime(check, candidate)
+			cancel()
+			if err != nil {
+				return nil, err
+			}
+		}
 		for _, site := range e.states() {
 			if site.Kind == "site" && site.Config.String("instanceId") == r.ID {
 				b, er := os.ReadFile(filepath.Join(base, "conf", "sites", site.ID+".conf"))
 				if er != nil {
 					return nil, er
 				}
-				if er = probeNginx(ctx, candidate, b); er != nil {
+				if engine == "caddy" {
+					er = probeCaddySite(ctx, site, candidate)
+				} else {
+					er = probeNginx(ctx, candidate, b)
+				}
+				if er != nil {
 					return nil, er
+				}
+				if fingerprint := site.Config.String("certificateFingerprint"); engine == "caddy" && site.Config.Bool("tls") && fingerprint != "" {
+					if err := probeLibraryCertificate(ctx, logic.SiteDomainNames(site.Config), fingerprint); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}
 	}
 	log("4/4 验证完成，保留旧运行包用于恢复")
-	candidate.Name = "nginx-" + entry.Version
+	candidate.Name = engine + "-" + entry.Version
 	if err = e.save(candidate); err != nil {
 		return nil, err
 	}
@@ -255,13 +277,13 @@ func (e *Engine) replaceNginx(ctx context.Context, r model.Resource, p model.Con
 }
 
 // Startup reconciliation reports only version identity, never arbitrary stored configuration.
-func (e *Engine) nginxVersionIdentity(r model.Resource) (model.Config, error) {
+func (e *Engine) webVersionIdentity(r model.Resource) (model.Config, error) {
 	stored, err := e.load(r.ID)
 	if err != nil {
 		return nil, err
 	}
-	if stored.Kind != "instance" || stored.Config.String("software") != "nginx" {
-		return nil, errors.New("不是 Nginx 实例")
+	if stored.Kind != "instance" || !model.IsWebServer(stored.Config.String("software")) {
+		return nil, errors.New("不是受管 Web 服务实例")
 	}
 	return model.Config{"version": stored.Config.String("version"), "catalogId": stored.Config.String("catalogId"), "installMethod": stored.Config.String("installMethod")}, nil
 }

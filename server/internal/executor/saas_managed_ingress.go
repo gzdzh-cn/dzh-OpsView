@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"opsview/internal/logic"
+	"opsview/internal/model"
 	"opsview/internal/saasruntime"
 )
 
@@ -24,6 +25,14 @@ type saasManagedIngress struct {
 // the TLS variant and separately proves DNS, certificate and live ingress.
 func (l saasLayout) managedHTTPConfig(base, host string, port int, revision, runtimeSocket string, def saasruntime.Definition) ([]byte, error) {
 	return l.managedConfig(base, host, port, 80, revision, runtimeSocket, def, "", false)
+}
+
+func (l saasLayout) managedWebHTTPSConfig(inst model.Resource, base, host string, httpPort, tlsPort int, revision, runtimeSocket string, def saasruntime.Definition, certDir string, redirect, ipv6 bool) ([]byte, error) {
+	if inst.Config.String("software") == "caddy" {
+		config, err := l.managedCaddyHTTPSConfig(host, httpPort, tlsPort, revision, runtimeSocket, def, certDir, redirect)
+		return saasCaddyMirrorTLS(config, filepath.Join(certDir, "cert")), err
+	}
+	return l.managedHTTPSConfig(base, host, httpPort, tlsPort, revision, runtimeSocket, def, certDir, redirect, ipv6)
 }
 
 // certDir is the executor-owned base for the site resource. HTTP-01 uses only

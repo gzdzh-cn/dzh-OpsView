@@ -66,7 +66,7 @@ const panel = usePanel(),
   twoFactor = ref({ password: '', code: '' }),
   secret = ref(''),
   cert = ref({ certificate: '', privateKey: '' }),
-  acme = ref({ host: '', email: '', acceptTerms: false }),
+  acme = ref({ host: '', acceptTerms: false }),
   username = ref({ username: '', password: '', code: '' })
 type Field = {
   key: string
@@ -95,6 +95,12 @@ async function updateRegions() {
   }
 }
 const fields: Field[] = [
+  {
+    key: 'certificateEmail',
+    label: '证书申请邮箱',
+    group: 'panel',
+    help: '用于面板和网站申请及续期证书',
+  },
   {
     key: 'siteDirectory',
     label: '默认建站目录',
@@ -944,14 +950,16 @@ onMounted(() => {
                   <el-form-item label="域名 / 公网 IP">
                     <el-input v-model="acme.host" />
                   </el-form-item>
-                  <el-form-item label="联系邮箱"><el-input v-model="acme.email" /></el-form-item>
+                  <el-form-item label="联系邮箱">
+                    {{ settings.certificateEmail || '请先在常用设置填写证书申请邮箱' }}
+                  </el-form-item>
                   <el-form-item label="服务条款">
                     <el-checkbox v-model="acme.acceptTerms">
                       同意 Let's Encrypt 服务条款
                     </el-checkbox>
                   </el-form-item>
                 </el-form>
-                <el-button @click="issue">申请 / 续期</el-button>
+                <el-button :disabled="!settings.certificateEmail" @click="issue">申请 / 续期</el-button>
                 <el-divider />
                 <el-form label-position="top">
                   <el-form-item label="PEM 证书链">

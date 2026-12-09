@@ -6,8 +6,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -15,17 +17,21 @@ import (
 	"github.com/go-acme/lego/v4/certcrypto"
 	"github.com/go-acme/lego/v4/certificate"
 	"github.com/go-acme/lego/v4/challenge"
+	"github.com/go-acme/lego/v4/challenge/dns01"
 	"github.com/go-acme/lego/v4/lego"
 	"github.com/go-acme/lego/v4/registration"
 	"net"
 	"net/http"
+	"opsview/internal/dao"
 	"opsview/internal/logic"
 	"opsview/internal/model"
+	"opsview/internal/preferences"
 	"opsview/internal/saasintegration"
 	"opsview/internal/security"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -88,12 +94,19 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 	if _, err := logic.SiteBindings(r.Config, inst.Config.Int("port")); err != nil {
 		return nil, err
 	}
-	if inst.Config.String("software") != "nginx" {
-		return nil, errors.New("关联实例必须为 Nginx")
+	if !model.IsWebServer(inst.Config.String("software")) {
+		return nil, errors.New("关联实例必须为受管 Web 服务")
 	}
 	base := filepath.Join(e.Root, "sites", r.ID)
 	confpath := filepath.Join(e.Root, "instances", inst.ID, "conf", "sites", r.ID+".conf")
 	action := strings.TrimPrefix(op.Name, "site.")
+	caddy := inst.Config.String("software") == "caddy"
+	if caddy {
+		if err := verifyCaddySite(r.Config); err != nil {
+			return nil, err
+		}
+	}
+
 	if action == "certificate" || action == "renew" {
 		if prior, err := e.load(r.ID); err == nil && prior.Config.String("saasPrepareProof") != "" {
 			actual, readErr := os.ReadFile(confpath)
@@ -236,10 +249,10 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 		for i := len(paths) - 1; i >= 0 && len(history) < 10; i-- {
 			b, err := os.ReadFile(paths[i])
 			if err == nil {
-				history = append(history, model.Config{"revision": filepath.Base(paths[i]), "content": string(b)})
+				history = append(history, model.Config{"revision": filepath.Base(paths[i]), "content": maskCaddyCredentials(string(b))})
 			}
 		}
-		return model.Config{"current": string(current), "managed": stored.Config.String("renderedConfig"), "drift": stored.Config.String("configHash") != security.Hash(string(current)), "history": history}, nil
+		return model.Config{"current": maskCaddyCredentials(string(current)), "managed": maskCaddyCredentials(stored.Config.String("renderedConfig")), "drift": stored.Config.String("configHash") != security.Hash(string(current)), "history": history}, nil
 	}
 	if action == "process-logs" {
 		stored, er := e.load(r.ID)
@@ -258,7 +271,15 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 		if op.Params.String("kind") == "error" {
 			filename = "error.log"
 		}
-		text, err := tail(filepath.Join(e.Root, "sites", r.ID, "logs", filename), 200)
+		if caddy && filename == "error.log" {
+			text, err := output(ctx, "journalctl", "-u", serviceName(inst), "-n", "200", "--no-pager")
+			return model.Config{"content": maskCaddyCredentials(text)}, err
+		}
+		logDir := "logs"
+		if caddy {
+			logDir = "web-logs"
+		}
+		text, err := tail(filepath.Join(e.Root, "sites", r.ID, logDir, filename), 200)
 		return model.Config{"content": text}, err
 	}
 	if action != "apply" && action != "renew" && action != "certificate" {
@@ -277,8 +298,10 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 	if inst.Config.String("mode") == "docker" && r.Config.String("rootDirectory") != "" {
 		return nil, errors.New("历史容器 Nginx 未挂载 /www/wwwroot，请使用原生 Nginx 创建新站点")
 	}
-	if err = e.ensureNginxObservability(inst); err != nil {
-		return nil, err
+	if !caddy {
+		if err = e.ensureNginxObservability(inst); err != nil {
+			return nil, err
+		}
 	}
 	for _, other := range e.states() {
 		if other.Kind != "site" || other.ID == r.ID || other.Config.String("instanceId") != inst.ID {
@@ -352,10 +375,10 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 			}
 		}
 		if restoreErr == nil {
-			restoreErr = e.nginx(recovery, inst, log, "-t")
+			restoreErr = e.webConfig(recovery, inst, log, false)
 		}
 		if restoreErr == nil {
-			restoreErr = e.nginx(recovery, inst, log, "-s", "reload")
+			restoreErr = e.webConfig(recovery, inst, log, true)
 		}
 		if restoreErr != nil {
 			retErr = fmt.Errorf("网站应用失败，配置回退需要检查：%v；%w", restoreErr, retErr)
@@ -374,7 +397,7 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 				return nil, err
 			}
 			if previous.Status != "stopped" {
-				return nil, errors.New("切换站点入口前请先停止原 Nginx 实例")
+				return nil, errors.New("切换站点入口前请先停止原 Web 服务")
 			}
 			previousConfigPath = filepath.Join(e.Root, "instances", previous.ID, "conf", "sites", r.ID+".conf")
 			driftContent, err = os.ReadFile(previousConfigPath)
@@ -388,6 +411,8 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 		if stored.Config.Bool("tls") {
 			r.Config["tls"] = true
 		}
+		r.Config["certificateId"] = stored.Config["certificateId"]
+		r.Config["certificateFingerprint"] = stored.Config["certificateFingerprint"]
 	}
 
 	if action == "certificate" || action == "renew" {
@@ -403,39 +428,116 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 			if retErr == nil {
 				return
 			}
+			var restoreErr error
 			if certErr == nil {
-				_ = security.WriteAtomic(base+"/cert/fullchain.pem", oldCert, 0644)
+				restoreErr = security.WriteAtomic(base+"/cert/fullchain.pem", oldCert, 0644)
 			} else {
-				_ = os.Remove(base + "/cert/fullchain.pem")
+				restoreErr = os.Remove(base + "/cert/fullchain.pem")
+				if errors.Is(restoreErr, os.ErrNotExist) {
+					restoreErr = nil
+				}
 			}
+			var keyRestoreErr error
 			if keyErr == nil {
-				_ = security.WriteAtomic(base+"/cert/key.pem", oldKey, 0600)
+				keyRestoreErr = security.WriteAtomic(base+"/cert/key.pem", oldKey, 0600)
 			} else {
-				_ = os.Remove(base + "/cert/key.pem")
+				keyRestoreErr = os.Remove(base + "/cert/key.pem")
+				if errors.Is(keyRestoreErr, os.ErrNotExist) {
+					keyRestoreErr = nil
+				}
 			}
+			var configRestoreErr error
 			if len(old) > 0 {
-				_ = security.WriteAtomic(confpath, old, 0644)
+				configRestoreErr = security.WriteAtomic(confpath, old, 0644)
 			} else {
-				_ = os.Remove(confpath)
+				configRestoreErr = os.Remove(confpath)
+				if errors.Is(configRestoreErr, os.ErrNotExist) {
+					configRestoreErr = nil
+				}
 			}
+			restoreErr = errors.Join(restoreErr, keyRestoreErr, configRestoreErr)
 			recovery, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			_ = e.nginx(recovery, inst, log, "-s", "reload")
+			if restoreErr == nil && caddy && keyErr == nil && r.Config.String("saasPrepareProof") == "" {
+				restoreErr = e.prepareCaddySite(recovery, r, inst, base, log)
+			}
+			if restoreErr == nil {
+				restoreErr = e.webConfig(recovery, inst, log, false)
+			}
+			if restoreErr == nil {
+				restoreErr = e.webConfig(recovery, inst, log, true)
+			}
+			if restoreErr != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("证书回退需要检查：%w", restoreErr))
+			}
 		}()
 	}
+	prior, _ := e.load(r.ID)
+	if prior.Config.String("tlsMode") == "caddy-auto" && (action == "certificate" || action == "renew" ||
+		r.Config.String("tlsMode") != "caddy-auto" || prior.Config.String("domains") != r.Config.String("domains")) {
+		if err := e.archiveCaddySite(ctx, prior); err != nil {
+			return nil, err
+		}
+	}
+	if r.Config.String("tlsMode") == "caddy-auto" && action == "apply" {
+		if !caddy {
+			return nil, errors.New("自动 HTTPS 需要 Caddy 入口")
+		}
+		if email, err := dao.ReadCertificateEmail(filepath.Dir(e.panelCertificatePath())); err == nil {
+			r.Config["email"] = email
+		}
+		if err := validateCaddyAutomaticSite(r); err != nil {
+			return nil, err
+		}
+		for _, name := range logic.SiteDomainNames(r.Config) {
+			var record libraryCertificate
+			id := caddyCertificateID(r.ID, []string{name})
+			if err := e.readCertificateRecord("library", id, &record); err == nil {
+				if record.RenewalSource == "panel" {
+					return nil, errors.New("此站点的归档证书已由面板续期，请先解除续期绑定")
+				}
+			} else if !os.IsNotExist(err) {
+				return nil, err
+			}
+		}
+		r.Config["tls"] = true
+		r.Config["certificateProvider"] = "caddy"
+		r.Config["certificateId"] = ""
+		r.Config["certificateFingerprint"] = ""
+		r.Config["certificateExpires"] = ""
+	} else if prior.Config.String("tlsMode") == "caddy-auto" && action == "apply" {
+		_, err := os.Stat(base + "/cert/key.pem")
+		r.Config["tls"] = err == nil
+		r.Config["certificateProvider"] = "uploaded"
+	}
+	if (action == "certificate" || action == "renew") && caddy {
+		r.Config["tlsMode"] = "managed"
+	}
+
 	if action == "certificate" {
 		crt := []byte(op.Params.String("certificate"))
 		key := []byte(op.Params.String("privateKey"))
-		pair, err := tls.X509KeyPair(crt, key)
-		if err != nil {
-			return nil, errors.New("证书与私钥不匹配")
+		var libraryID string
+		if id := op.Params.String("certificateId"); id != "" {
+			var row libraryCertificate
+			if err := e.readCertificateRecord("library", id, &row); err != nil {
+				return nil, errors.New("证书不存在或已删除")
+			}
+			if stored, err := e.load(r.ID); err != nil || stored.Config.String("configHash") != r.Config.String("configHash") ||
+				row.Owner != "" || stored.Config.String("saasPrepareProof") != "" || stored.Config.String("saasManagedRevision") != "" || stored.Config.String("saasPrepareOwner") != "" || stored.Config.String("saasCertificateRequest") != "" {
+				return nil, errors.New("站点入口已变更或证书仅限原 SaaS 站点使用")
+			}
+			crt, key, libraryID = row.Certificate, row.PrivateKey, row.ID
 		}
-		leaf, err := x509.ParseCertificate(pair.Certificate[0])
+		leaf, err := parseLibraryCertificate(crt, key)
 		if err != nil {
 			return nil, err
 		}
+		if now := time.Now(); now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
+			return nil, errors.New("证书不在有效期内")
+		}
 		for _, d := range logic.SiteDomainNames(r.Config) {
-			if err = leaf.VerifyHostname(strings.Replace(d, "*.", "opsview-certificate-check.", 1)); err != nil {
+			if !libraryCertificateCovers(leaf, d) {
 				return nil, errors.New("证书未覆盖站点域名")
 			}
 		}
@@ -447,28 +549,43 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 		}
 		r.Config["tls"] = true
 		r.Config["certificateProvider"] = "uploaded"
+		r.Config["certificateId"] = libraryID
+		sum := sha256.Sum256(leaf.Raw)
+		r.Config["certificateFingerprint"] = hex.EncodeToString(sum[:])
 		r.Config["certificateExpires"] = leaf.NotAfter.UTC().Format(time.RFC3339)
 	}
-	// HTTP validation is served by Nginx; certificate issuance never binds the panel port.
+	// The managed Web server serves HTTP-01 on port 80.
 	if action == "renew" {
 		if inst.Config.Int("port") != 80 {
 			return nil, errors.New("ACME HTTP-01 需要站点入口监听 80 端口")
 		}
 		r.Config["probeToken"] = security.ID()
+		beforeIssue := r
+		if prior.Config.String("tlsMode") == "caddy-auto" {
+			beforeIssue.Config = cloneConfig(r.Config)
+			beforeIssue.Config["tls"] = false
+		}
 		if err = prepareSiteAccess(r, base); err != nil {
 			return nil, err
 		}
-		candidate := e.renderSite(r, inst, base)
-		if err = e.applyNginx(ctx, inst, confpath, []byte(candidate), old, log); err != nil {
+		candidate := e.renderSite(beforeIssue, inst, base)
+		if caddy {
+			if err = e.prepareCaddySite(ctx, r, inst, base, log); err != nil {
+				return nil, err
+			}
+		}
+		if err = e.applySiteWebConfig(ctx, beforeIssue, inst, confpath, []byte(candidate), old, log); err != nil {
 			return nil, err
 		}
 		if err = e.issueCertificate(ctx, r, base); err != nil {
 			_ = security.WriteAtomic(confpath, old, 0644)
-			_ = e.nginx(ctx, inst, log, "-s", "reload")
+			_ = e.webConfig(ctx, inst, log, true)
 			return nil, err
 		}
 		r.Config["tls"] = true
 		r.Config["certificateProvider"] = "acme"
+		r.Config["certificateId"] = ""
+		r.Config["certificateFingerprint"] = ""
 	}
 	priorSite, _ := e.load(r.ID)
 	if priorSite.Config.String("type") == "static" && r.Config.String("type") == "php" {
@@ -534,11 +651,47 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 		return nil, err
 	}
 	candidate := []byte(e.renderSite(r, inst, base))
-	if err = e.applyNginx(ctx, inst, confpath, candidate, old, log); err != nil {
+	if caddy && r.Config.String("saasPrepareProof") == "" {
+		if err = e.prepareCaddySite(ctx, r, inst, base, log); err != nil {
+			return nil, err
+		}
+	}
+	if err = e.applySiteWebConfig(ctx, r, inst, confpath, candidate, old, log); err != nil {
 		return nil, err
 	}
 
 	runtimeApplied = true
+	if (action == "certificate" || action == "renew") && r.Config.String("saasPrepareProof") == "" &&
+		r.Config.String("saasPrepareOwner") == "" && r.Config.String("saasCertificateRequest") == "" {
+		cert, err := os.ReadFile(filepath.Join(base, "cert", "fullchain.pem"))
+		if err != nil {
+			return nil, err
+		}
+		key, err := os.ReadFile(filepath.Join(base, "cert", "key.pem"))
+		if err != nil {
+			return nil, err
+		}
+		leaf, err := parseLibraryCertificate(cert, key)
+		if err != nil {
+			return nil, err
+		}
+		digest := sha256.Sum256(leaf.Raw)
+		fingerprint := hex.EncodeToString(digest[:])
+		if err = probeLibraryCertificate(ctx, logic.SiteDomainNames(r.Config), fingerprint); err != nil {
+			return nil, err
+		}
+		if r.Config.String("certificateId") == "" {
+			source := "uploaded"
+			if action == "renew" {
+				source = "letsencrypt"
+			}
+			record, err := e.archiveSiteCertificate(cert, key, source)
+			if err != nil {
+				return nil, err
+			}
+			r.Config["certificateId"], r.Config["certificateFingerprint"] = record.ID, record.Fingerprint
+		}
+	}
 	if op.Name == "site.saas-prepare" {
 		if err = probeSaaSDisabled(ctx, inst, r.Config.String("domains")); err != nil {
 			return nil, err
@@ -546,7 +699,6 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 	}
 	if prior, er := e.load(r.ID); er == nil && prior.Config.String("type") == "php" && r.Config.String("type") == "static" {
 		if err = run(ctx, log, "", nil, nil, "systemctl", "disable", "--now", phpSiteUnit(prior)); err != nil {
-			_ = e.applyNginx(context.Background(), inst, confpath, old, candidate, log)
 			return nil, err
 		}
 	}
@@ -577,7 +729,7 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 			r.Status = "expired"
 		}
 	}
-	if r.Config.Bool("tls") {
+	if r.Config.Bool("tls") && r.Config.String("tlsMode") != "caddy-auto" {
 		b, _ := os.ReadFile(base + "/cert/fullchain.pem")
 		if block, _ := pem.Decode(b); block != nil {
 			if cert, err := x509.ParseCertificate(block.Bytes); err == nil {
@@ -611,6 +763,16 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 	if err = e.save(r); err != nil {
 		return nil, err
 	}
+	if prior.Config.String("tlsMode") == "caddy-auto" &&
+		(r.Config.String("tlsMode") != "caddy-auto" || prior.Config.String("domains") != r.Config.String("domains")) {
+		var remaining []string
+		if r.Config.String("tlsMode") == "caddy-auto" {
+			remaining = logic.SiteDomainNames(r.Config)
+		}
+		if err := e.releaseCaddyRenewal(prior, remaining); err != nil {
+			log("证书已保留，自动续期来源待 SSL 管理同步")
+		}
+	}
 	if r.Config.String("type") == "managed" {
 		if err = e.commitSiteRuntime(r.ID); err != nil {
 			log("运行配置已持久化，事务提交标记待执行器恢复时核对")
@@ -619,7 +781,10 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 	if siteUnavailable(r) {
 		e.stopSiteProcesses(ctx, r)
 	}
-	result = model.Config{"configHash": r.Config["configHash"], "documentRoot": siteDocumentRoot(r, base), "runningRoot": r.Config["runningRoot"], "tls": r.Config.Bool("tls"), "certificateExpires": r.Config["certificateExpires"], "certificateNotBefore": r.Config["certificateNotBefore"], "certificateProvider": r.Config["certificateProvider"], "expirySuspended": r.Config["expirySuspended"], "disabled": r.Config["disabled"], "runtimeStatus": r.Status}
+	result = model.Config{"configHash": r.Config["configHash"], "documentRoot": siteDocumentRoot(r, base), "runningRoot": r.Config["runningRoot"], "tls": r.Config.Bool("tls"), "tlsMode": r.Config["tlsMode"], "certificateExpires": r.Config["certificateExpires"], "certificateNotBefore": r.Config["certificateNotBefore"], "certificateProvider": r.Config["certificateProvider"], "certificateId": r.Config["certificateId"], "certificateFingerprint": r.Config["certificateFingerprint"], "expirySuspended": r.Config["expirySuspended"], "disabled": r.Config["disabled"], "runtimeStatus": r.Status}
+	if r.Config.String("tlsMode") == "caddy-auto" {
+		result["email"] = r.Config.String("email")
+	}
 	for _, k := range logic.SitePrivateFields() {
 		if k != "siteRootApproval" {
 			result[k] = r.Config[k]
@@ -856,79 +1021,42 @@ func (e *Engine) issueCertificate(ctx context.Context, r model.Resource, base st
 	return e.issueCertificateProvider(ctx, r, base, webroot{base + "/acme/.well-known/acme-challenge"})
 }
 func (e *Engine) issueCertificateProvider(ctx context.Context, r model.Resource, base string, provider challenge.Provider) error {
-	email := r.Config.String("email")
-	if !strings.Contains(email, "@") || strings.ContainsAny(email, "\r\n") {
-		return errors.New("请在站点配置填写有效的 ACME 联系邮箱")
-	}
-	if !r.Config.Bool("acceptACMETerms") {
-		return errors.New("申请证书前须同意 ACME 服务条款")
-	}
-	keyPath := filepath.Join(e.Root, "acme-account.key")
-	var key crypto.PrivateKey
-	b, err := os.ReadFile(keyPath)
-	if err == nil {
-		block, _ := pem.Decode(b)
-		if block == nil {
-			return errors.New("ACME 账号密钥损坏")
-		}
-		key, err = x509.ParsePKCS8PrivateKey(block.Bytes)
-		if err != nil {
-			return err
-		}
-	} else if os.IsNotExist(err) {
-		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			return err
-		}
-		der, err := x509.MarshalPKCS8PrivateKey(key)
-		if err != nil {
-			return err
-		}
-		if err = security.WriteAtomic(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0600); err != nil {
-			return err
-		}
-	} else {
-		return err
-	}
-	user := &acmeUser{Email: email, Key: key}
-	regpath := filepath.Join(e.Root, "acme-registration.json")
-	if b, err = os.ReadFile(regpath); err == nil {
-		_ = json.Unmarshal(b, &user.Registration)
-	}
-	cfg := lego.NewConfig(user)
-	if e.testACMEDirectory != "" {
-		cfg.CADirURL = e.testACMEDirectory
-	}
-	cfg.Certificate.KeyType = certcrypto.EC256
-	cfg.HTTPClient = &http.Client{Timeout: 45 * time.Second, Transport: acmeTaskTransport{task: ctx, base: http.DefaultTransport}}
-	client, err := lego.NewClient(cfg)
+	return e.obtainCertificate(ctx, r, base, provider, false)
+}
+
+func (e *Engine) obtainCertificate(ctx context.Context, r model.Resource, base string, provider challenge.Provider, dns bool) error {
+	client, err := e.certificateClient(ctx, r)
 	if err != nil {
 		return err
 	}
-	if err = client.Challenge.SetHTTP01Provider(provider); err != nil {
-		return err
+
+	if dns {
+		err = client.Challenge.SetDNS01Provider(provider, dns01.WrapPreCheck(func(domain, fqdn, value string, check dns01.PreCheckFunc) (bool, error) {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			return check(fqdn, value)
+		}))
+	} else {
+		err = client.Challenge.SetHTTP01Provider(provider)
 	}
-	if user.Registration == nil {
-		user.Registration, err = client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
-		if err != nil {
-			return err
-		}
-		b, _ = json.Marshal(user.Registration)
-		if err = security.WriteAtomic(regpath, b, 0600); err != nil {
-			return err
-		}
+	if err != nil {
+		return err
 	}
 	if err = ctx.Err(); err != nil {
 		return err
 	}
 	profile := ""
 	for _, host := range logic.SiteDomainNames(r.Config) {
-		if strings.HasPrefix(host, "*.") {
+		if strings.HasPrefix(host, "*.") && !dns {
 			return errors.New("HTTP-01 不支持泛域名，请上传覆盖泛域名的证书")
 		}
 		if net.ParseIP(host) != nil {
 			profile = "shortlived"
 		}
+	}
+	if e.testACMEDirectory != "" && e.testACMEProfile != "" {
+		profile = e.testACMEProfile
 	}
 	result, err := client.Certificate.Obtain(certificate.ObtainRequest{Domains: logic.SiteDomainNames(r.Config), Bundle: true, Profile: profile})
 	if err != nil {
@@ -941,4 +1069,99 @@ func (e *Engine) issueCertificateProvider(ctx context.Context, r model.Resource,
 		return err
 	}
 	return security.WriteAtomic(base+"/cert/key.pem", result.PrivateKey, 0600)
+}
+
+func (e *Engine) certificateClient(ctx context.Context, r model.Resource) (*lego.Client, error) {
+	_, client, err := e.certificateClientConfig(ctx, r)
+	return client, err
+}
+
+func (e *Engine) certificateClientConfig(ctx context.Context, r model.Resource) (*lego.Config, *lego.Client, error) {
+	e.acmeAccountMu.Lock()
+	defer e.acmeAccountMu.Unlock()
+	email := r.Config.String("email")
+	// Older machine integration profiles still carry a legacy contact. The
+	// current panel setting takes precedence for every ACME registration.
+	if configured, err := dao.ReadCertificateEmail(filepath.Dir(e.panelCertificatePath())); err == nil {
+		email = configured
+	}
+	if !preferences.ValidCertificateEmail(email) {
+		return nil, nil, errors.New("请在常用设置填写有效的证书申请邮箱")
+	}
+	if !r.Config.Bool("acceptACMETerms") {
+		return nil, nil, errors.New("申请证书前须同意 ACME 服务条款")
+	}
+	keyPath := filepath.Join(e.Root, "acme-account.enc")
+	legacyPath := filepath.Join(e.Root, "acme-account.key")
+	var key crypto.PrivateKey
+	var der []byte
+	encoded, err := os.ReadFile(keyPath)
+	if err == nil {
+		der, err = e.Vault.Decrypt(string(encoded))
+	} else if os.IsNotExist(err) {
+		var legacy []byte
+		legacy, err = os.ReadFile(legacyPath)
+		if err == nil {
+			block, _ := pem.Decode(legacy)
+			if block == nil {
+				return nil, nil, errors.New("ACME 账号密钥损坏")
+			}
+			der = block.Bytes
+		} else if os.IsNotExist(err) {
+			key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err != nil {
+				return nil, nil, err
+			}
+			der, err = x509.MarshalPKCS8PrivateKey(key)
+		}
+		if err == nil {
+			if _, err = x509.ParsePKCS8PrivateKey(der); err != nil {
+				return nil, nil, err
+			}
+			if err = security.WriteAtomic(keyPath, []byte(e.Vault.Encrypt(der)), 0600); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	key, err = x509.ParsePKCS8PrivateKey(der)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err = os.Remove(legacyPath); err != nil && !os.IsNotExist(err) {
+		return nil, nil, err
+	}
+	user := &acmeUser{Email: email, Key: key}
+	regpath := filepath.Join(e.Root, "acme-registration.json")
+	if b, err := os.ReadFile(regpath); err == nil {
+		_ = json.Unmarshal(b, &user.Registration)
+	}
+	cfg := lego.NewConfig(user)
+	if e.testACMEDirectory != "" {
+		cfg.CADirURL = e.testACMEDirectory
+	}
+	cfg.Certificate.KeyType = certcrypto.EC256
+	cfg.HTTPClient = &http.Client{Timeout: 45 * time.Second, Transport: acmeTaskTransport{task: ctx, base: http.DefaultTransport}}
+	client, err := lego.NewClient(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if user.Registration == nil || !slices.Contains(user.Registration.Body.Contact, "mailto:"+email) {
+		options := registration.RegisterOptions{TermsOfServiceAgreed: true}
+		if user.Registration == nil {
+			user.Registration, err = client.Registration.Register(options)
+		} else {
+			user.Registration, err = client.Registration.UpdateRegistration(options)
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		b, _ := json.Marshal(user.Registration)
+		if err = security.WriteAtomic(regpath, b, 0600); err != nil {
+			return nil, nil, err
+		}
+	}
+	return cfg, client, nil
 }

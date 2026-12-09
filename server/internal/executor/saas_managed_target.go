@@ -75,9 +75,8 @@ func (e *Engine) saasResolveManagedIngress(ctx context.Context, site model.Resou
 	if !saasID.MatchString(id) {
 		return target, errSaaSConflict
 	}
-	nginx, err := e.load(id)
-	if err != nil || nginx.ID != id || nginx.Kind != "instance" || nginx.Config.String("software") != "nginx" || nginx.Config.String("mode") != "native" ||
-		nginx.Config.Int("port") != 80 || nginx.Config.Bool("installationIncomplete") || !e.saasNginxAuthRequest(ctx, nginx) {
+	instance, err := e.load(id)
+	if err != nil || instance.ID != id || !e.saasManagedWebReady(ctx, instance) {
 		return target, errors.New("native HTTPS ingress is not available")
 	}
 	bindings, err := logic.SiteBindings(stored.Config, 80)
@@ -131,7 +130,7 @@ func (e *Engine) saasResolveManagedIngress(ctx context.Context, site model.Resou
 			resolved[i] = resolved[i].Unmap()
 		}
 	}
-	return saasManagedTarget{Site: stored, Instance: nginx, Domain: bindings[0].Host, CertDir: certDir, Certificate: fingerprint, Addresses: resolved}, nil
+	return saasManagedTarget{Site: stored, Instance: instance, Domain: bindings[0].Host, CertDir: certDir, Certificate: fingerprint, Addresses: resolved}, nil
 }
 
 // A domain change keeps its certificate and challenge directory separate.
@@ -173,4 +172,21 @@ func saasIncompatibleSiteSettings(cfg model.Config) bool {
 		}
 	}
 	return false
+}
+
+func (e *Engine) saasManagedWebReady(ctx context.Context, instance model.Resource) bool {
+	if instance.Kind != "instance" || instance.Config.String("mode") != "native" ||
+		instance.Config.Int("port") != 80 || instance.Config.Bool("installationIncomplete") {
+		return false
+	}
+	switch instance.Config.String("software") {
+	case "nginx":
+		return e.saasNginxAuthRequest(ctx, instance)
+	case "caddy":
+		check, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+		defer cancel()
+		return probeCaddyRuntime(check, instance) == nil
+	default:
+		return false
+	}
 }

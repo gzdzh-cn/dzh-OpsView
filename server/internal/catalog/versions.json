@@ -3250,5 +3250,78 @@
     ],
     "recommended": true,
     "recipeRevision": "2"
+  },
+  {
+    "id": "caddy-2.11.9",
+    "software": "caddy",
+    "version": "2.11.9",
+    "source": "https://codeload.github.com/caddyserver/caddy/tar.gz/refs/tags/v2.11.9?filename=caddy-2.11.9.tar.gz",
+    "platforms": [
+      "linux/amd64"
+    ],
+    "description": "固定源码与 Go 工具链。编译安装已按系统开放。",
+    "recipeRevision": "3",
+    "methods": [
+      "binary",
+      "source"
+    ],
+    "sha256": "fefbe1f72b7a7e244f348c20eba377bb1e6964f51594229d2f38c49eaa2aa9a4",
+    "recommended": true,
+    "verifiedSystems": {
+      "source": [
+        "ubuntu:22.04",
+        "ubuntu:24.04",
+        "debian:12",
+        "debian:13"
+      ]
+    }
+  },
+  {
+    "id": "caddy-2.10.2",
+    "software": "caddy",
+    "version": "2.10.2",
+    "source": "https://codeload.github.com/caddyserver/caddy/tar.gz/refs/tags/v2.10.2?filename=caddy-2.10.2.tar.gz",
+    "platforms": [
+      "linux/amd64"
+    ],
+    "description": "包含适用安全修复回补。编译安装已按系统开放。",
+    "recipeRevision": "5",
+    "methods": [
+      "binary",
+      "source"
+    ],
+    "sha256": "f63f46b7ae68ced0a5c2e31df1b6dfc7656117d162a1bc7fed4bd4afd14ddc8f",
+    "verifiedSystems": {
+      "source": [
+        "ubuntu:22.04",
+        "ubuntu:24.04",
+        "debian:12",
+        "debian:13"
+      ]
+    }
+  },
+  {
+    "id": "caddy-2.9.1",
+    "software": "caddy",
+    "version": "2.9.1",
+    "source": "https://codeload.github.com/caddyserver/caddy/tar.gz/refs/tags/v2.9.1?filename=caddy-2.9.1.tar.gz",
+    "platforms": [
+      "linux/amd64"
+    ],
+    "description": "包含适用安全修复回补。编译安装已按系统开放。",
+    "recipeRevision": "5",
+    "methods": [
+      "binary",
+      "source"
+    ],
+    "sha256": "beb52478dfb34ad29407003520d94ee0baccbf210d1af72cebf430d6d7dd7b63",
+    "verifiedSystems": {
+      "source": [
+        "ubuntu:22.04",
+        "ubuntu:24.04",
+        "debian:12",
+        "debian:13"
+      ]
+    }
   }
 ]

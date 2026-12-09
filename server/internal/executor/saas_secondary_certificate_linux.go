@@ -113,7 +113,7 @@ func (e *Engine) saasStageSecondaryCertificateLocked(ctx context.Context, op mod
 	if err != nil {
 		return nil, err
 	}
-	conf, err := saasDomainChallengeConfig(spec, challengeDir, slices.ContainsFunc(approved, netip.Addr.Is6))
+	conf, err := saasDomainChallengeConfig(inst, spec, challengeDir, slices.ContainsFunc(approved, netip.Addr.Is6))
 	if err != nil {
 		return nil, err
 	}

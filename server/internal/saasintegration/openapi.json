@@ -11921,6 +11921,33 @@
             ],
             "description": "Exactly one native registered Nginx; null if missing or ambiguous"
           },
+          "web_server": {
+            "type": "string",
+            "enum": [
+              "nginx",
+              "caddy"
+            ]
+          },
+          "web_server_id": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "web_server_revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "web_server_status": {
+            "type": "string"
+          },
+          "web_server_runtime": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "configuration_invalid",
+              "module_missing",
+              "unavailable",
+              "busy"
+            ]
+          },
           "nginx_runtime": {
             "type": "string",
             "enum": [
@@ -12150,7 +12177,10 @@
             "if": {
               "properties": {
                 "schema": {
-                  "enum": [3, 4]
+                  "enum": [
+                    3,
+                    4
+                  ]
                 }
               }
             },
@@ -12315,6 +12345,20 @@
           "site_id": {
             "$ref": "#/components/schemas/ID"
           },
+          "web_server": {
+            "type": "string",
+            "enum": [
+              "nginx",
+              "caddy"
+            ]
+          },
+          "web_server_id": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "web_server_revision": {
+            "type": "integer",
+            "minimum": 1
+          },
           "nginx_id": {
             "$ref": "#/components/schemas/ID"
           },
@@ -12325,6 +12369,7 @@
             "enum": [
               "LINUX_REQUIRED",
               "NGINX_NOT_READY",
+              "WEB_SERVER_PUBLICATION_UNAVAILABLE",
               "DISK_INSUFFICIENT",
               "DOMAIN_CONFLICT",
               "SITE_INVENTORY_UNCERTAIN",
@@ -16981,7 +17026,10 @@
           },
           "database_binding": {
             "type": "string",
-            "enum": ["none", "dedicated"],
+            "enum": [
+              "none",
+              "dedicated"
+            ],
             "description": "Database binding confirmed against the original recycle operation and the executor. Dedicated database grants are checked independently."
           },
           "state": {
@@ -17143,12 +17191,28 @@
               "EXECUTOR_UNAVAILABLE",
               "NGINX_CONFIG_INVALID",
               "NGINX_AUTH_REQUEST_REQUIRED",
-              "NGINX_HEALTH_UNAVAILABLE"
+              "NGINX_HEALTH_UNAVAILABLE",
+              "WEB_SERVER_NOT_READY",
+              "WEB_SERVER_CONFIG_INVALID"
             ]
           },
           "blocking_domain": {
             "type": "string",
             "description": "When present, one exact domain from the request."
+          },
+          "web_server": {
+            "type": "string",
+            "enum": [
+              "nginx",
+              "caddy"
+            ]
+          },
+          "web_server_id": {
+            "$ref": "#/components/schemas/ID"
+          },
+          "web_server_revision": {
+            "type": "integer",
+            "minimum": 1
           }
         }
       },

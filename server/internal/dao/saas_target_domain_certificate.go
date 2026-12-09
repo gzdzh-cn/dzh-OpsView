@@ -91,7 +91,7 @@ func (s *Store) targetDomainCertificateSite(ctx context.Context, tx *sql.Tx, key
 		if err != nil || hold.Nginx != site.Config.String("instanceId") {
 			return model.Resource{}, receipt, errors.Join(err, api.ErrActivationConflict)
 		}
-		if inst, err := s.saasProvisionInstance(ctx, tx, hold.Nginx, "nginx", hold.NginxRevision); err != nil || inst.Config.Int("port") != 80 {
+		if inst, err := s.saasProvisionInstance(ctx, tx, hold.Nginx, "", hold.NginxRevision); err != nil || inst.Config.Int("port") != 80 {
 			return model.Resource{}, receipt, errors.Join(err, api.ErrActivationConflict)
 		}
 	}

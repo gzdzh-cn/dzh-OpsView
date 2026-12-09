@@ -10,6 +10,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"net"
+	"net/mail"
 	"opsview/internal/model"
 	"path/filepath"
 	"regexp"
@@ -18,9 +19,9 @@ import (
 	"time"
 )
 
-var Defaults = model.Config{"name": "OpsView", "sidebarTitle": "OpsView", "refreshSeconds": 15, "sessionMinutes": 480, "idleMinutes": 60, "backupRetention": 7, "siteDirectory": "/www/wwwroot", "backupDirectory": "/www/backup", "backupStorageId": "", "timezone": "Local", "webDisabled": false, "theme": "light", "primaryColor": "#2563eb", "fontSize": 14, "hiddenMenus": []string{}, "loginLogo": "", "loginBackground": "", "favicon": "", "idleOptimization": true, "passwordMinLength": 12, "passwordRequireMixed": false, "passwordExpiryDays": 0, "unauthenticatedStatus": 0, "basicEnabled": false, "basicUsername": "", "basicPasswordHash": "", "clientCertificateEnabled": false, "clientCA": "", "apiEnabled": false, "userAgentAllow": "", "loginCountries": []string{}, "unknownCountry": "deny"}
+var Defaults = model.Config{"certificateEmail": "", "name": "OpsView", "sidebarTitle": "OpsView", "refreshSeconds": 15, "sessionMinutes": 480, "idleMinutes": 60, "backupRetention": 7, "siteDirectory": "/www/wwwroot", "backupDirectory": "/www/backup", "backupStorageId": "", "timezone": "Local", "webDisabled": false, "theme": "light", "primaryColor": "#2563eb", "fontSize": 14, "hiddenMenus": []string{}, "loginLogo": "", "loginBackground": "", "favicon": "", "idleOptimization": true, "passwordMinLength": 12, "passwordRequireMixed": false, "passwordExpiryDays": 0, "unauthenticatedStatus": 0, "basicEnabled": false, "basicUsername": "", "basicPasswordHash": "", "clientCertificateEnabled": false, "clientCA": "", "apiEnabled": false, "userAgentAllow": "", "loginCountries": []string{}, "unknownCountry": "deny"}
 var Groups = map[string][]string{
-	"panel":      {"refreshSeconds", "siteDirectory", "backupDirectory", "timezone", "webDisabled", "idleOptimization"},
+	"panel":      {"certificateEmail", "refreshSeconds", "siteDirectory", "backupDirectory", "timezone", "webDisabled", "idleOptimization"},
 	"security":   {"sessionMinutes", "idleMinutes", "passwordMinLength", "passwordRequireMixed", "passwordExpiryDays", "unauthenticatedStatus", "basicEnabled", "basicUsername", "basicPasswordHash", "clientCertificateEnabled", "clientCA", "apiEnabled", "userAgentAllow", "loginCountries", "unknownCountry"},
 	"appearance": {"theme", "primaryColor", "fontSize", "hiddenMenus", "loginLogo", "loginBackground", "favicon"},
 	"backup":     {"backupRetention", "backupDirectory", "backupStorageId"},
@@ -64,6 +65,10 @@ func Validate(group string, p model.Config) error {
 		case "name", "sidebarTitle":
 			if len(p.String(k)) == 0 || len(p.String(k)) > 80 {
 				return errors.New("名称长度须为 1–80 字节")
+			}
+		case "certificateEmail":
+			if email := p.String(k); email != "" && !ValidCertificateEmail(email) {
+				return errors.New("请输入有效的证书申请邮箱")
 			}
 		case "refreshSeconds":
 			if p.Int(k) != 5 && p.Int(k) != 15 && p.Int(k) != 30 && p.Int(k) != 60 {
@@ -211,4 +216,9 @@ func AllowedSource(ip, list string) bool {
 		}
 	}
 	return false
+}
+
+func ValidCertificateEmail(email string) bool {
+	address, err := mail.ParseAddress(email)
+	return len(email) <= 254 && err == nil && address.Address == email && address.Name == ""
 }

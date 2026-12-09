@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
+	"net/http"
 	"opsview/internal/logic"
 	"opsview/internal/model"
 	"os"
@@ -31,8 +33,7 @@ func (e *Engine) saasNginxPreflight(ctx context.Context, ref model.Resource, hos
 		return status("LINUX_REQUIRED")
 	}
 	inst, err := e.load(ref.ID)
-	if err != nil || inst.Kind != "instance" || inst.Config.String("software") != "nginx" ||
-		inst.Config.String("mode") != "native" || inst.Config.Bool("installationIncomplete") {
+	if err != nil || !sameSaaSNativeWebRuntime(ref, inst) {
 		return status("NGINX_NOT_READY")
 	}
 	if requireNativeHTTPS {
@@ -54,12 +55,21 @@ func (e *Engine) saasNginxPreflight(ctx context.Context, ref model.Resource, hos
 			return status("DOMAIN_CONFLICT")
 		}
 	}
+	if inst.Config.String("software") == "caddy" {
+		if err := e.caddy(ctx, inst, func(string) {}, "validate"); err != nil {
+			return status("WEB_SERVER_CONFIG_INVALID")
+		}
+		if err := probeCaddyRuntime(ctx, inst); err != nil {
+			return status("WEB_SERVER_NOT_READY")
+		}
+		return status("")
+	}
 	return status(e.saasNginxRuntimeBlocker(ctx, inst))
 }
 
 // The diagnostic has no authority argument and never probes a public route.
 // Skip a busy node instead of competing with an in-progress site switch.
-func (e *Engine) saasNginxRuntime(ctx context.Context, ref model.Resource) (model.Config, error) {
+func (e *Engine) saasWebServerRuntime(ctx context.Context, ref model.Resource) (model.Config, error) {
 	state := func(value string) (model.Config, error) { return model.Config{"state": value}, nil }
 	if runtime.GOOS != "linux" {
 		return state("unavailable")
@@ -69,11 +79,23 @@ func (e *Engine) saasNginxRuntime(ctx context.Context, ref model.Resource) (mode
 	}
 	defer e.siteMu.Unlock()
 	inst, err := e.load(ref.ID)
-	if err != nil || !sameSaaSNativeNginxRuntime(ref, inst) {
+	if err != nil || !sameSaaSNativeWebRuntime(ref, inst) {
 		return state("unavailable")
 	}
 	check, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 	defer cancel()
+	if inst.Config.String("software") == "caddy" {
+		if err := e.webConfig(check, inst, func(string) {}, false); err != nil {
+			if check.Err() != nil {
+				return state("unavailable")
+			}
+			return state("configuration_invalid")
+		}
+		if err := probeCaddyRuntime(check, inst); err != nil {
+			return state("unavailable")
+		}
+		return state("ready")
+	}
 	blocker := e.saasNginxRuntimeBlocker(check, inst)
 	if check.Err() != nil {
 		return state("unavailable")
@@ -93,9 +115,9 @@ func (e *Engine) saasNginxRuntime(ctx context.Context, ref model.Resource) (mode
 // The panel advances its row revision when recording a completed task. The
 // executor saves runtime state before that commit, so the numbers can differ.
 // Bind the diagnostic to the runtime fields and still probe the running config.
-func sameSaaSNativeNginxRuntime(ref, inst model.Resource) bool {
+func sameSaaSNativeWebRuntime(ref, inst model.Resource) bool {
 	return ref.ID == inst.ID && ref.Kind == "instance" && inst.Kind == "instance" &&
-		ref.Config.String("software") == "nginx" && inst.Config.String("software") == "nginx" &&
+		model.IsWebServer(ref.Config.String("software")) && ref.Config.String("software") == inst.Config.String("software") &&
 		ref.Config.String("mode") == "native" && inst.Config.String("mode") == "native" &&
 		!ref.Config.Bool("installationIncomplete") && !inst.Config.Bool("installationIncomplete") &&
 		ref.Config.String("catalogId") == inst.Config.String("catalogId") && ref.Config.String("version") == inst.Config.String("version") &&
@@ -146,4 +168,28 @@ func (e *Engine) saasNginxAuthRequest(ctx context.Context, inst model.Resource) 
 		}
 	}, "-V")
 	return err == nil && supported
+}
+
+func probeCaddyRuntime(ctx context.Context, inst model.Resource) error {
+	port := inst.Config.Int("statusPort")
+	if port < 1024 || port > 65535 {
+		return errors.New("managed Caddy status port is unavailable")
+	}
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/opsview-status", nil)
+	if err != nil {
+		return err
+	}
+	transport := &http.Transport{DisableKeepAlives: true}
+	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 256))
+	if err != nil || response.StatusCode != http.StatusOK || string(body) != inst.ID {
+		return errors.New("managed Caddy runtime identity could not be confirmed")
+	}
+	return nil
 }

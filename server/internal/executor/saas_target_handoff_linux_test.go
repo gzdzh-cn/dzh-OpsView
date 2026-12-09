@@ -33,11 +33,17 @@ import (
 
 func TestSaaSTargetHandoffSystemd(t *testing.T) {
 	if os.Getenv("OPSVIEW_SAAS_SITE_SYSTEMD_FIXTURE") != "isolated-container" {
-		t.Skip("requires an isolated native Nginx fixture on port 80")
+		t.Skip("requires an isolated native web server fixture on port 80")
 	}
-	e, inst, _, _ := saasNginxFixtureAt(t, "/var/lib", 80)
 	ctx, cancel := context.WithTimeout(t.Context(), 65*time.Second)
 	defer cancel()
+	var e *Engine
+	var inst model.Resource
+	if binary := os.Getenv("OPSVIEW_TEST_SYSTEM_CADDY"); binary != "" {
+		e, inst = saasCaddySystemdFixture(t, ctx, binary)
+	} else {
+		e, inst, _, _ = saasNginxFixtureAt(t, "/var/lib", 80)
+	}
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -627,9 +633,8 @@ func TestSaaSTargetHandoffSystemd(t *testing.T) {
 func checkSaaSSignedTargetDomainAdmission(t *testing.T, ctx context.Context, store *dao.Store, client *Client, inst model.Resource,
 	trust string, signer ed25519.PrivateKey, principal string, original saasintegration.HandoffClaim) {
 	t.Helper()
-	nginx := inst
-	nginx.Status = "ready"
-	if err := store.Create(&nginx); err != nil {
+	inst.Status = "ready"
+	if err := store.Create(&inst); err != nil {
 		t.Fatal(err)
 	}
 	to := &logic.SaaSProvision{Store: store, Executor: client}
@@ -664,8 +669,9 @@ func checkSaaSSignedTargetDomainAdmission(t *testing.T, ctx context.Context, sto
 			t.Fatal("legacy staging accepted the aliased source signature")
 		}
 		checked := saasintegration.TargetHandoffDomainCheck{Node: key.Node, Site: key.Site, Request: key.Request, Source: in.Source,
-			Archive: in.Archive, Release: in.Release, DomainsSHA: in.DomainsSHA, Bytes: in.Bytes, SiteExpiresAt: in.SiteExpiresAt, Nginx: nginx.ID,
-			NginxRevision: nginx.Revision, State: "domain_preflight_verified"}
+			Archive: in.Archive, Release: in.Release, DomainsSHA: in.DomainsSHA, Bytes: in.Bytes, SiteExpiresAt: in.SiteExpiresAt,
+			WebServer: inst.Config.String("software"), WebServerID: inst.ID, WebServerRevision: inst.Revision,
+			Nginx: inst.ID, NginxRevision: inst.Revision, State: "domain_preflight_verified"}
 		allow := func() bool { return true }
 		bad := in
 		if mysql {

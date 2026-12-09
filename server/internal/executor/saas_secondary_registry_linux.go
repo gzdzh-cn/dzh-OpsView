@@ -80,6 +80,14 @@ func (s saasSecondaryRegistry) renderWithPrevious(e *Engine, layout saasLayout, 
 	if len(s.Items) == 0 {
 		return saasSecondarySnapshot{}, nil
 	}
+	site, err := e.load(s.Owner.Resource)
+	if err != nil || site.Kind != "site" {
+		return saasSecondarySnapshot{}, errSaaSConflict
+	}
+	instance, err := e.load(site.Config.String("instanceId"))
+	if err != nil || instance.Kind != "instance" || !model.IsWebServer(instance.Config.String("software")) {
+		return saasSecondarySnapshot{}, errSaaSConflict
+	}
 	var rendered bytes.Buffer
 	for _, binding := range s.Items {
 		dir, err := saasSecondaryCertificateDirectory(e.Root, s.Owner.Resource, binding.CertificateRequest)
@@ -100,7 +108,7 @@ func (s saasSecondaryRegistry) renderWithPrevious(e *Engine, layout saasLayout, 
 		if err != nil || actual != binding.Certificate {
 			return saasSecondarySnapshot{}, errors.Join(errSaaSConflict, err)
 		}
-		conf, err := layout.managedSecondaryHTTPSConfig(base, s.Primary, binding.Domain, release.Revision, socket, def,
+		conf, err := layout.managedWebHTTPSConfig(instance, base, binding.Domain, 80, 443, release.Revision, socket, def,
 			dir, binding.Redirect, slices.ContainsFunc(approved, netip.Addr.Is6))
 		if err != nil {
 			return saasSecondarySnapshot{}, err

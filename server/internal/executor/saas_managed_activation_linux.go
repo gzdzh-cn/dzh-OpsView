@@ -216,7 +216,7 @@ func (e *Engine) saasActivateManagedRelease(ctx context.Context, ref model.Resou
 	// owned virtual host. The same manifest can be activated with a new request
 	// revision, e.g. an explicit rollback to those immutable bytes.
 	version := saasActivated{Revision: key.Request, Manifest: manifest}
-	conf, err := layout.managedHTTPSConfig(filepath.Join(service.Directory, "versions", manifest), target.Domain, 80, 443, key.Request, service.socket(), definition, target.CertDir, target.Site.Config.Bool("redirectHTTPS"), slices.ContainsFunc(approved, netip.Addr.Is6))
+	conf, err := layout.managedWebHTTPSConfig(target.Instance, filepath.Join(service.Directory, "versions", manifest), target.Domain, 80, 443, key.Request, service.socket(), definition, target.CertDir, target.Site.Config.Bool("redirectHTTPS"), slices.ContainsFunc(approved, netip.Addr.Is6))
 	if err != nil {
 		return nil, err
 	}

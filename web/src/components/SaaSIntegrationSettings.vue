@@ -6,8 +6,8 @@ import AppDialog from './AppDialog.vue'
 import LoadingContent from './LoadingContent.vue'
 
 type Identity = { id: string; managed: boolean; scopes: string[] }
-type Settings = { enabled:boolean; listen:string; endpoint:string; sources:string[]; domains:string[]; exact_domains:string[]; publish:boolean; version:number; node:string; identities:Identity[]; listening:boolean; previous_listen?:string; previous_endpoint?:string; previous_listening?:boolean; endpoint_pending?:string[]; legacy_runtime?:boolean; acme_contact?:string; acme_terms_accepted?:boolean; ingress_addresses?:string[] }
-const state=ref<Settings>(), draft=ref({enabled:false,listenHost:'127.0.0.1',port:19447,endpoint:'',sources:'',domains:'',exact:'',publish:false,acmeContact:'',acmeTerms:false,ingress:''})
+type Settings = { enabled:boolean; listen:string; endpoint:string; sources:string[]; domains:string[]; exact_domains:string[]; publish:boolean; version:number; node:string; identities:Identity[]; listening:boolean; previous_listen?:string; previous_endpoint?:string; previous_listening?:boolean; endpoint_pending?:string[]; legacy_runtime?:boolean; acme_terms_accepted?:boolean; ingress_addresses?:string[] }
+const state=ref<Settings>(), draft=ref({enabled:false,listenHost:'127.0.0.1',port:19447,endpoint:'',sources:'',domains:'',exact:'',publish:false,acmeTerms:false,ingress:''})
 const loading=ref(false), busy=ref(false), error=ref(''), formError=ref('')
 const action=ref<'save'|'generate'|'revoke'|'retire'|''>('')
 const grant=ref('read'), principal=ref(''), password=ref(''), code=ref(''), credential=ref('')
@@ -17,7 +17,7 @@ const legacy= computed(()=>state.value?.identities ?? [])
 function update(result:Settings){
   const listen = result.listen.match(/^(.*):(\d+)$/)
   state.value=result
-  draft.value={enabled:result.enabled,listenHost:listen?.[1]?.replace(/^\[|\]$/g,'')||'127.0.0.1',port:Number(listen?.[2])||19447,endpoint:result.endpoint||'',sources:(result.sources||[]).join('\n'),domains:(result.domains||[]).join('\n'),exact:(result.exact_domains||[]).join('\n'),publish:result.publish,acmeContact:result.acme_contact||'',acmeTerms:!!result.acme_terms_accepted,ingress:(result.ingress_addresses||[]).join('\n')}
+  draft.value={enabled:result.enabled,listenHost:listen?.[1]?.replace(/^\[|\]$/g,'')||'127.0.0.1',port:Number(listen?.[2])||19447,endpoint:result.endpoint||'',sources:(result.sources||[]).join('\n'),domains:(result.domains||[]).join('\n'),exact:(result.exact_domains||[]).join('\n'),publish:result.publish,acmeTerms:!!result.acme_terms_accepted,ingress:(result.ingress_addresses||[]).join('\n')}
 }
 async function load(reset=true){
   loading.value=true
@@ -39,7 +39,7 @@ async function submit(){
     if(action.value==='save'){
       const f=draft.value
       const host=f.listenHost.trim()
-      const result=await put<Settings>('/settings/saas',{...auth,enabled:f.enabled,listen:(host.includes(':')?'['+host+']':host)+':'+f.port,endpoint:f.endpoint.trim(),sources:words(f.sources),domains:words(f.domains),exact_domains:words(f.exact),publish:f.publish,acme_contact:f.acmeContact.trim(),acme_terms_accepted:f.acmeTerms,ingress_addresses:words(f.ingress),version:state.value.version})
+      const result=await put<Settings>('/settings/saas',{...auth,enabled:f.enabled,listen:(host.includes(':')?'['+host+']':host)+':'+f.port,endpoint:f.endpoint.trim(),sources:words(f.sources),domains:words(f.domains),exact_domains:words(f.exact),publish:f.publish,acme_terms_accepted:f.acmeTerms,ingress_addresses:words(f.ingress),version:state.value.version})
       update(result);close();ElMessage.success('SaaS 配置已保存')
     }else if(action.value==='generate'){
       const result=await post<{credential:string}>('/settings/saas/credentials',{...auth,action:'generate',mode:grant.value,principal:principal.value})
@@ -90,7 +90,7 @@ async function copy(){
         <template v-if="draft.publish&&!state?.legacy_runtime">
           <div class="integration-columns">
             <el-form-item label="企业站入口 IP"><el-input v-model="draft.ingress" type="textarea" :rows="2" /></el-form-item>
-            <el-form-item label="证书联系邮箱"><el-input v-model="draft.acmeContact" type="email" /></el-form-item>
+            <el-form-item label="证书申请邮箱"><router-link to="/settings?tab=common">前往常用设置</router-link></el-form-item>
           </div>
           <el-form-item><el-checkbox v-model="draft.acmeTerms">同意 Let's Encrypt 订户协议</el-checkbox></el-form-item>
           <p class="form-help">更改发布运行设置前，请先关闭 SaaS 对接。已经部署的网站继续服务。</p>

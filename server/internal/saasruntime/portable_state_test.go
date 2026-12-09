@@ -30,7 +30,7 @@ func TestPortableSQLiteStateRebuildsOnlyDurableSiteState(t *testing.T) {
 		challenge, err := store.Challenge(ctx, fixtureRevision, fixtureForm, fixtureVisitor, ip)
 		must(err)
 		receipt, err := store.Submit(ctx, fixtureRevision, fixtureForm, fixtureVisitor, ip,
-			FormSubmission{Token: challenge.Token, Captcha: "41329", Values: map[string][]string{"attr_4": {body}}})
+			FormSubmission{Token: challenge.Token, Captcha: "4132", Values: map[string][]string{"attr_4": {body}}})
 		must(err)
 		if !receipt.Accepted {
 			t.Fatal("fixture message not accepted")

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Opt-in cross-repository regression: two disposable Linux nodes, each with
-# its own panel store, systemd, Nginx, Pebble and machine TLS identity.
+# its own panel store, systemd, Web server, Pebble and machine TLS identity.
 set -euo pipefail
 : "${OPSVIEW_SAAS_TEST_QUEUE_REPO:?set to the SaaS repository}"
 cd "$(dirname "$0")/../server"
@@ -28,6 +28,11 @@ case "$arch" in amd64|arm64) ;; *) exit 1 ;; esac
 mkdir -m 700 "$queue_dir/bin" "$queue_dir/one" "$queue_dir/two" "$queue_dir/peers"
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -o "$queue_dir/bin/executor.test" ./internal/executor
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$queue_dir/bin/saas-site" ./cmd/saas-site
+queue_caddy_node="${OPSVIEW_SAAS_QUEUE_CADDY_NODE:-}"
+if [ -n "$queue_caddy_node" ]; then
+  case "$queue_caddy_node" in one|two) ;; *) exit 1 ;; esac
+  install -m 0755 "${OPSVIEW_SAAS_QUEUE_CADDY_BINARY:?set to the OpsView Caddy binary for the fixture architecture}" "$queue_dir/bin/caddy"
+fi
 queue_pebble="$(docker create --network none --platform "linux/$arch" ghcr.io/letsencrypt/pebble:2.10.1@sha256:ddf230642b1a584f519f32e347de1b05a6e4c1f6c35c1863b33effeab5f78199)"
 docker cp "$queue_pebble:/app" "$queue_dir/bin/pebble"
 chmod 0755 "$queue_dir/bin/pebble"
@@ -104,7 +109,11 @@ run_node() {
     db_args=(-e "OPSVIEW_TEST_MYSQL_PASSWORD=$password" -e OPSVIEW_TEST_MYSQL_CLIENT_DIR=/opt/fixture-mysql)
     if [ "$handoff_mode" != domains ]; then db_args+=(-e OPSVIEW_SAAS_TEST_LIVE_MYSQL_SITE=1); fi
   fi
-  docker exec ${db_args[@]+"${db_args[@]}"} -e "OPSVIEW_SAAS_QUEUE_NODE=$1" -e OPSVIEW_SAAS_SITE_SYSTEMD_FIXTURE=isolated-container \
+  local web_args=()
+  if [ "$queue_caddy_node" = "$1" ]; then
+    web_args=(-e OPSVIEW_TEST_SYSTEM_CADDY=/fixture/caddy)
+  fi
+  docker exec ${db_args[@]+"${db_args[@]}"} ${web_args[@]+"${web_args[@]}"} -e "OPSVIEW_SAAS_QUEUE_NODE=$1" -e OPSVIEW_SAAS_SITE_SYSTEMD_FIXTURE=isolated-container \
     -e "OPSVIEW_SAAS_TEST_QUEUE_SLOW_RENDER=${OPSVIEW_SAAS_TEST_QUEUE_SLOW_RENDER:-0}" \
     -e "OPSVIEW_SAAS_TEST_QUEUE_HANDOFF=${OPSVIEW_SAAS_TEST_QUEUE_HANDOFF:-0}" \
     -e OPSVIEW_SAAS_NGINX_TEST_BINARY=/usr/sbin/nginx "$2" \

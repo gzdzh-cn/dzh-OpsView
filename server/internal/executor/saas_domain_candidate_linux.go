@@ -137,7 +137,7 @@ func (e *Engine) saasVerifyDomainCandidate(ctx context.Context, op model.Operati
 	if err != nil {
 		return nil, err
 	}
-	if err := e.saasPrivateNginxProbe(ctx, inst, filepath.Join(fileSource.Name(), "versions", manifest), saasActivated{Revision: key.Request, Manifest: manifest},
+	if err := e.saasPrivateWebServerProbe(ctx, inst, filepath.Join(fileSource.Name(), "versions", manifest), saasActivated{Revision: key.Request, Manifest: manifest},
 		layout, &def, &saasCandidateTLS{Host: spec.Domain, Directory: dir, Fingerprint: fingerprint}); err != nil {
 		return nil, err
 	}

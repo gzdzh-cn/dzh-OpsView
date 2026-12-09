@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"opsview/internal/logic"
@@ -32,11 +33,19 @@ type saasDomainCertificateOrder struct {
 // A rename only uses an HTTP-01 route on the new authority while the old
 // virtual host still owns all production content. This path is derived from
 // the site and request IDs inside the executor.
-func saasDomainChallengeConfig(spec saasintegration.DomainChangeSpec, directory string, ipv6 bool) ([]byte, error) {
+func saasDomainChallengeConfig(inst model.Resource, spec saasintegration.DomainChangeSpec, directory string, ipv6 bool) ([]byte, error) {
 	if !spec.Valid() || !saasConfigRoot.MatchString(directory) || filepath.Clean(directory) != directory {
 		return nil, errSaaSConflict
 	}
 	domain := spec.Domain
+	if inst.Config.String("software") == "caddy" {
+		var out strings.Builder
+		fmt.Fprintf(&out, "http://%s:80 {\n route {\n", domain)
+		saasCaddyCheckAuthority(&out, domain, 80, 80)
+		saasCaddyChallengeRoute(&out, filepath.Dir(filepath.Dir(directory)))
+		out.WriteString("  respond 404\n }\n}\n")
+		return []byte(out.String()), nil
+	}
 	listen := ""
 	if ipv6 {
 		listen = "listen [::]:80; "
@@ -129,7 +138,7 @@ func (e *Engine) saasStageDomainCertificate(ctx context.Context, op model.Operat
 	if err != nil {
 		return nil, err
 	}
-	config, err := saasDomainChallengeConfig(spec, challengeDir, slices.ContainsFunc(approved, netip.Addr.Is6))
+	config, err := saasDomainChallengeConfig(inst, spec, challengeDir, slices.ContainsFunc(approved, netip.Addr.Is6))
 	if err != nil {
 		return nil, err
 	}
@@ -314,7 +323,7 @@ func (e *Engine) saasDomainChallenge(ctx context.Context, work, ingress *os.Root
 			}
 		}
 		if missing {
-			if err := saasStoreIngressProof(ingress, name, config); err != nil {
+			if err := saasAtomic(ingress, name, 0644, config); err != nil {
 				return err
 			}
 		}
@@ -330,6 +339,20 @@ func (e *Engine) saasDomainChallenge(ctx context.Context, work, ingress *os.Root
 				return err
 			}
 		}
+	}
+	if inst.Config.String("software") == "caddy" {
+		reload, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		if enable {
+			if err := e.webConfig(reload, inst, log, false); err != nil {
+				return err
+			}
+			return e.webConfig(reload, inst, log, true)
+		}
+		if err := e.saasRestartCaddy(reload, inst, log); err != nil {
+			return err
+		}
+		return saasJSON(work, saasDomainChallengeMarker, saasDomainChallengeState{Digest: digest, Phase: "cleared"})
 	}
 	reload, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()

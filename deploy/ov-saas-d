@@ -1,0 +1,492 @@
+#!/bin/bash
+# Host entry point for the instance installed with private SaaS releases on D.
+set -euo pipefail
+export PATH=/usr/bin:/bin
+
+panel=opsview-saas-d-v001-panel.service
+executor=opsview-saas-d-v001-executor.service
+releases=/srv/opsview-saas-d-v001/releases
+url=https://8.211.42.29:15141/
+base=/srv/opsview-saas-d-v001
+data="$base/panel"
+socket=/run/opsview-saas-d-v001/executor.sock
+panel_user=opsview-saas-d
+nginx_id=7d3a3adc2e3cc74825a700ef8675995c
+nginx_instance="$base/managed/instances/$nginx_id"
+nginx_unit="opsview-instance-$nginx_id.service"
+commands=(exit status start stop restart username password port info recover-access reset-2fa logs backup diagnose update 'ssl status' 'entry on' 'entry off' uninstall)
+labels=(退出 查看服务状态 启动面板服务 停止面板服务 重启面板服务 修改管理员用户名 修改或重置密码 查看公网端口与修改说明 查看登录链接和用户名 恢复面板访问 关闭双因素认证 查看服务日志 备份面板配置 导出诊断信息 查看专用发布升级说明 SSL证书管理 开启安全入口 关闭安全入口 节点退役预检)
+
+fail() { printf 'OpsView: %s\n' "$*" >&2; exit 1; }
+
+active_binary() {
+    local start exe pid running dir uid mode
+    start=$(systemctl show --property=ExecStart --value "$panel")
+    [[ $start =~ ^\{\ path=([^[:space:]\;]+)\ \; ]] || fail '无法读取面板服务的制品路径。'
+    exe=${BASH_REMATCH[1]}
+    [[ $exe == "$releases/"* && ${exe#"$releases/"} =~ ^v[0-9]+\.[0-9]+\.[0-9]+/bin/opsview$ ]] ||
+        fail '面板服务没有指向已登记的专用发布目录。'
+    [[ $(readlink -e -- "$exe") == "$exe" && -f $exe && -x $exe ]] ||
+        fail '已登记的面板程序不可用。'
+    dir=$exe
+    while [[ $dir != / ]]; do
+        read -r uid mode < <(stat -c '%u %a' -- "$dir")
+        [[ $uid == 0 ]] && (( (8#$mode & 0022) == 0 )) ||
+            fail '面板制品或其上级目录不受 root 独立控制。'
+        dir=${dir%/*}
+        dir=${dir:-/}
+    done
+    pid=$(systemctl show --property=MainPID --value "$panel")
+    if [[ $pid =~ ^[1-9][0-9]*$ ]] && running=$(readlink -- "/proc/$pid/exe"); then
+        [[ $running == "$exe" ]] || fail '运行中的面板与登记制品不一致，请先核对服务状态。'
+    fi
+    printf '%s\n' "$exe"
+}
+
+version() {
+    local exe v
+    exe=$(active_binary) || return 1
+    v=$("$exe" version) || return 1
+    [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $exe == "$releases/v$v/bin/opsview" ]] ||
+        fail '程序版本与登记发布目录不一致。'
+    printf 'v%s\n' "$v"
+}
+
+root_only() { [[ $EUID == 0 ]] || fail '此命令需要 root，请使用 sudo ov。'; }
+
+metadata() {
+    local exe
+    root_only
+    [[ -d $data && ! -L $data && -f $data/master.key && ! -L $data/master.key &&
+        -f $data/opsview.db && ! -L $data/opsview.db ]] || fail '当前面板数据或密钥不可用。'
+    exe=$(active_binary) || return 1
+    /usr/sbin/runuser -u "$panel_user" -- "$exe" "$@" --data "$data" --root "$base/managed" --socket "$socket"
+}
+
+confirm() {
+    local choice
+    if [[ ${2:-} == --yes ]]; then return; fi
+    [[ -t 0 ]] || fail '需要交互确认，或明确传入 --yes。'
+    read -r -p "$1 [y/N]：" choice && [[ $choice == y || $choice == Y ]]
+}
+
+account_change() {
+    root_only
+    local operation=$1 exe
+    shift
+    exe=$(active_binary) || return 1
+    [[ -d $data && ! -L $data && -f $data/master.key && ! -L $data/master.key &&
+        -f $data/opsview.db && ! -L $data/opsview.db ]] || fail '当前面板数据或密钥不可用。'
+    /usr/bin/python3 -I - "$exe" "$data" "$panel_user" "$operation" "$@" 3<&0 <<'PY'
+import getpass
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+
+exe, data, user, op, *args = sys.argv[1:]
+with os.fdopen(3, "r", closefd=False) as source:
+    def require_terminal():
+        if not source.isatty():
+            sys.exit("此操作需要交互终端")
+
+    generated = False
+    if op == "username":
+        if len(args) > 1:
+            sys.exit("用法：ov username [新用户名]")
+        if not args:
+            require_terminal()
+            print("新用户名（留空取消）：", end="", flush=True)
+        name = args[0] if args else source.readline().strip()
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{2,40}", name):
+            sys.exit("用户名无效或已取消")
+        value = {"username": name}
+    elif op == "password":
+        if args == ["--stdin"]:
+            password = source.buffer.read(74).removesuffix(b"\n").removesuffix(b"\r").decode()
+        elif args == ["--generate"]:
+            generated = True
+        elif not args:
+            require_terminal()
+            password = getpass.getpass("新密码（留空生成随机密码）：")
+            generated = not password
+            if not generated and getpass.getpass("再次输入新密码：") != password:
+                sys.exit("两次密码不一致")
+        else:
+            sys.exit("用法：ov password [--generate | --stdin]")
+        if generated:
+            password = secrets.token_urlsafe(24)
+        if not 12 <= len(password.encode()) <= 72:
+            sys.exit("密码须为 12–72 字节")
+        value = {"password": password}
+    elif op == "reset-2fa":
+        value = {"resetTOTP": True}
+    else:
+        sys.exit("未知账号操作")
+    proc = subprocess.run(
+        ["/usr/sbin/runuser", "-u", user, "--", exe, "admin-change", "--data", data],
+        input=json.dumps(value), text=True, check=False,
+    )
+    if proc.returncode:
+        sys.exit(proc.returncode)
+    print("管理员设置已更新，旧会话已失效。")
+    if generated:
+        print("新密码（仅显示一次）：", password)
+PY
+}
+
+login_address() {
+    if [[ $EUID == 0 ]]; then
+        local conf raw
+        conf="$nginx_instance/conf/sites/opsview-d-legacy-port.conf"
+        raw=$(sed -n '/^  # ov-saas-d browser entry$/,/^  # end ov-saas-d browser entry$/{s|^  location = /\([a-zA-Z0-9_-]\{32\}\) {$|\1|p;}' "$conf")
+        [[ -z $raw || $raw =~ ^[a-zA-Z0-9_-]{32}$ ]] || fail '安全入口状态不一致。'
+        printf '%s%s\n' "$url" "$raw"
+    else
+        printf '%s\n' "$url"
+    fi
+}
+
+diagnose() {
+    local v
+    v=$(version) || return 1
+    printf 'OpsView %s\n管理入口：%s\n' "$v" "$url"
+    systemctl show -p Id -p ActiveState -p UnitFileState "$panel" "$executor" || return 1
+    if [[ $EUID == 0 ]]; then
+        sqlite3 -readonly -batch "$data/opsview.db" 'SELECT "登记资源",count(*) FROM resources; SELECT state,count(*) FROM tasks GROUP BY state;'
+    fi
+}
+
+backup_node() (
+    root_only
+    umask 077
+    local v dir target stamp stage name
+    local -a units files
+    v=$(version)
+    dir="$base/ops/cli-backups"
+    [[ ! -L $dir ]] || fail '备份目录不能为符号链接。'
+    install -d -m 0700 "$dir"
+    [[ $(stat -c '%u:%a' -- "$dir") == 0:700 ]] || fail '备份目录必须仅供 root 访问。'
+    exec 9>"$dir/.lock"
+    flock -n 9 || fail '另一项节点备份正在运行。'
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    stage=$(mktemp -d "$dir/.backup-$stamp.XXXXXXXX")
+    trap 'find "$stage" -depth -delete' EXIT
+    target="$dir/opsview-$v-${stage##*/.backup-}.tar.gz"
+    [[ ! -e $target ]] || fail '备份目标已存在。'
+    [[ -f $data/opsview.db && ! -L $data/opsview.db ]] || fail '当前面板数据库不可用。'
+    sqlite3 -readonly -batch -bail -cmd '.timeout 5000' "$data/opsview.db" ".backup '$stage/opsview.db'"
+    [[ $(sqlite3 -readonly -batch -bail "$stage/opsview.db" 'PRAGMA quick_check') == ok ]] ||
+        fail '备份数据库未通过完整性检查。'
+    for name in master.key panel.pem; do
+        [[ -f $data/$name && ! -L $data/$name ]] || fail '当前面板密钥或证书不可用。'
+    done
+    units=(/etc/systemd/system/"$panel" /etc/systemd/system/"$panel".d
+        /etc/systemd/system/"$executor" /etc/systemd/system/"$executor".d
+        /etc/systemd/system/opsview-saas-d-v001-machine-edge.service
+        /etc/systemd/system/opsview-saas-d-v001-machine-edge.socket
+        /etc/systemd/system/opsview-saas-d-v001-machine-edge-guard.service
+        /etc/systemd/system/opsview-d-ip-certbot.service
+        /etc/systemd/system/opsview-d-ip-certbot.timer)
+    files=("$data/master.key" "$data/panel.pem" "$data/saas-integration" "$base/config"
+        /etc/opsview-d-admin /etc/letsencrypt-opsview-d-ip
+        /etc/letsencrypt/live/opsview-d.test.gzdzh.cn /etc/letsencrypt/archive/opsview-d.test.gzdzh.cn
+        "$base/managed/instances/7d3a3adc2e3cc74825a700ef8675995c/conf/sites/opsview-d-admin.conf"
+        "$base/managed/instances/7d3a3adc2e3cc74825a700ef8675995c/conf/sites/opsview-d-legacy-port.conf"
+        "${units[@]}")
+    for name in "${files[@]}"; do [[ -e $name && ! -L $name ]] || fail "节点配置不可用：$name"; done
+    printf 'Version: %s\nCaptured: %s\nScope: management metadata; no site files or business databases\n' \
+        "$v" "$stamp" > "$stage/RECEIPT"
+    tar -czf "$stage/bundle.tar.gz" -C "$stage" opsview.db RECEIPT -C / "${files[@]#/}"
+    tar -tzf "$stage/bundle.tar.gz" >/dev/null
+    ln -- "$stage/bundle.tar.gz" "$target"
+    printf '节点面板备份：%s\n' "$target"
+    sha256sum -- "$target"
+)
+
+node_entry() {
+    root_only
+    local op=$1
+    shift
+    [[ $# == 0 || ( $# == 1 && $1 == --yes ) ]] || fail '用法：ov entry on|off [--yes]'
+    if [[ $op == on ]]; then
+        confirm '为两个 HTTPS 面板入口开启（或轮换）安全路径？原入口和 Cookie 将失效。' "${1:-}" || return 1
+    else
+        confirm '关闭安全路径？HTTPS、运维 IP 白名单及登录认证继续生效。' "${1:-}" || return 1
+    fi
+    /usr/bin/python3 -I - "$op" "$nginx_instance" "$nginx_unit" "$base/ops" "$url" <<'PY'
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+op, instance, unit, ops, public_url = sys.argv[1:]
+instance, ops = Path(instance), Path(ops)
+nginx = instance / "runtime/sbin/nginx"
+conf = instance / "conf/nginx.conf"
+hosts = ["8.211.42.29:15141", "opsview-d.test.gzdzh.cn"]
+targets = [conf.parent / "sites" / f"opsview-d-{kind}.conf" for kind in ("legacy-port", "admin")]
+landing = Path("/etc/opsview-d-admin/browser-entry.html")
+start = "\n  # ov-saas-d browser entry\n"
+end = "  # end ov-saas-d browser entry\n"
+anchor = "\n  location = /api/v1/auth/login {"
+cookie = "opsview_node_entry"
+
+
+def locked(command):
+    return subprocess.check_output(command, text=True, stderr=subprocess.STDOUT)
+
+
+def check_root(path):
+    resolved = path.resolve(strict=True)
+    if resolved != path:
+        raise RuntimeError("入口配置不能使用符号链接")
+    for p in [path, *path.parents]:
+        info = p.stat()
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise RuntimeError("入口配置路径不受 root 独立控制")
+    return path.stat()
+
+
+def write(target, content, info=None):
+    fd, temp = tempfile.mkstemp(prefix=".ov-entry-", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            if info is not None:
+                os.fchown(f.fileno(), info.st_uid, info.st_gid)
+                os.fchmod(f.fileno(), stat.S_IMODE(info.st_mode))
+            else:
+                os.fchmod(f.fileno(), 0o644)
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, target)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def probe(host, path="/", value=""):
+    name, _, port = host.partition(":")
+    port = port or "443"
+    args = ["/usr/bin/curl", "-q", "--noproxy", "*", "--max-time", "6",
+            "--connect-to", f"{name}:{port}:127.0.0.1:{port}", "-sS",
+            "-o", "/dev/null", "-w", "%{http_code}"]
+    # Keep the path and cookie out of the curl process arguments and errors.
+    config = f'url = "https://{host}{path}"\n'
+    if value:
+        config += f'cookie = "{cookie}={value}"\n'
+    result = subprocess.run([*args, "--config", "-"], input=config, text=True, capture_output=True)
+    if result.returncode:
+        raise RuntimeError("入口 HTTPS 探测失败")
+    return result.stdout
+
+
+def regen(text, token):
+    if text.count(start) != text.count(end) or text.count(start) > 1 or text.count(anchor) != 1:
+        raise RuntimeError("管理入口配置已变更")
+    if start in text:
+        text = re.sub(re.escape(start) + r"[\s\S]*?" + re.escape(end), "", text)
+        if text.count(guard) != 2:
+            raise RuntimeError("安全入口规则不完整")
+        text = text.replace(guard, "")
+    if cookie in text or "$ov_d_entry_allowed" in text or text.count(anchor) != 1:
+        raise RuntimeError("入口配置存在未知限制")
+    if not token:
+        return text
+    value = hashlib.sha256(token.encode()).hexdigest()
+    # Gate login and the app after preserving the original IP access rules.
+    # The secret path is a static response, so Nginx applies the same allowlist.
+    # No proxy or rewrite logs should expose the entrance URL.
+    block = (f"{start}"
+             f"  set $ov_d_entry_allowed 0;\n"
+             f'  if ($cookie_{cookie} = "{value}") {{ set $ov_d_entry_allowed 1; }}\n'
+             f"  location = /{token} {{\n"
+             f"    alias {landing};\n"
+             "    access_log off;\n"
+             "    default_type text/html;\n"
+             '    add_header Cache-Control "no-store" always;\n'
+             '    add_header Referrer-Policy "no-referrer" always;\n'
+             '    add_header Strict-Transport-Security "max-age=86400" always;\n'
+             f'    add_header Set-Cookie "{cookie}={value}; Path=/; Secure; HttpOnly; SameSite=Strict";\n'
+             "  }\n"
+             f"{end}")
+    text = text.replace(anchor, block + anchor, 1)
+    root = "\n  location / {\n    proxy_pass https://127.0.0.1:18796;"
+    if text.count(root) != 1:
+        raise RuntimeError("管理入口的路由已变更")
+    text = text.replace(anchor, anchor + guard, 1)
+    text = text.replace(root, root.replace("\n    proxy_pass", guard + "\n    proxy_pass"), 1)
+    return text
+
+
+guard = "\n    if ($ov_d_entry_allowed = 0) { return 404; }"
+try:
+    for path in [nginx, conf, ops, landing.parent, *targets]:
+        check_root(path)
+    if landing.exists() or landing.is_symlink():
+        check_root(landing)
+    svc = locked(["/usr/bin/systemctl", "show", "-p", "ExecReload", "--value", unit])
+    if f"path={nginx} ;" not in svc or f"-c {conf} -s reload" not in svc:
+        raise RuntimeError("受管 Nginx 的启动配置已变更")
+    lock_fd = os.open(ops / "browser-entry.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(lock_fd, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        old = [path.read_bytes() for path in targets]
+        infos = [path.stat() for path in targets]
+        enabled = [start.encode() in data for data in old]
+        if len(set(enabled)) != 1:
+            raise RuntimeError("两个面板入口状态不一致，请先核对配置")
+        token = secrets.token_urlsafe(24) if op == "on" else ""
+        next_conf = [regen(data.decode(), token).encode() for data in old]
+        if old == next_conf:
+            print("安全入口已关闭")
+            sys.exit(0)
+        if token:
+            write(landing, b'<!doctype html><meta charset="utf-8"><title>OpsView</title><meta http-equiv="refresh" content="0;url=/"><a href="/">OpsView</a>\n')
+        receipt = Path(tempfile.mkdtemp(prefix="browser-entry-", dir=ops))
+        for target, data, info in zip(targets, old, infos):
+            write(receipt / target.name, data, info)
+        cmd = [str(nginx), "-t", "-p", str(instance / "runtime") + "/", "-c", str(conf)]
+        try:
+            for target, data, info in zip(targets, next_conf, infos):
+                write(target, data, info)
+            locked(cmd)
+            locked(["/usr/bin/systemctl", "reload", unit])
+            for _ in range(15):
+                if all(probe(host) == ("404" if token else "200") and
+                       (not token or (probe(host, "/" + token) == "200" and
+                        probe(host, "/", hashlib.sha256(token.encode()).hexdigest()) == "200"))
+                       for host in hosts):
+                    break
+                time.sleep(0.5)
+            else:
+                raise RuntimeError("两个面板入口未通过 HTTPS 验证")
+        except Exception:
+            print(f"原入口配置备份：{receipt}", file=sys.stderr)
+            for target, data, info in zip(targets, old, infos):
+                write(target, data, info)
+            locked(cmd)
+            locked(["/usr/bin/systemctl", "reload", unit])
+            raise
+    print(f"安全入口已开启，旧链接已失效。\n登录地址：{public_url}{token}" if token else "安全入口已关闭")
+except (OSError, RuntimeError, subprocess.SubprocessError):
+    print("入口设置失败，请核对受管 Nginx 和原入口状态。", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+help_menu() {
+    local v
+    v=$(version) || return 1
+    printf 'OpsView %s 终端管理（SaaS 节点 D）\n' "$v"
+    printf '面板：%s\n' "$url"
+    local i
+    for i in "${!labels[@]}"; do printf '%2d. %s\n' "$i" "${labels[i]}"; done
+    printf '%s\n' '命令：ov version | status | start | stop | restart | username | password | info | reset-2fa | recover-access | logs | backup | diagnose' \
+        '高级：ov panel on|off；ov security status|recover；ov ssl status|renew；ov port；ov entry on|off；ov update；ov uninstall' \
+        '公网端口、私有发布升级和节点退役须按独立运维流程执行。'
+}
+
+run() {
+    local v command=$1
+    shift
+    case "$command" in
+        version|--version|-v|status|logs|help|--help|-h)
+            [[ $# == 0 ]] || fail '命令不接受额外参数。' ;;
+    esac
+    case "$command" in
+        version|--version|-v) version ;;
+        status) v=$(version) || return 1; printf 'OpsView %s\n' "$v"; systemctl --no-pager --lines=0 status "$panel" "$executor" ;;
+        info)
+            [[ $# == 0 ]] || fail '公网地址由本节点的 HTTPS 入口配置管理。'
+            v=$(version) || return 1
+            printf 'OpsView %s\n面板：' "$v"; login_address
+            if [[ $EUID == 0 ]]; then metadata admin-info; fi ;;
+        logs) journalctl --no-pager -n 100 -u "$panel" -u "$executor" ;;
+        start|stop|restart)
+            root_only
+            [[ $# == 0 ]] || fail '服务操作不接受额外参数。'
+            if [[ $command == start ]]; then systemctl start "$executor" || return 1; fi
+            systemctl "$command" "$panel" ;;
+        username|password) account_change "$command" "$@" ;;
+        reset-2fa|recover-access)
+            root_only
+            [[ $# == 0 || ( $# == 1 && $1 == --yes ) ]] || fail "用法：ov $command [--yes]"
+            if [[ $command == reset-2fa ]]; then
+                confirm '确认关闭管理员双因素认证并使旧会话失效？' "${1:-}" && account_change reset-2fa
+            else
+                confirm '确认清除面板自身 IP 限制并结束会话？外层 Nginx 运维白名单保留。' "${1:-}" && metadata recover-access
+            fi ;;
+        backup) [[ $# == 0 ]] || fail '备份不接受额外参数。'; backup_node ;;
+        diagnose) [[ $# == 0 ]] || fail '诊断不接受额外参数。'; diagnose ;;
+        panel)
+            [[ $# == 1 && ( $1 == on || $1 == off ) ]] || fail '用法：ov panel on|off'
+            if [[ $1 == on ]]; then printf '{"enabled":true}\n'; else printf '{"enabled":false}\n'; fi | metadata panel-entry ;;
+        security)
+            case "${1:-}" in
+                status) [[ $# == 1 ]] || fail '用法：ov security status'; metadata security-status ;;
+                recover)
+                    [[ $# == 1 || ( $# == 2 && $2 == --yes ) ]] || fail '用法：ov security recover [--yes]'
+                    confirm '确认恢复面板认证默认设置并撤销旧会话？SaaS 机器身份和外层白名单保留。' "${2:-}" && metadata security-recover ;;
+                *) fail '用法：ov security status|recover [--yes]' ;;
+            esac ;;
+        ssl)
+            case "${1:-status}" in
+                status|on)
+                    [[ $# -le 1 ]] || fail '用法：ov ssl status|on'
+                    printf '当前管理入口：%s\n此节点的公网面板固定使用 HTTPS。\n' "$url"
+                    if [[ $EUID == 0 ]]; then
+                        openssl x509 -in /etc/letsencrypt-opsview-d-ip/live/opsview-d-public-ip/cert.pem -noout -issuer -dates || return 1
+                        systemctl --no-pager is-active opsview-d-ip-certbot.timer
+                    fi ;;
+                off) fail '公网管理入口固定使用 HTTPS，不能降级为明文。请使用 ov ssl status 查看证书。' ;;
+                renew) [[ $# == 1 ]] || fail '用法：ov ssl renew'; root_only; systemctl start opsview-d-ip-certbot.service ;;
+                *) fail '用法：ov ssl status|renew。IP 证书由本节点定时续期。' ;;
+            esac ;;
+        port)
+            printf '当前公网端口：15141。此端口由受管 Nginx 提供；环回面板端口和 SaaS 机器端口分别管理。修改需按节点运维流程核对防火墙、证书和备用入口。\n'
+            [[ $# == 0 ]] ;;
+        entry)
+            [[ $# -ge 1 ]] || fail '用法：ov entry on|off [--yes]'
+            case "$1" in on|off) node_entry "$@" ;; *) fail '用法：ov entry on|off [--yes]' ;; esac ;;
+        update)
+            version || return 1
+            printf '本节点使用私有 SaaS 发布包。备份并校验制品摘要后，通过 SaaS 节点升级流程更新两个在用单元。\n'
+            [[ $# == 0 ]] ;;
+        uninstall)
+            diagnose || return 1
+            printf '在管站点、发布版本和机器身份由本实例持有。必须先在 SaaS 完成迁移或退役并核对归属，之后才可退役节点。\n'
+            return 1 ;;
+        init) [[ $# == 0 ]] || fail '初始化不接受额外参数。'; metadata admin-init ;;
+        help|--help|-h) help_menu ;;
+        *) fail '此入口只管理 SaaS 专用实例。请运行 ov help 查看支持的命令。' ;;
+    esac
+}
+
+if (( $# > 0 )); then
+    run "$@"
+elif [[ ${0##*/} == opsview || ! -t 0 ]]; then
+    help_menu
+else
+    while :; do
+        help_menu
+        printf '请输入编号：'
+        if ! IFS= read -r choice; then exit 0; fi
+        [[ $choice == 0 ]] && exit 0
+        if [[ $choice =~ ^[1-9][0-9]?$ ]] && (( choice < ${#commands[@]} )); then
+            read -r -a selected <<< "${commands[choice]}"
+            (run "${selected[@]}") || :
+        else
+            printf '无效编号。\n'
+        fi
+    done
+fi

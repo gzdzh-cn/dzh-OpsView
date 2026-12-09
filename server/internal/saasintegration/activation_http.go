@@ -148,7 +148,13 @@ func serveManagedActivation(cfg Config, node string, w http.ResponseWriter, r *h
 		writeReleaseError(w, errRevoked)
 		return
 	}
+	recordFault := func(code string) {
+		cfg.inbox.recordPublishFault(releaseRecord{releaseReceipt: releaseReceipt{Node: node, Site: site, Request: request}, Principal: client.Principal}, "activate", code)
+	}
 	if err != nil {
+		if !errors.Is(err, ErrActivationMissing) && !errors.Is(err, ErrActivationConflict) && !errors.Is(err, ErrActivationDenied) && !errors.Is(err, ErrActivationBusy) {
+			recordFault("ACTIVATION_UNAVAILABLE")
+		}
 		writeActivationError(w, err)
 		return
 	}
@@ -159,6 +165,11 @@ func serveManagedActivation(cfg Config, node string, w http.ResponseWriter, r *h
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if out.State == "failed" {
+		recordFault("ACTIVATION_FAILED")
+	} else if out.State == "reconcile" {
+		recordFault("ACTIVATION_RECONCILIATION_REQUIRED")
+	}
 	out.CanCancel = out.State == "queued" && !out.Started && !out.DomainSwitch
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(out)

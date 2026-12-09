@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"opsview/internal/model"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -151,8 +150,59 @@ func (g *dockerGateway) request(ctx context.Context, method, path string, body a
 	}
 	return nil, errors.New("Docker 请求失败")
 }
-func (e *Engine) dockerStatus(ctx context.Context) model.Config {
-	_, metadata, err := dockerAPI.negotiate(ctx)
+func dockerSocketUnavailable(err error) bool {
+	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)
+}
+
+// A socket file may outlive Docker. Verify the engine and its systemd unit
+// before offering to install or start it.
+func dockerLocalState(ctx context.Context) (status, reason string) {
+	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	unit, err := output(probe, "systemctl", "show", "--no-pager", "--property=LoadState,ActiveState", "docker.service")
+	if err != nil {
+		return "error", "无法核对 Docker 系统服务，请检查 systemd 后重新检测"
+	}
+	var load, active string
+	for _, line := range strings.Split(unit, "\n") {
+		key, value, _ := strings.Cut(line, "=")
+		switch key {
+		case "LoadState":
+			load = value
+		case "ActiveState":
+			active = value
+		}
+	}
+	_, daemonErr := exec.LookPath("dockerd")
+	switch load {
+	case "not-found":
+		_, cliErr := exec.LookPath("docker")
+		if errors.Is(daemonErr, exec.ErrNotFound) && errors.Is(cliErr, exec.ErrNotFound) {
+			return "not_installed", "尚未安装 Docker 引擎"
+		}
+		return "error", "检测到 Docker 组件，但缺少 docker.service，请检查现有安装"
+	case "loaded":
+		if daemonErr != nil {
+			return "error", "检测到 docker.service，但缺少 Docker 引擎程序，请检查现有安装"
+		}
+		switch active {
+		case "inactive", "failed":
+			return "stopped", "Docker 已安装，服务尚未启动"
+		case "active":
+			return "error", "Docker 服务正在运行，但无法连接本机 Docker 套接字"
+		case "activating", "deactivating", "reloading":
+			return "error", "Docker 服务状态正在变化，请稍后重新检测"
+		}
+	case "masked":
+		return "error", "Docker 系统服务已被屏蔽，请检查 systemd 配置"
+	}
+	return "error", "无法确认 Docker 系统服务状态，请检查 systemd 配置"
+}
+
+func (e *Engine) dockerStatus(ctx context.Context) model.Config { return dockerAPI.status(ctx) }
+
+func (g *dockerGateway) status(ctx context.Context) model.Config {
+	_, metadata, err := g.negotiate(ctx)
 	if metadata == nil {
 		metadata = model.Config{}
 	}
@@ -164,14 +214,8 @@ func (e *Engine) dockerStatus(ctx context.Context) model.Config {
 		if metadata.String("engineVersion") != "" {
 			status = "incompatible"
 			reason = err.Error()
-		} else if _, socketErr := os.Stat("/var/run/docker.sock"); os.IsNotExist(socketErr) || errors.Is(err, syscall.ECONNREFUSED) {
-			if _, binaryErr := exec.LookPath("dockerd"); binaryErr != nil && os.IsNotExist(socketErr) {
-				status = "not_installed"
-				reason = "尚未安装 Docker 引擎"
-			} else {
-				status = "stopped"
-				reason = "Docker 已安装，服务尚未启动"
-			}
+		} else if dockerSocketUnavailable(err) {
+			status, reason = dockerLocalState(ctx)
 		}
 	}
 	metadata["status"] = status

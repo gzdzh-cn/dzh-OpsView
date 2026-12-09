@@ -203,10 +203,10 @@ func (e *Engine) saasSwitchSecondaryIngress(ctx context.Context, managed, work, 
 		}
 		reload, stop := context.WithTimeout(ctx, 8*time.Second)
 		defer stop()
-		if err := e.nginx(reload, inst, log, "-t"); err != nil {
+		if err := e.webConfig(reload, inst, log, false); err != nil {
 			return err
 		}
-		if err := e.nginx(reload, inst, log, "-s", "reload"); err != nil {
+		if err := e.webConfig(reload, inst, log, true); err != nil {
 			return err
 		}
 		latest, err := readLive()

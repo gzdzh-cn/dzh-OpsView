@@ -39,14 +39,26 @@ func pathContains(parent, child string) bool {
 }
 func (e *Engine) filePrivatePaths() []string {
 	paths := []string{filepath.Join(e.Root, "site-users"), filepath.Join(e.Root, "nginx-recovery"), filepath.Join(e.Root, "client-auth"), filepath.Join(e.Root, "jobs"), filepath.Join(e.Root, "firewall-admin"), filepath.Join(e.Root, "firewall"), e.firewallModePath(), e.sshPendingPath(), e.sshServicePath(), filepath.Join(e.Root, "ssh-managed-users.json"), e.pendingPath(), filepath.Join(e.Root, "ssh-conflict.conf"), filepath.Join(e.Root, "state"), filepath.Join(e.Root, "executor.key"), filepath.Join(e.Root, "backup.key"), filepath.Join(e.Root, "file-manager"), filepath.Join(filepath.Dir(e.Root), "panel"), "/var/lib/opsview/panel", "/var/lib/opsview/panel-backups", "/run/opsview", "/var/run/docker.sock", "/etc/opsview/trust", "/etc/opsview/trust.d"}
-	// Website credentials are consumed by Nginx, never by general file APIs.
-	for _, name := range []string{"auth", "cert", "domain-tls"} {
+	// Website credentials are consumed by the Web server, never by general file APIs.
+	for _, name := range []string{"auth", "cert", "domain-tls", "secondary-tls"} {
 		matches, _ := filepath.Glob(filepath.Join(e.Root, "sites", "*", name))
 		paths = append(paths, matches...)
 	}
-	for _, dir := range []string{"saas-managed", "saas-site-backups", "saas-site-handoffs", "saas-handoff-keys", "saas-handoff-trust", saasTargetDomainCertificateRoot, "saas-certificates", "saas-domain-changes", "saas-secondary-changes"} {
+	for _, dir := range []string{"certificates", "panel-acme", "acme-account.key", "acme-account.enc", "acme-registration.json", "saas-managed", "saas-site-backups", "saas-site-handoffs", "saas-handoff-keys", "saas-handoff-trust", saasTargetDomainCertificateRoot, "saas-certificates", "saas-domain-changes", "saas-secondary-changes"} {
 		paths = append(paths, filepath.Join(e.Root, dir))
 	}
+	// Uninstalled instances retain their directories after the executor record is removed.
+	for _, relative := range []string{"conf/saas-tls", "data/caddy"} {
+		matches, _ := filepath.Glob(filepath.Join(e.Root, "instances", "*", relative))
+		paths = append(paths, matches...)
+	}
+	for _, instance := range e.states() {
+		if instance.Kind == "instance" && instance.Config.String("software") == "caddy" {
+			base := filepath.Join(e.Root, "instances", instance.ID)
+			paths = append(paths, filepath.Join(base, "data"), filepath.Join(base, "conf"))
+		}
+	}
+
 	if e.socketPath != "" {
 		paths = append(paths, e.socketPath)
 	}

@@ -1,0 +1,82 @@
+name: Verify Caddy native packages
+on:
+  push:
+    tags: ['software-caddy-v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  systemd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:22.04', 'ubuntu:24.04', 'debian:bookworm-slim', 'debian:trixie-slim']
+        entry: [caddy-2.11.9, caddy-2.10.2, caddy-2.9.1]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - run: mkdir -p dist/native
+      - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c -o ../dist/native-smoke.test ./internal/executor
+        working-directory: server
+      - name: Compile and verify the systemd service
+        run: ./scripts/native-package-ci.sh
+        env:
+          NATIVE_IMAGE: ${{ matrix.image }}
+          NATIVE_ENTRY: ${{ matrix.entry }}
+          PACKAGE_MODE: build
+      - name: Verify the binary package on a clean target
+        run: ./scripts/native-package-ci.sh
+        env:
+          NATIVE_IMAGE: ${{ matrix.image }}
+          NATIVE_ENTRY: ${{ matrix.entry }}
+          PACKAGE_MODE: verify
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: caddy-acceptance-${{ strategy.job-index }}
+          path: |
+            dist/native/*.json
+            dist/native-acceptance-*.log
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: caddy-package-${{ strategy.job-index }}
+          path: |
+            dist/native/*.tar.gz
+            dist/native/*.tar.gz.json
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    if: startsWith(github.ref, 'refs/tags/software-caddy-v')
+    needs: systemd
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: caddy-package-*
+          path: dist/packages
+          merge-multiple: true
+      - name: Publish the accepted Caddy archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOFTWARE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python3 scripts/native-package-catalog.py --caddy-only
+          if gh release view "$SOFTWARE_TAG" >/dev/null 2>&1; then
+            echo 'Software release already exists; refusing overwrite' >&2
+            exit 1
+          fi
+          sha256sum dist/packages/*.tar.gz | sed 's|  dist/packages/|  |' > dist/SHA256SUMS
+          gh release create "$SOFTWARE_TAG" dist/packages/*.tar.gz dist/verified-catalog.json dist/native-acceptance.json dist/SHA256SUMS \
+            --verify-tag --title "OpsView verified Caddy packages $SOFTWARE_TAG" \
+            --notes 'Caddy 2.11.9, 2.10.2 and 2.9.1 packages passed source and clean binary installation with systemd on Ubuntu 22.04/24.04 and Debian 12/13 (Linux amd64).' \
+            --prerelease --latest=false

@@ -92,6 +92,14 @@ func (e *Engine) system(ctx context.Context, op model.Operation, log func(string
 		}
 		return model.Config{"resources": out}, nil
 	case "system.start-docker":
+		dockerAPI.invalidate()
+		state := dockerAPI.status(ctx)
+		if state.String("status") == "ready" {
+			return model.Config{}, nil
+		}
+		if state.String("status") != "stopped" {
+			return nil, errors.New(state.String("reason"))
+		}
 		err := systemctl(ctx, log, "start", "docker.service")
 		dockerAPI.invalidate()
 		return model.Config{}, err
@@ -101,8 +109,10 @@ func (e *Engine) system(ctx context.Context, op model.Operation, log func(string
 		if err := checkOS(); err != nil {
 			return nil, err
 		}
-		if _, err := exec.LookPath("docker"); err == nil {
-			return nil, errors.New("检测到已有 Docker 安装，仅提供状态检查，不自动替换")
+		dockerAPI.invalidate()
+		state := dockerAPI.status(ctx)
+		if state.String("status") != "not_installed" {
+			return nil, fmt.Errorf("仅可在未安装 Docker 时执行安装：%s", state.String("reason"))
 		}
 		if err := run(ctx, log, "", []string{"DEBIAN_FRONTEND=noninteractive"}, nil, "apt-get", "update"); err != nil {
 			return nil, err

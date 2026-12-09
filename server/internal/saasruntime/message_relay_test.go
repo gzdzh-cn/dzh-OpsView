@@ -59,7 +59,7 @@ func TestMessageRelayReplaysExactScopedReceiptAfterDisconnect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := FormSubmission{Token: ch.Token, Captcha: "41329", Values: map[string][]string{"attr_4": {"<原消息 & 字段>"}, "attr_8": {"网站"}}}
+	in := FormSubmission{Token: ch.Token, Captcha: "4132", Values: map[string][]string{"attr_4": {"<原消息 & 字段>"}, "attr_8": {"网站"}}}
 	if committed, err := store.Submit(ctx, fixtureRevision, fixtureForm, fixtureVisitor, from, in); err != nil || !committed.Accepted {
 		t.Fatalf("visitor could not commit while offline: %+v %v", committed, err)
 	}

@@ -1,0 +1,49 @@
+--- a/modules/caddyhttp/matchers.go
++++ b/modules/caddyhttp/matchers.go
+@@ -313,4 +313,5 @@
+ 
+ 	if m.large() {
++		reqHostLower := strings.ToLower(reqHost)
+ 		// fast path: locate exact match using binary search (about 100-1000x faster for large lists)
+ 		pos := sort.Search(len(m), func(i int) bool {
+@@ -318,7 +319,7 @@
+ 				return false
+ 			}
+-			return m[i] >= reqHost
++			return m[i] >= reqHostLower
+ 		})
+-		if pos < len(m) && m[pos] == reqHost {
++		if pos < len(m) && m[pos] == reqHostLower {
+ 			return true, nil
+ 		}
+@@ -534,4 +535,5 @@
+ 
+ func (MatchPath) matchPatternWithEscapeSequence(escapedPath, matchPath string) bool {
++	escapedPath = strings.ToLower(escapedPath)
+ 	// We would just compare the pattern against r.URL.Path,
+ 	// but the pattern contains %, indicating that we should
+--- a/modules/caddyhttp/reverseproxy/reverseproxy.go
++++ b/modules/caddyhttp/reverseproxy/reverseproxy.go
+@@ -853,5 +853,7 @@
+ 			}
+ 			h := rw.Header()
+-			copyHeader(h, http.Header(header))
++			upstreamHeaders := http.Header(header).Clone()
++			stripHopByHopHeaders(upstreamHeaders)
++			copyHeader(h, upstreamHeaders)
+ 			rw.WriteHeader(code)
+ 
+@@ -1365,4 +1367,13 @@
+ }
+ 
++// stripHopByHopHeaders removes hop-by-hop headers from h, including any
++// headers nominated by the Connection header.
++func stripHopByHopHeaders(h http.Header) {
++	removeConnectionHeaders(h)
++	for _, hop := range hopHeaders {
++		h.Del(hop)
++	}
++}
++
+ // statusError returns an error value that has a status code.
+ func statusError(err error) error {

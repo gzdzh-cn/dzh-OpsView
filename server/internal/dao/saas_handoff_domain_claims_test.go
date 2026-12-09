@@ -151,6 +151,10 @@ func TestSaaSHandoffDomainClaimsProtectAllNames(t *testing.T) {
 	if domain, err := s.CheckFreshSaaSHandoffDomains(ctx, other, nginx.ID, 1, in.Domains, taken); domain != in.Domains.Primary || !errors.Is(err, api.ErrDomainTaken) {
 		t.Fatalf("fresh preflight ignored existing reservation: %q %v", domain, err)
 	}
+	if _, err := s.Enqueue(model.Operation{Name: "instance.uninstall", Resource: nginx}); err == nil ||
+		!strings.Contains(err.Error(), in.Domains.Primary+"（SaaS 交接）") {
+		t.Fatalf("uninstall ignored the pending SaaS handoff: %v", err)
+	}
 	pk := api.ProvisionKey{Node: key.Node, Principal: key.Principal, Site: key.Site, Request: security.ID()}
 	spec := api.ProvisionSpec{Domain: "elsewhere.example.net", Name: "fixture", Bytes: 64}
 	token, _, err := s.IssueSaaSProvision(ctx, pk, spec, nginx.ID, nginx.Revision, 0, allow)

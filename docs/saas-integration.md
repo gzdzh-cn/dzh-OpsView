@@ -355,6 +355,10 @@ OpenAPI 1.55.0 新增能力 `release.cdn_versions`：schema 4 的每个 `cdn: tr
 `OPSVIEW_SAAS_SYSTEMD_FULL=1 OPSVIEW_SAAS_SYSTEMD_ACME=1 OPSVIEW_SAAS_MANAGED_CDN_FIXTURE=1 bash scripts/test-saas-systemd-linux.sh` 使用真实 mTLS 接收、Nginx 和隔离 HTTPS 边缘，验证只传清单引用、坏摘要阻断、按原候选继续、两个方向的回滚，以及重新启用时继续原停用策略。实云仍须另行验证。
 
 
+### 留言验证码的节点能力
+
+有上传权限的机器身份可发现 `release.form_captcha_optional`。表单定义在发布件中可声明 `captcha_optional: true`，缺省或为 false 时要求验证码。免验证码的挑战不返回图片或位数，但仍签发绑定当前访客、站点、表单及版本的短期令牌；`captcha_required` 明确区分两种模式。新签发的数字验证码为四位。SaaS 对不支持此能力的节点保留历史发布，并拒绝含免验证码表单的新发布。
+
 ### 跨节点运行数据交接进度
 
 SQLite 底层已验证从本地一致快照构造私有交接文件，再按源文件大小、SHA-256、格式版本和本站编号核对并重新建库。只保留已提交留言原字节、原表单定义、待补传队列、已接受访客回执和浏览计数。节点账户、证书、Nginx 配置、发布树、尚未完成的验证码以及临时限流状态均不包含。目标已有状态或校验不符均拒绝，不用旧快照覆盖新留言。

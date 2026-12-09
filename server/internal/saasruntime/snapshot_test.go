@@ -21,7 +21,7 @@ func TestStateSnapshotIncludesWALAndSurvivesSourceUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	receipt, err := store.Submit(ctx, fixtureRevision, fixtureForm, fixtureVisitor, ip,
-		FormSubmission{Token: challenge.Token, Captcha: "41329", Values: map[string][]string{"attr_4": {"快照"}}})
+		FormSubmission{Token: challenge.Token, Captcha: "4132", Values: map[string][]string{"attr_4": {"快照"}}})
 	if err != nil || !receipt.Accepted {
 		t.Fatalf("fixture submission not committed: %+v (%v)", receipt, err)
 	}

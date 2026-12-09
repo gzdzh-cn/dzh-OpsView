@@ -379,7 +379,7 @@ func testSecondaryIngressCutover(t *testing.T, ctx context.Context, e *Engine, r
 					state = after
 				}
 				if len(state.Conf) == 0 {
-					return e.saasDrainReclaimNginx(ctx, instance, []string{"server_name " + host + ";"})
+					return e.saasDrainReclaimWeb(ctx, instance, []string{"server_name " + host + ";"})
 				}
 				diag, err := e.saasManagedDiagnostic(ctx, ref.ID, host, primary, layout)
 				if err != nil || diag.AliasDigest != saasHash(access) || diag.Policy != "enabled" {

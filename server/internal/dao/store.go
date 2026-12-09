@@ -182,10 +182,14 @@ func (s *Store) Create(r *model.Resource) error {
 	sw, ver := instanceVersion(r)
 	if sw != "" && ver != "" {
 		var existing string
-		if sw == "nginx" {
-			er := tx.QueryRow(`SELECT resource_id FROM software_versions WHERE software='nginx' LIMIT 1`).Scan(&existing)
+		if model.IsWebServer(sw) {
+			var software string
+			er := tx.QueryRow(`SELECT resource_id, software FROM software_versions WHERE software IN ('nginx','caddy') ORDER BY software=? DESC, resource_id LIMIT 1`, sw).Scan(&existing, &software)
 			if er == nil {
-				return &model.DuplicateVersion{ResourceID: existing}
+				if software == sw && sw == "nginx" {
+					return &model.DuplicateVersion{ResourceID: existing}
+				}
+				return &model.WebServerOccupied{ResourceID: existing, Software: software}
 			}
 			if !errors.Is(er, sql.ErrNoRows) {
 				return er
@@ -450,7 +454,7 @@ func (s *Store) enqueueTxWithDomainPreparation(tx *sql.Tx, op model.Operation, r
 			}
 		}
 	}
-	if op.Name == "site.apply" {
+	if op.Name == "site.apply" || op.Name == "site.certificate" && op.Params.String("certificateId") != "" {
 		var rev int
 		if e = tx.QueryRow(`SELECT revision FROM resources WHERE id=?`, op.Resource.ID).Scan(&rev); e != nil {
 			return t, e
@@ -470,6 +474,11 @@ func (s *Store) enqueueTxWithDomainPreparation(tx *sql.Tx, op model.Operation, r
 			return t, err
 		} else if held {
 			return t, errors.New("该实例保留有 SaaS 迁移源库，需先通过独立清理流程核对")
+		}
+	}
+	if op.Name == "instance.uninstall" && model.IsWebServer(op.Resource.Config.String("software")) {
+		if err := s.checkWebServerUninstall(tx, op.Resource.ID); err != nil {
+			return t, err
 		}
 	}
 	if op.Resource.Kind == "database" && !saasDatabaseTaskOperation(op.Name) {

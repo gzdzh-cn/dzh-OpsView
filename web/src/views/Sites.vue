@@ -9,7 +9,17 @@ import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { usePanel } from '../stores/panel'
-import { action, api, post, errorText, size, date, type Resource, type Config } from '../lib/api'
+import {
+  action,
+  api,
+  post,
+  errorText,
+  size,
+  date,
+  type Resource,
+  type Config,
+  type Task,
+} from '../lib/api'
 import SiteCreate from '../components/SiteCreate.vue'
 import SiteRuntimeFields from '../components/SiteRuntimeFields.vue'
 const runtimeFields = ref<InstanceType<typeof SiteRuntimeFields>>()
@@ -23,6 +33,7 @@ import SiteConfigViewer from '../components/SiteConfigViewer.vue'
 import SiteAlerts from '../components/SiteAlerts.vue'
 import SiteSafety from '../components/SiteSafety.vue'
 import { observeSiteTask } from '../lib/siteTask'
+import { certificateCoversSite, type CertificateLibrary } from '../lib/certificates'
 const route = useRoute()
 const reads = new AbortController()
 onBeforeUnmount(() => reads.abort())
@@ -50,12 +61,53 @@ const panel = usePanel(),
   directories = ref<string[]>([]),
   cert = ref({ certificate: '', privateKey: '' })
 if (route.query.tab) tab.value = String(route.query.tab)
-const nginx = computed(() =>
+const availableCertificates = ref<CertificateLibrary['rows']>([])
+const chosenCertificate = ref('')
+const compatibleCertificates = computed(() => {
+  const site = selected.value
+  if (!site || site.config.saasManagedRevision || site.config.saasPrepareProof) return []
+  return availableCertificates.value.filter((item) => certificateCoversSite(item, site.config))
+})
+watch([page, () => selected.value?.id], async ([tab, id]) => {
+  availableCertificates.value = []
+  chosenCertificate.value = ''
+  if (tab !== 'ssl' || !id) return
+  try {
+    const result = await api<CertificateLibrary>('/ssl', { signal: reads.signal })
+    if (selected.value?.id === id && page.value === 'ssl') availableCertificates.value = result.rows
+  } catch (err) {
+    if (!isAbort(err) && selected.value?.id === id) error.value = errorText(err)
+  }
+})
+async function deployCertificate() {
+  const site = selected.value
+  if (!site || !chosenCertificate.value) return
+  saving.value = true
+  error.value = ''
+  try {
+    const task = await post<Task>('/ssl/' + chosenCertificate.value + '/deploy', {
+      siteId: site.id,
+      revision: site.revision,
+    })
+    const result = await observeSiteTask(task.id, reads.signal)
+    if (result.state !== 'succeeded') throw new Error(result.error || '证书部署未完成')
+    await panel.refresh(['resources', 'tasks'], true)
+    if (selected.value?.id === site.id) {
+      selected.value = panel.kind('site').find((item) => item.id === site.id) || site
+    }
+    ElMessage.success('证书已部署并通过 HTTPS 检查')
+  } catch (err) {
+    if (!isAbort(err)) error.value = errorText(err)
+  } finally {
+    saving.value = false
+  }
+}
+const webServers = computed(() =>
   panel
     .kind('instance')
     .filter(
       (r) =>
-        r.config.software === 'nginx' &&
+        ['nginx', 'caddy'].includes(r.config.software) &&
         ['ready', 'running', 'stopped'].includes(r.status) &&
         !r.config.installationIncomplete,
     ),
@@ -107,7 +159,7 @@ async function deleted() {
 }
 const initial = computed(() => ({
   type: tab.value === 'other' ? 'managed' : tab.value,
-  instanceId: nginx.value.find((r) => r.status === 'ready')?.id || nginx.value[0]?.id,
+  instanceId: webServers.value.find((r) => r.status === 'ready')?.id || webServers.value[0]?.id,
 }))
 const relatedBackups = computed(() =>
   panel.kind('backup').filter((r) => r.config.targetId === selected.value?.id),
@@ -361,10 +413,13 @@ async function loadLogs() {
     <el-tab-pane label="其他项目" name="other" />
   </el-tabs>
   <LoadingContent :busy="panel.pending.resources" :ready="panel.hasData.resources">
-    <div v-if="!nginx.length" class="surface nginx-required">
-      <h2>安装 Nginx，开始管理网站</h2>
-      <p>网站需要受管的 Nginx 入口。已有外部服务请先检查端口与配置冲突。</p>
-      <el-button type="primary" @click="$router.push('/software')">前往软件市场安装</el-button>
+    <div v-if="!webServers.length" class="surface web-entry-required">
+      <h2>安装 Web 服务，开始管理网站</h2>
+      <p>每个节点可选择一个受管 Web 入口。</p>
+      <el-button type="primary" @click="$router.push('/software?software=nginx')">
+        安装 Nginx
+      </el-button>
+      <el-button @click="$router.push('/software?software=caddy')">安装 Caddy</el-button>
     </div>
     <template v-else>
       <div class="site-toolbar">
@@ -376,7 +431,7 @@ async function loadLogs() {
           <span v-if="checked.length">（{{ checked.length }}）</span>
         </el-button>
         <SiteTools
-          :nginx="nginx"
+          :web-servers="webServers"
           @settings="
             (row, key) => {
               open(row)
@@ -704,7 +759,7 @@ async function loadLogs() {
             </el-form-item>
           </el-form>
           <p class="form-help">
-            模板生成受控路由，应用时检查 Nginx 配置；Laravel 请在网站目录中设置运行目录 public。
+            模板生成受控路由，应用时检查网站入口配置；Laravel 请在网站目录中设置运行目录 public。
           </p>
         </template>
         <template v-else-if="page === 'documents'">
@@ -788,8 +843,51 @@ async function loadLogs() {
         </template>
         <template v-else-if="page === 'ssl'">
           <p>当前证书：{{ date(selected?.config.certificateExpires) }}</p>
+          <el-form
+            label-position="top"
+            v-if="!selected?.config.saasPrepareProof && !selected?.config.saasManagedRevision"
+          >
+            <el-form-item label="从证书库部署">
+              <el-select
+                v-model="chosenCertificate"
+                filterable
+                placeholder="选择覆盖本站域名的证书"
+                no-data-text="没有可部署的证书"
+              >
+                <el-option
+                  v-for="item in compatibleCertificates"
+                  :key="item.id"
+                  :value="item.id"
+                  :label="item.domains.join('、') + ' · ' + date(item.expires)"
+                />
+              </el-select>
+            </el-form-item>
+            <DialogActions>
+              <router-link to="/ssl">SSL 管理</router-link>
+              <el-button
+                type="primary"
+                :loading="saving"
+                :disabled="!chosenCertificate"
+                @click="deployCertificate"
+              >
+                部署证书
+              </el-button>
+            </DialogActions>
+          </el-form>
           <el-form label-position="top">
-            <el-form-item label="ACME 邮箱"><el-input v-model="draft.email" /></el-form-item>
+            <router-link to="/settings?tab=common">在常用设置中管理证书申请邮箱</router-link>
+            <el-form-item
+              v-if="
+                webServers.find((item) => item.id === selected?.config.instanceId)?.config
+                  .software === 'caddy'
+              "
+              label="HTTPS 证书来源"
+            >
+              <el-select v-model="draft.tlsMode" placeholder="面板管理">
+                <el-option value="managed" label="面板管理" />
+                <el-option value="caddy-auto" label="Caddy 自动 HTTPS" />
+              </el-select>
+            </el-form-item>
             <el-checkbox v-model="draft.acceptACMETerms">同意所选 ACME 服务条款</el-checkbox>
             <el-form-item label="HTTPS 跳转">
               <el-switch v-model="draft.redirectHTTPS" />
@@ -797,7 +895,11 @@ async function loadLogs() {
           </el-form>
           <DialogActions><el-button @click="save">保存申请设置</el-button></DialogActions>
           <DialogActions>
-            <el-button v-if="selected" type="primary" @click="run(selected, 'renew')">
+            <el-button
+              v-if="selected && draft.tlsMode !== 'caddy-auto'"
+              type="primary"
+              @click="run(selected, 'renew')"
+            >
               免费申请 / 续期
             </el-button>
           </DialogActions>
@@ -896,7 +998,14 @@ async function loadLogs() {
           <div class="page-toolbar">
             <el-radio-group v-model="logKind" @change="loadLogs">
               <el-radio-button value="access">访问日志</el-radio-button>
-              <el-radio-button value="error">错误日志</el-radio-button>
+              <el-radio-button value="error">
+                {{
+                  panel.kind('instance').find((entry) => entry.id === selected?.config.instanceId)
+                    ?.config.software === 'caddy'
+                    ? 'Caddy 服务日志'
+                    : '错误日志'
+                }}
+              </el-radio-button>
             </el-radio-group>
             <el-button @click="loadLogs">刷新日志</el-button>
           </div>
@@ -1015,11 +1124,11 @@ async function loadLogs() {
 .site-table {
   padding: 12px;
 }
-.nginx-required {
+.web-entry-required {
   text-align: center;
   padding: 70px 20px;
 }
-.nginx-required p {
+.web-entry-required p {
   color: var(--el-text-color-secondary);
 }
 .site-settings pre {

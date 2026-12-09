@@ -24,7 +24,7 @@ import (
 
 func (e *Engine) softwarePath(r model.Resource, file string) (string, error) {
 	base := filepath.Join(e.Root, "instances", r.ID, "conf")
-	files := map[string]map[string]string{"nginx": {"main": "nginx.conf"}, "mysql": {"main": "my.cnf"}, "php": {"main": "php.ini", "fpm": "php-fpm.conf"}, "redis": {"main": "redis.conf"}}
+	files := map[string]map[string]string{"caddy": {"main": "Caddyfile"}, "nginx": {"main": "nginx.conf"}, "mysql": {"main": "my.cnf"}, "php": {"main": "php.ini", "fpm": "php-fpm.conf"}, "redis": {"main": "redis.conf"}}
 	name := files[r.Config.String("software")][file]
 	if name == "" {
 		return "", errors.New("不支持的配置文件")
@@ -83,8 +83,6 @@ func unmaskConfig(candidate, old string) string {
 }
 
 func (e *Engine) softwareOperation(ctx context.Context, op model.Operation, log func(string)) (model.Config, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	r, err := e.load(op.Resource.ID)
 	if err != nil {
 		return nil, err
@@ -94,15 +92,23 @@ func (e *Engine) softwareOperation(ctx context.Context, op model.Operation, log 
 	}
 	action := strings.TrimPrefix(op.Name, "instance.")
 	sw := r.Config.String("software")
-	if sw == "nginx" {
+	if model.IsWebServer(sw) {
 		e.siteMu.Lock()
 		defer e.siteMu.Unlock()
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	// Lock the Web entry before the general instance lock, matching install
+	// and site operations. Reload from disk after acquiring both locks.
+	r, err = e.load(op.Resource.ID)
+	if err != nil {
+		return nil, err
+	}
 	if action == "version-identity" {
-		return e.nginxVersionIdentity(r)
+		return e.webVersionIdentity(r)
 	}
 	if action == "switch-version" {
-		return e.replaceNginx(ctx, r, op.Params, log)
+		return e.replaceWebServer(ctx, r, op.Params, log)
 	}
 	version := r.Config.String("version")
 	if action == "inspect" {
@@ -173,7 +179,7 @@ func (e *Engine) softwareOperation(ctx context.Context, op model.Operation, log 
 		return e.softwareGuardian(ctx, r, op.Params, log)
 	}
 	if action == "reload" {
-		if sw != "nginx" && sw != "php" {
+		if !model.IsWebServer(sw) && sw != "php" {
 			return nil, errors.New("此软件不支持整体配置重载，请应用并重启")
 		}
 		if sw == "php" {
@@ -304,6 +310,9 @@ func (e *Engine) softwareOperation(ctx context.Context, op model.Operation, log 
 	}
 	if err = os.MkdirAll(historyDir, 0700); err != nil {
 		return nil, err
+	}
+	if sw == "caddy" && action == "configure" {
+		return nil, errors.New("Caddy 全局配置由面板生成，请在网站设置中修改站点策略")
 	}
 	if action == "configure" && op.Params.String("apply") == "draft" {
 		return model.Config{"draftSaved": true}, security.WriteAtomic(filepath.Join(historyDir, "draft.enc"), []byte(e.Vault.Encrypt([]byte(next))), 0600)
@@ -447,7 +456,7 @@ func (e *Engine) inspectSoftware(ctx context.Context, r model.Resource) model.Co
 	if sw == "php" {
 		files = append(files, "fpm")
 	}
-	return model.Config{"software": sw, "version": r.Config["version"], "state": state, "enabled": enabled, "detail": detail, "associated": associated, "files": files, "editable": supported && r.Config.String("mode") == "native", "reload": sw == "nginx" || sw == "php", "guardian": r.Config["guardian"], "port": r.Config["port"], "baseDirectory": filepath.Join(e.Root, "instances", r.ID), "notice": "仅展示实际采集结果；配置应用失败会恢复原配置"}
+	return model.Config{"software": sw, "version": r.Config["version"], "state": state, "enabled": enabled, "detail": detail, "associated": associated, "files": files, "editable": supported && r.Config.String("mode") == "native", "reload": model.IsWebServer(sw) || sw == "php", "guardian": r.Config["guardian"], "port": r.Config["port"], "baseDirectory": filepath.Join(e.Root, "instances", r.ID), "notice": "仅展示实际采集结果；配置应用失败会恢复原配置"}
 }
 func (e *Engine) validateSoftware(ctx context.Context, r model.Resource, file, candidate string, log func(string)) error {
 	base := filepath.Join(e.Root, "instances", r.ID)
@@ -456,6 +465,8 @@ func (e *Engine) validateSoftware(ctx context.Context, r model.Resource, file, c
 	}
 	var err error
 	switch r.Config.String("software") {
+	case "caddy":
+		err = e.caddyCommand(ctx, r, base+"/runtime/bin/caddy", candidate, log, "validate")
 	case "nginx":
 		_, err = output(ctx, base+"/runtime/sbin/nginx", "-p", base+"/runtime/", "-t", "-c", candidate)
 	case "mysql":
@@ -564,7 +575,7 @@ func (e *Engine) softwareMetrics(ctx context.Context, r model.Resource) (model.C
 		} else {
 			data["metrics"] = parsePairs(text, ":")
 		}
-	case "nginx":
+	case "nginx", "caddy":
 		port := r.Config.Int("statusPort")
 		if port == 0 {
 			data["unavailable"] = "此旧实例未配置本机状态端口"
@@ -573,7 +584,7 @@ func (e *Engine) softwareMetrics(ctx context.Context, r model.Resource) (model.C
 		req, _ := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("http://127.0.0.1:%d/opsview-status", port), nil)
 		res, err := (&http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
 		if err != nil {
-			data["unavailable"] = "Nginx 状态接口不可用"
+			data["unavailable"] = "Web 服务状态接口不可用"
 			break
 		}
 		defer res.Body.Close()

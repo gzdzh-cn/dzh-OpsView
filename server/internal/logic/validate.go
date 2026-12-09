@@ -41,7 +41,7 @@ func Validate(r model.Resource) error {
 	switch r.Kind {
 	case "site":
 		if !Name.MatchString(c.String("instanceId")) {
-			return errors.New("请选择 Nginx 实例")
+			return errors.New("请选择 Web 服务实例")
 		}
 		if c.String("type") != "static" && c.String("type") != "proxy" && c.String("type") != "php" && c.String("type") != "app" && c.String("type") != "managed" {
 			return errors.New("网站类型无效")

@@ -46,6 +46,7 @@ type releaseRecord struct {
 	releaseReceipt
 	Principal string `json:"principal"`
 	Namespace string `json:"handoff_namespace,omitempty"`
+	Delta     string `json:"delta_sha256,omitempty"`
 	Bytes     int64  `json:"reserved_bytes"`
 	Blobs     int    `json:"reserved_blobs"`
 }
@@ -190,7 +191,7 @@ func (s *releaseInbox) record(dir string) (releaseRecord, error) {
 	}
 	if err != nil || decodeJSON(b, &rec) != nil || requestKey(rec) != dir ||
 		!idPattern.MatchString(rec.Release) || !certPattern.MatchString(rec.Manifest) ||
-		rec.Namespace != "" && !certPattern.MatchString(rec.Namespace) ||
+		rec.Namespace != "" && !certPattern.MatchString(rec.Namespace) || rec.Delta != "" && !certPattern.MatchString(rec.Delta) ||
 		rec.Bytes < 0 || rec.Bytes > maxPackageBytes+maxManifestBytes || rec.Blobs < 0 || rec.Blobs > maxReleaseFiles+1 ||
 		(rec.State != "receiving" && rec.State != "verified" && rec.State != "canceled") {
 		return rec, errInbox
@@ -266,13 +267,24 @@ func (s *releaseInbox) reserve(dir string, rec releaseRecord) ([]string, error) 
 }
 
 func (s *releaseInbox) begin(rec releaseRecord, manifest releaseManifest, authorize func() bool) (releaseReceipt, error) {
+	return s.beginWithDelta(rec, manifest, nil, authorize)
+}
+
+func (s *releaseInbox) beginWithDelta(rec releaseRecord, manifest releaseManifest, delta *ReleaseDelta, authorize func() bool) (releaseReceipt, error) {
 	blobs, size, ok := validateManifest(manifest)
-	if !ok {
+	if !ok || delta != nil && !delta.valid(manifest, blobs) {
 		return releaseReceipt{}, errInput
 	}
 	b, err := json.Marshal(manifest)
 	if err != nil || len(b) > maxManifestBytes {
 		return releaseReceipt{}, errInput
+	}
+	if delta != nil {
+		intent, err := json.Marshal(delta)
+		if err != nil {
+			return releaseReceipt{}, errInput
+		}
+		rec.Delta = hashBytes(intent)
 	}
 	rec.Release, rec.Manifest, rec.State = manifest.ReleaseID, hashBytes(b), "receiving"
 	rec.Bytes, rec.Blobs = size+int64(len(b)), len(blobs)
@@ -284,7 +296,7 @@ func (s *releaseInbox) begin(rec releaseRecord, manifest releaseManifest, author
 	dir := requestKey(rec)
 	prior, err := s.record(dir)
 	if err == nil {
-		if prior.Manifest != rec.Manifest {
+		if prior.Manifest != rec.Manifest || prior.Delta != rec.Delta {
 			return releaseReceipt{}, errConflict
 		}
 		return prior.releaseReceipt, nil
@@ -305,7 +317,9 @@ func (s *releaseInbox) begin(rec releaseRecord, manifest releaseManifest, author
 	if manifest.Runtime != nil {
 		delete(blobs, manifest.Runtime.SHA256)
 	}
-	s.reuseVerifiedBlobs(dir, priorVerified, blobs)
+	if delta == nil {
+		s.reuseVerifiedBlobs(dir, priorVerified, blobs)
+	}
 
 	return rec.releaseReceipt, nil
 }
@@ -534,12 +548,12 @@ func (s *releaseInbox) cancel(key releaseRecord, authorize func() bool) (release
 	if err != nil {
 		return releaseReceipt{}, errInbox
 	}
-	entries, err := f.ReadDir(maxReleaseFiles + 4)
+	entries, err := f.ReadDir(maxReleaseFiles + 54)
 	_ = f.Close()
 	if err != nil && !errors.Is(err, io.EOF) {
 		return releaseReceipt{}, errInbox
 	}
-	if len(entries) > maxReleaseFiles+3 {
+	if len(entries) > maxReleaseFiles+53 {
 		return releaseReceipt{}, errInbox
 	}
 	for _, entry := range entries {

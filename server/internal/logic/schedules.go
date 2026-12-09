@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"opsview/internal/model"
+	"opsview/internal/preferences"
 	"opsview/internal/runtimeconfig"
 	"opsview/internal/scheduling"
 )
@@ -46,7 +47,13 @@ func (a *App) executeSchedule(ctx context.Context, op model.Operation, log func(
 			if cfg.Protocol != "https" {
 				return nil, errors.New("HTTPS 已关闭，证书续期已暂停")
 			}
-			return a.Executor.Execute(ctx, model.Operation{Name: "system.panel-certificate", Params: model.Config{"renew": true}}, log)
+			settings := model.Config{}
+			_ = a.Store.Setting("panel", &settings)
+			email := settings.String("certificateEmail")
+			if !preferences.ValidCertificateEmail(email) {
+				return nil, errors.New("请先在面板设置 → 常用设置填写证书申请邮箱")
+			}
+			return a.Executor.Execute(ctx, model.Operation{Name: "system.panel-certificate", Params: model.Config{"renew": true, "email": email}}, log)
 		}
 		target, err := a.Store.Resource(c.String("targetId"))
 		if err != nil || target.Kind != "site" {

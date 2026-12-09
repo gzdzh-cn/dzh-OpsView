@@ -1,0 +1,123 @@
+--- a/modules/caddyhttp/reverseproxy/fastcgi/fastcgi.go
++++ b/modules/caddyhttp/reverseproxy/fastcgi/fastcgi.go
+@@ -23,6 +23,7 @@
+ 	"strconv"
+ 	"strings"
+ 	"time"
++	"unicode/utf8"
+ 
+ 	"go.uber.org/zap"
+ 	"go.uber.org/zap/zapcore"
+@@ -32,6 +33,8 @@
+ 	"github.com/caddyserver/caddy/v2/modules/caddyhttp/reverseproxy"
+ 	"github.com/caddyserver/caddy/v2/modules/caddytls"
+ )
++
++var ErrInvalidSplitPath = fmt.Errorf("fastcgi split path must be ASCII")
+ 
+ var noopLogger = zap.NewNop()
+ 
+@@ -107,6 +110,28 @@
+ 	// This is helpful to make load-balancer retries more speedy.
+ 	if t.DialTimeout == 0 {
+ 		t.DialTimeout = caddy.Duration(3 * time.Second)
++	}
++
++	var b strings.Builder
++
++	for i, split := range t.SplitPath {
++		b.Grow(len(split))
++
++		for j := 0; j < len(split); j++ {
++			c := split[j]
++			if c >= utf8.RuneSelf {
++				return ErrInvalidSplitPath
++			}
++
++			if 'A' <= c && c <= 'Z' {
++				b.WriteByte(c + 'a' - 'A')
++			} else {
++				b.WriteByte(c)
++			}
++		}
++
++		t.SplitPath[i] = b.String()
++		b.Reset()
+ 	}
+ 
+ 	return nil
+@@ -373,6 +398,18 @@
+ 
+ // splitPos returns the index where path should
+ // be split based on t.SplitPath.
++//
++// example: if splitPath is [".php"]
++// "/path/to/script.php/some/path": ("/path/to/script.php", "/some/path")
++//
++// Matching is strictly ASCII case-insensitive. Bytes >= utf8.RuneSelf in path
++// never match any split entry: split strings are validated ASCII-only and
++// lower-cased in Provision(), so any Unicode equivalence (e.g. fullwidth or
++// mathematical letters folding to ASCII) would let an attacker upload a file
++// whose name contains such code points and have it served as PHP. See
++// FrankenPHP advisories GHSA-3g8v-8r37-cgjm and GHSA-v4h7-cj44-8fc8.
++//
++// Adapted from FrankenPHP's code (copyright 2026 Kévin Dunglas, MIT license)
+ func (t Transport) splitPos(path string) int {
+ 	// TODO: from v1...
+ 	// if httpserver.CaseSensitivePath {
+@@ -382,13 +419,50 @@
+ 		return 0
+ 	}
+ 
+-	lowerPath := strings.ToLower(path)
++	pathLen := len(path)
++
+ 	for _, split := range t.SplitPath {
+-		if idx := strings.Index(lowerPath, strings.ToLower(split)); idx > -1 {
+-			return idx + len(split)
+-		}
+-	}
++		splitLen := len(split)
++		if splitLen == 0 || splitLen > pathLen {
++			continue
++		}
++
++		for i := 0; i <= pathLen-splitLen; i++ {
++			match := true
++			for j := range splitLen {
++				c := path[i+j]
++				if c >= utf8.RuneSelf {
++					match = false
++
++					break
++				}
++
++				if 'A' <= c && c <= 'Z' {
++					c += 'a' - 'A'
++				}
++
++				if c != split[j] {
++					match = false
++
++					break
++				}
++			}
++
++			if match {
++				return i + splitLen
++			}
++		}
++	}
++
+ 	return -1
++}
++
++// scriptPart returns the part of path naming the script.
++func (t Transport) scriptPart(path string) string {
++	if pos := t.splitPos(path); pos > -1 {
++		return path[:pos]
++	}
++	return path
+ }
+ 
+ type envVars map[string]string

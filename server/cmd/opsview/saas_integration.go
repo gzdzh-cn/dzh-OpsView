@@ -48,7 +48,7 @@ func startSaaSIntegration(app *logic.App, cfg saasintegration.Config, panelData 
 		if len(ids) > 512 {
 			return report, errors.New("instance inventory exceeds discovery budget")
 		}
-		nginxCount := 0
+		webCount := 0
 		for _, id := range ids {
 			if err := ctx.Err(); err != nil {
 				return report, err
@@ -58,11 +58,16 @@ func startSaaSIntegration(app *logic.App, cfg saasintegration.Config, panelData 
 				return report, errors.New("instance inventory changed during discovery")
 			}
 			summary := saasintegration.Instance{ID: instance.ID, Status: instance.Status, Revision: instance.Revision}
-			switch instance.Config.String("software") {
-			case "nginx":
-				nginxCount++
+			engine := instance.Config.String("software")
+			switch engine {
+			case "nginx", "caddy":
+				webCount++
 				if instance.Config.String("mode") == "native" {
-					report.Nginx = &summary
+					report.WebServer, report.WebServerID = engine, summary.ID
+					report.WebServerRevision, report.WebServerStatus = summary.Revision, summary.Status
+					if engine == "nginx" {
+						report.Nginx = &summary
+					}
 				}
 			case "mysql":
 				if allowed[instance.ID] {
@@ -70,19 +75,21 @@ func startSaaSIntegration(app *logic.App, cfg saasintegration.Config, panelData 
 				}
 			}
 		}
-		if nginxCount != 1 {
+		if webCount != 1 {
 			report.Nginx = nil
+			report.WebServer, report.WebServerID, report.WebServerStatus = "", "", ""
+			report.WebServerRevision = 0
 		}
 		report.DiskAvailable = saasintegration.AvailableDisk(app.Root)
 		return report, nil
 	}
-	cfg.CheckNginxRuntime = func(ctx context.Context, nginx saasintegration.Instance) string {
-		inst, err := app.Store.ResourceContext(ctx, nginx.ID)
-		if err != nil || inst.Revision != nginx.Revision || inst.Kind != "instance" ||
-			inst.Config.String("software") != "nginx" || inst.Config.String("mode") != "native" {
+	cfg.CheckWebServerRuntime = func(ctx context.Context, engine string, web saasintegration.Instance) string {
+		inst, err := app.Store.ResourceContext(ctx, web.ID)
+		if err != nil || inst.Revision != web.Revision || inst.Kind != "instance" ||
+			inst.Config.String("software") != engine || inst.Config.String("mode") != "native" {
 			return "unavailable"
 		}
-		result, err := app.Executor.Execute(ctx, model.Operation{Name: "instance.saas-nginx-runtime", Resource: inst}, func(string) {})
+		result, err := app.Executor.Execute(ctx, model.Operation{Name: "instance.saas-web-server-runtime", Resource: inst}, func(string) {})
 		if err != nil {
 			return "unavailable"
 		}
@@ -106,19 +113,27 @@ func startSaaSIntegration(app *logic.App, cfg saasintegration.Config, panelData 
 		if err != nil {
 			return out, err
 		}
-		if inventory.Nginx == nil {
-			out.Blocker = "NGINX_NOT_READY"
+		out.WebServer, out.WebServerID, out.WebServerRevision = inventory.WebServer, inventory.WebServerID, inventory.WebServerRevision
+		notReady := "NGINX_NOT_READY"
+		if inventory.WebServer == "caddy" {
+			notReady = "WEB_SERVER_NOT_READY"
+		}
+		if inventory.WebServerID == "" {
+			out.Blocker = notReady
 			return
 		}
-		out.Nginx = inventory.Nginx.ID
-		inst, err := app.Store.Resource(out.Nginx)
+		inst, err := app.Store.ResourceContext(ctx, inventory.WebServerID)
 		if err != nil {
 			return out, err
 		}
-		if inst.Config.Bool("installationIncomplete") || in.RequireNativeHTTPS && inst.Config.Int("port") != 80 ||
+		if inst.Revision != inventory.WebServerRevision || inst.Config.String("software") != inventory.WebServer ||
+			inst.Config.Bool("installationIncomplete") || in.RequireNativeHTTPS && inst.Config.Int("port") != 80 ||
 			(inst.Status != "ready" && inst.Status != "running") {
-			out.Blocker = "NGINX_NOT_READY"
+			out.Blocker = notReady
 			return
+		}
+		if inventory.Nginx != nil {
+			out.Nginx, out.NginxRevision = inst.ID, inst.Revision
 		}
 		stagingDisk := saasintegration.AvailableDisk(cfg.InboxParent)
 		if stagingDisk == nil || *stagingDisk < uint64(128<<20)+2*uint64(in.Bytes) ||
@@ -150,7 +165,6 @@ func startSaaSIntegration(app *logic.App, cfg saasintegration.Config, panelData 
 			return out, nil
 		}
 		out.Blocker = result.String("blocker")
-		out.NginxRevision = inst.Revision
 		return
 	}
 
