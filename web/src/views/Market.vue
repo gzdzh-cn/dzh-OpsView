@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import PageTabs from '../components/PageTabs.vue'
+import { useDockerEngine } from '../composables/dockerEngine'
+import { installationLabel } from '../stores/installations'
 import ToolbarSearch from '../components/ToolbarSearch.vue'
-import { isInstalled, installInProgress } from '../lib/installation'
+import { isInstalled } from '../lib/installation'
 import LoadingContent from '../components/LoadingContent.vue'
 import AppDialog from '../components/AppDialog.vue'
 import { usePageState } from '../composables/pageState'
@@ -35,10 +38,13 @@ const panel = usePanel(),
   install = ref(false),
   initial = ref<Config>({}),
   importOpen = ref(false),
-  importType = ref('plugin'),
-  importName = ref(''),
   importText = ref(''),
   busy = ref(false)
+const docker = useDockerEngine(() => tab.value === 'market' && !route.query.software && ['all', 'runtime', 'free', 'installed'].includes(category.value))
+const installations = docker.installations
+const dockerEngine = docker.data
+const dockerLoading = docker.busy
+const dockerError = docker.error
 watch(
   () => route.query.software,
   (value) => {
@@ -144,6 +150,32 @@ const marketRows = computed(() => {
         installed: panel.kind('instance').some((r) => r.config.software === g.software && isInstalled(r)),
       })
     for (const p of plugins) rows.push(pluginRow(p))
+    for (const r of panel.kind('plugin')) {
+      const id = r.config.pluginId || r.name
+      if (!plugins.some((plugin: any) => plugin.id === id) && category.value !== 'runtime') {
+        rows.push(pluginRow({
+          id, name: r.name, version: r.config.version, type: r.config.pluginType,
+          description: '已导入的签名插件。重新安装时提交签名清单。',
+          localImport: true,
+        }, r))
+      }
+    }
+  }
+  if (!route.query.software && (category.value !== 'installed' || (dockerEngine.value &&
+    (dockerEngine.value.status !== 'not_installed') &&
+    (dockerEngine.value.engineVersion || ['ready', 'stopped', 'incompatible'].includes(dockerEngine.value.status))))) {
+    rows.push({
+      key: 'docker-engine',
+      kind: 'engine',
+      software: 'docker',
+      title: 'Docker 引擎',
+      symbol: 'D',
+      description: '在本机运行 Docker 容器和 Compose 应用。',
+      category: 'runtime',
+      edition: 'free',
+      installed: true,
+      version: dockerEngine.value?.engineVersion || '—',
+    })
   }
   return rows.filter(
     (row) =>
@@ -186,10 +218,27 @@ function selectCategory(value: string) {
 function rowResource(row: any): Resource | undefined {
   return row.kind === 'software' ? selectedInstance(row.software) : row.resource
 }
+function rowKey(row: any): string {
+  if (row.kind === 'engine') return 'docker'
+  if (row.kind === 'plugin') return 'plugin:' + row.plugin.id
+  if (row.kind === 'software') return 'software:' + row.software
+  return 'resource:' + row.resource.id
+}
+function rowTask(row: any) {
+  return installations.state(rowKey(row))
+}
 function rowStatus(row: any) {
+  if (row.kind === 'engine') {
+    if (docker.label.value) return docker.label.value
+    if (!dockerEngine.value) return dockerError.value ? '检测失败' : '检测中'
+    return {
+      ready: '运行中', not_installed: '未安装', stopped: '已停止', error: '检测异常', incompatible: '版本不兼容',
+    }[dockerEngine.value.status]
+  }
+  const progress = installationLabel(rowTask(row))
+  if (progress) return progress
   const r = rowResource(row)
   if (!r) return '未安装'
-  if (installInProgress(panel.tasks, r)) return '安装中'
   if (!isInstalled(r) && r.status !== 'uninstalled') return '未安装'
   if (r.status === 'ready' && (row.kind === 'plugin' || row.software === 'nodejs')) return '已安装'
   const statuses: Record<string, string> = {
@@ -204,7 +253,10 @@ function rowStatus(row: any) {
   return statuses[r.status] || r.status
 }
 function editRow(row: any) {
-  if (row.kind === 'plugin') pluginMarket.value?.openPlugin(row.plugin)
+  if (row.kind === 'plugin') {
+    if (row.plugin.localImport) pluginMarket.value?.openImport()
+    else pluginMarket.value?.openPlugin(row.plugin)
+  }
   else if (row.kind === 'instance') chooseInstance(row.resource)
   else openSettings(row.software)
 }
@@ -252,7 +304,7 @@ async function refreshMarket() {
   if (refreshing.value) return
   refreshing.value = true
   try {
-    await Promise.all([panel.refresh(['resources', 'tasks', 'catalog']), pluginMarket.value?.load()])
+    await Promise.all([panel.refresh(['resources', 'tasks', 'catalog']), pluginMarket.value?.load(), installations.refresh(), docker.load(true)])
   } finally {
     refreshing.value = false
   }
@@ -302,8 +354,7 @@ async function removeInstance(r: Resource) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error(errorText(e))
   }
 }
-function openImport(type: string) {
-  importType.value = type
+function openImport() {
   importOpen.value = true
 }
 watch(
@@ -332,6 +383,7 @@ watch(
   { immediate: true },
 )
 function openInstall(software: string) {
+  if (installations.locked('software:' + software)) return
   const webEngines = ['nginx', 'caddy']
   const occupied = panel.kind('instance').find((r) => webEngines.includes(r.config.software))
   const selected = selectedInstance(software)
@@ -373,14 +425,8 @@ async function importPackage() {
   busy.value = true
   try {
     const envelope = JSON.parse(importText.value)
-    if (importType.value === 'catalog') {
-      await post('/catalog/import', envelope)
-      await panel.refresh(['resources', 'tasks', 'catalog'])
-    } else {
-      const resource = await post('/plugins/import', { name: importName.value, envelope })
-      await action(resource.id, 'install')
-      await panel.refresh(['resources', 'tasks', 'catalog'])
-    }
+    await post('/catalog/import', envelope)
+    await panel.refresh(['resources', 'tasks', 'catalog'])
     importOpen.value = false
     ElMessage.success('已导入，签名由本机执行器验证')
   } catch (e) {
@@ -392,16 +438,20 @@ async function importPackage() {
 </script>
 <template>
   <div class="market-navigation">
-    <el-tabs v-model="tab" class="panel-tabs">
-      <el-tab-pane label="插件市场" name="market" />
-      <el-tab-pane label="仓库管理" name="repositories" />
-    </el-tabs>
+    <PageTabs
+    v-model="tab"
+    label="插件市场导航"
+    :items="[
+      { name: 'market', label: '插件市场' },
+      { name: 'repositories', label: '仓库管理' },
+    ]"
+  />
     <div class="market-tools">
       <el-dropdown v-if="tab === 'market'" trigger="click">
         <el-button :icon="MoreFilled" aria-label="市场更多操作">更多</el-button>
         <template #dropdown>
           <el-dropdown-menu>
-            <el-dropdown-item @click="openImport('catalog')">导入安装配方</el-dropdown-item>
+            <el-dropdown-item @click="openImport">导入安装配方</el-dropdown-item>
             <el-dropdown-item @click="pluginMarket?.openImport()">导入签名插件</el-dropdown-item>
           </el-dropdown-menu>
         </template>
@@ -434,6 +484,9 @@ async function importPackage() {
     </div>
     <el-alert v-if="pluginMarket?.error" :title="pluginMarket.error" type="error" :closable="false">
       <el-button link @click="pluginMarket?.load()">重试插件列表</el-button>
+    </el-alert>
+    <el-alert v-if="installations.error" :title="installations.error" type="error" :closable="false">
+      <el-button link @click="installations.refresh()">重试读取安装任务</el-button>
     </el-alert>
     <LoadingContent
       :ready="
@@ -508,7 +561,7 @@ async function importPackage() {
         </el-table-column>
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
-            <el-tag size="small" :type="rowResource(row)?.status === 'ready' ? 'success' : 'info'">
+            <el-tag size="small" :type="rowResource(row)?.status === 'ready' || (row.kind === 'engine' && dockerEngine?.status === 'ready') ? 'success' : 'info'" :title="rowTask(row).task?.error || rowTask(row).error || (row.kind === 'engine' ? dockerError || dockerEngine?.reason : '')">
               {{ rowStatus(row) }}
             </el-tag>
           </template>
@@ -516,19 +569,25 @@ async function importPackage() {
         <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
             <div class="market-actions">
-              <el-tag v-if="installInProgress(panel.tasks, rowResource(row))" size="small" type="info">安装中</el-tag>
+              <router-link v-if="installationLabel(rowTask(row)) && rowTask(row).task" :to="{ path: '/tasks', query: { task: rowTask(row).task!.id } }">任务详情</router-link>
+              <template v-if="row.kind === 'engine'">
+                <el-button v-if="dockerEngine?.status === 'not_installed'" type="primary" size="small" :disabled="docker.locked.value" @click="docker.run('install')">安装</el-button>
+                <el-button v-else-if="dockerEngine?.status === 'stopped'" type="primary" size="small" :disabled="docker.locked.value" @click="docker.run('start')">启动</el-button>
+                <router-link v-else-if="dockerEngine?.status === 'ready' && !docker.locked.value" to="/docker">进入 Docker 管理</router-link>
+                <el-button v-else-if="!docker.label.value || !docker.locked.value" size="small" :loading="dockerLoading" @click="docker.load(true)">重新检测</el-button>
+              </template>
               <template v-else>
-                <el-button v-if="canManage(row) && !row.plugin?.unavailable" link type="primary" @click="editRow(row)">设置</el-button>
-                <el-button v-if="row.kind === 'software' && !isInstalled(rowResource(row)) && rowResource(row)?.status !== 'uninstalled'" type="primary" size="small" @click="openInstall(row.software)">安装</el-button>
-                <el-button v-if="row.kind === 'plugin' && !row.installed && !row.plugin.unavailable" type="primary" size="small" @click="pluginMarket?.openPlugin(row.plugin)">安装</el-button>
-                <el-button v-if="row.kind === 'plugin' && row.installed && row.resource.config.version !== row.plugin.version && !row.plugin.unavailable" link type="primary" @click="pluginMarket?.openPlugin(row.plugin)">升级</el-button>
-                <el-button v-if="row.kind === 'plugin' && row.installed && row.plugin.type !== 'application' && !row.plugin.unavailable" link @click="pluginMarket?.checkPlugin(row.plugin)">检查</el-button>
-                <el-button v-if="canRemove(row)" link type="danger" @click="removeRow(row)">
+                <el-button v-if="canManage(row) && !row.plugin?.unavailable" :disabled="installations.locked(rowKey(row))" link type="primary" @click="editRow(row)">设置</el-button>
+                <el-button v-if="row.kind === 'software' && !isInstalled(rowResource(row)) && rowResource(row)?.status !== 'uninstalled'" :disabled="installations.locked(rowKey(row))" type="primary" size="small" @click="openInstall(row.software)">安装</el-button>
+                <el-button v-if="row.kind === 'plugin' && !row.installed && !row.plugin.unavailable" :disabled="installations.locked(rowKey(row))" type="primary" size="small" @click="editRow(row)">安装</el-button>
+                <el-button v-if="row.kind === 'plugin' && row.installed && row.resource.config.version !== row.plugin.version && !row.plugin.unavailable" :disabled="installations.locked(rowKey(row))" link type="primary" @click="editRow(row)">升级</el-button>
+                <el-button v-if="row.kind === 'plugin' && row.installed && row.plugin.type !== 'application' && !row.plugin.unavailable" :disabled="installations.locked(rowKey(row))" link @click="pluginMarket?.checkPlugin(row.plugin)">检查</el-button>
+                <el-button v-if="canRemove(row)" :disabled="installations.locked(rowKey(row))" link type="danger" @click="removeRow(row)">
                   {{ rowResource(row)?.status === 'uninstalled' ? '清理记录' : '卸载' }}
                 </el-button>
               </template>
               <el-dropdown
-                v-if="row.kind === 'instance' && isInstalled(row.resource)"
+                v-if="row.kind === 'instance' && isInstalled(row.resource) && !installations.locked(rowKey(row))"
                 trigger="click"
                 @command="(command: string) => instanceAction(row, command)"
               >
@@ -599,15 +658,13 @@ async function importPackage() {
   <ResourceForm v-model="install" kind="instance" :initial="initial" />
   <AppDialog
     v-model="importOpen"
-    :title="importType === 'catalog' ? '导入签名安装配方' : '导入签名插件清单'"
+    title="导入签名安装配方"
     width="700px"
   >
     <div class="notice">
       格式包含 keyId、Base64 payload 和 Ed25519 signature。请先通过本机命令信任签名者公钥。
     </div>
-    <el-form-item v-if="importType === 'plugin'" label="本地名称">
-      <el-input v-model="importName" placeholder="my-plugin" />
-    </el-form-item>
+
     <CodeEditor v-model="importText" />
     <template #footer>
       <el-button @click="importOpen = false">取消</el-button>
@@ -632,7 +689,7 @@ async function importPackage() {
   align-items: center;
   margin-bottom: 12px;
 }
-.market-navigation .panel-tabs {
+.market-navigation .page-tabs {
   flex: 1 0 max-content;
   margin: 0;
 }

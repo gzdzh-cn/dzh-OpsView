@@ -492,7 +492,7 @@ func (e *Enrollment) allowMachineRequest(r *http.Request) bool {
 
 var (
 	ErrACMEEmailRequired = errors.New("请先在面板设置 → 常用设置填写证书申请邮箱")
-	ErrACMETermsRequired = errors.New("请先在 SSL 管理接受 Let's Encrypt 订户协议")
+	ErrACMETermsRequired = errors.New("请先在面板设置 → SaaS 配置 → 证书申请授权中授权")
 )
 
 func IsBoundPrincipal(path, principal string) bool {

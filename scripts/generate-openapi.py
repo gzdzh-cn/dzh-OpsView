@@ -38,6 +38,8 @@ add('/resources/{id}','delete','删除待部署或计划资源')
 add('/resources/{id}/actions/{action}','post','提交持久化任务；logs 为同步结果',ref('Task'),config,status='202')
 add('/instances/install','post','原子创建安装任务或按修订重试同版本实例',obj({"resource":ref("Resource"),"task":ref("Task")}),obj({"config":config,"resourceId":string,"revision":{"type":"integer"}},["config"]),status='202')
 paths['/api/v1/instances/install']['post']['responses']['422']={"description":"软件配方或安装参数校验失败"}
+schemas["ActiveInstallation"] = {"allOf": [ref("Task"), {"type":"object","properties":{"software":string,"version":string,"pluginId":string}}]}
+add('/installations/active','get','全部等待或运行中的软件、插件及 Docker 引擎任务',{"type":"array","items":ref("ActiveInstallation")})
 add('/ssl','get','证书库与部署元数据')
 add('/ssl/dns','get','DNS 密钥配置与授权域名')
 add('/ssl/dns','post','创建加密 DNS 密钥配置',body=obj({"name":string,"provider":string,"zones":string,"accessKey":string,"secretKey":string}),status='201')
@@ -80,6 +82,10 @@ schemas['DockerStatus']=obj({'status':{'type':'string','enum':['ready','not_inst
 add('/docker/status','get','无版本探测及 API 1.41–1.47 协商，成功缓存 30 秒',ref('DockerStatus'))
 add('/catalog/import','post','验证签名并导入软件配方',body=ref('Envelope'),status='201')
 add('/plugins/import','post','导入签名插件清单',body=obj({"name":string,"envelope":ref('Envelope')}),status='201')
+add('/plugins/install','post','按插件 ID 和修订原子保存配置并提交安装',
+    obj({"resource":ref("Resource"),"task":ref("Task")}),
+    {"type":"object","properties":{"pluginId":string,"builtin":{"type":"boolean"},"envelope":ref("Envelope"),"values":config,"revision":{"type":"integer"}}},status='202')
+paths['/api/v1/plugins/install']['post']['responses']['422']={"description":"插件标识或配置校验失败"}
 add('/repositories/{id}/refresh','post','验证仓库清单并同步插件',body=config)
 add('/system/actions/{action}','post','受控系统操作',body=config,status='202')
 add('/docker/containers/{id}/{action}','post','容器操作或日志',body=config,status='202')
@@ -131,6 +137,9 @@ add('/settings/runtime','put','暂存访问设置；120 秒重新连接确认，
 add('/settings/saas','get','读取独立 SaaS 集成配置和监听状态')
 add('/settings/saas','put','更新 SaaS 集成或暂存候选监听，需要重新验证管理员身份',body=config)
 add('/settings/saas/connections','post','生成或管理绑定公钥指纹的 SaaS 对接，需要重新验证管理员身份',body=config)
+certificate_authorization = obj({"accepted":{"type":"boolean"}})
+add('/settings/saas/certificate-authorization','get','读取 SaaS 证书申请授权',certificate_authorization)
+add('/settings/saas/certificate-authorization','put','保存 SaaS 证书申请授权',certificate_authorization,certificate_authorization)
 add('/ssl/saas-terms','get','读取 SaaS 自动签证协议选择')
 add('/ssl/saas-terms','put','保存 SaaS 自动签证协议选择',body=config)
 add('/settings/saas/credentials','post','生成一次性连接凭证、撤销机器身份或核对后关闭旧监听',body=config)

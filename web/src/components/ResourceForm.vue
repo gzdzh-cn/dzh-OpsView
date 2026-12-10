@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { installInProgress, instancePasswordError, isInstalled, randomInstancePassword } from '../lib/installation'
+import { instancePasswordError, isInstalled, randomInstancePassword } from '../lib/installation'
 import AppDialog from './AppDialog.vue'
 import ScheduleCycle from './ScheduleCycle.vue'
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { usePanel } from '../stores/panel'
+import { useInstallations, installationLabel } from '../stores/installations'
 import { api, post, put, action, errorText, type Config, type Resource } from '../lib/api'
 import CodeEditor from './CodeEditor.vue'
 import SiteRuntimeOptions from './SiteRuntimeOptions.vue'
@@ -15,6 +16,10 @@ const props = defineProps<{
     initial?: Config
   }>(),
   emit = defineEmits(['update:modelValue', 'saved'])
+const installations = useInstallations()
+watch(() => props.kind === 'instance' && props.modelValue, (open, _, onCleanup) => {
+  if (open) onCleanup(installations.monitor())
+}, { immediate: true })
 const panel = usePanel(),
   form = ref<Config>({}),
   name = ref(''),
@@ -119,7 +124,7 @@ function previousInstance(v: Config) {
 }
 function occupied(v: Config) {
   const r = previousInstance(v)
-  return !!r && (isInstalled(r) || r.status === 'uninstalled' || r.config.retainedData || installInProgress(panel.tasks, r))
+  return !!r && (isInstalled(r) || r.status === 'uninstalled' || r.config.retainedData || installations.locked('resource:' + r.id) && installations.ready)
 }
 function makePassword() {
   form.value.password = randomInstancePassword()
@@ -147,7 +152,12 @@ function selectVersion() {
         v?.methods?.[0] ||
         (['mysql', 'nodejs'].includes(v?.software) ? 'binary' : 'source')
 }
+const installKey = computed(() => props.kind === 'instance' && !props.editing && version.value
+  ? 'software:' + version.value.software : '')
+const installLocked = computed(() => !!installKey.value && installations.locked(installKey.value))
+const installLabel = computed(() => installKey.value ? installationLabel(installations.state(installKey.value)) : '')
 async function save() {
+  if (busy.value || (installKey.value && installations.locked(installKey.value))) return
   if (!name.value && props.kind !== 'instance') {
     error.value = '请填写资源名称'
     return
@@ -174,12 +184,19 @@ async function save() {
     if (props.kind === 'instance' && ['nginx', 'caddy', 'nodejs'].includes(version.value?.software))
       delete value.password
     if (props.kind === 'instance' && !props.editing) {
-      const previous = previousInstance(version.value || {})
-      const { resource } = await post('/instances/install', {
-        config: value,
-        resourceId: previous?.id,
-        revision: previous?.revision,
+      const candidate = version.value
+      const previous = previousInstance(candidate || {})
+      let resource: Resource | undefined
+      const task = await installations.submit(installKey.value, async () => {
+        const response = await post('/instances/install', {
+          config: value,
+          resourceId: previous?.id,
+          revision: previous?.revision,
+        })
+        resource = response.resource
+        return { ...response.task, software: candidate?.software, version: candidate?.version }
       })
+      if (!task) return
       await panel.refresh(['resources', 'tasks'])
       ElMessage.success('已提交安装，执行进度可在任务中心查看')
       emit('saved', resource)
@@ -587,7 +604,8 @@ void api
     </el-form>
     <template #footer>
       <el-button @click="visible = false">取消</el-button>
-      <el-button type="primary" :loading="busy" @click="save">
+      <span v-if="installLabel" role="status">{{ installLabel }}</span>
+      <el-button type="primary" :loading="busy" :disabled="installLocked" @click="save">
         {{
           ['backup', 'schedule', 'repository'].includes(kind)
             ? '保存配置'

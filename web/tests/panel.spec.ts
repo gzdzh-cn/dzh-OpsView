@@ -2011,6 +2011,9 @@ test('unified market categories keep every installed version without a separate 
       ],
     }),
   )
+  await page.route('**/api/v1/docker/status', (route) => route.fulfill({
+    json: { status: 'not_installed', reason: '尚未安装 Docker 引擎' },
+  }))
   await page.goto('/software')
   await expect(page.getByRole('tab', { name: '核心软件', exact: true })).toHaveCount(0)
   await expect(page.getByRole('heading', { name: '已配置实例', exact: true })).toHaveCount(0)
@@ -2042,7 +2045,8 @@ test('unified market categories keep every installed version without a separate 
   await expect(rows).toHaveCount(1)
   await expect(rows).toContainText('企业扩展')
   await categories.getByRole('button', { name: '运行环境', exact: true }).click()
-  await expect(rows).toHaveCount(7)
+  await expect(rows).toHaveCount(8)
+  await expect(rows.filter({ has: page.getByText('Docker 引擎', { exact: true }) })).toHaveCount(1)
   await expect(rows.filter({ has: page.getByText('Caddy', { exact: true }) })).toHaveCount(1)
   await categories.getByRole('button', { name: '免费应用', exact: true }).click()
   await expect(page.getByText('专业扩展', { exact: true })).toHaveCount(0)
@@ -4219,4 +4223,108 @@ test('SaaS binding adds a two-field connection and confirms the displayed code o
   await dialog.getByLabel('管理员密码').fill(password)
   await dialog.getByRole('button', { name: '确认', exact: true }).click()
   await expect(dialog).toHaveCount(0)
+})
+
+test('Docker installation is disabled immediately and restored in both entry points', async ({ page }) => {
+  const task = { id: 'docker-install-test', resourceId: 'system-docker', operation: 'system.install-docker',
+    state: 'queued', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' }
+  let engine = 'not_installed', submits = 0, active = false
+  let respond!: () => void
+  const accepted = new Promise<void>((resolve) => { respond = resolve })
+  await page.route('**/api/v1/docker/status', (route) => route.fulfill({
+    json: { status: engine, reason: '检测 Docker', engineVersion: engine === 'ready' ? '29.0.1' : '' },
+  }))
+  await page.route('**/api/v1/installations/active', (route) => route.fulfill({ json: active ? [task] : [] }))
+  await page.route('**/api/v1/tasks/' + task.id, (route) => route.fulfill({ json: task }))
+  await page.route('**/api/v1/system/actions/install-docker', async (route) => {
+    submits++
+    await accepted
+    active = true
+    await route.fulfill({ status: 202, json: task })
+  })
+  await page.goto('/docker')
+  const install = page.getByRole('button', { name: '安装 Docker 引擎', exact: true })
+  await install.click()
+  await page.getByRole('dialog').getByRole('button', { name: '安装', exact: true }).click()
+  await expect(install).toBeDisabled()
+  await expect(page.getByRole('alert').filter({ hasText: '正在提交…' })).toBeVisible()
+  respond()
+  await expect(page.getByRole('link', { name: '任务详情' })).toBeVisible()
+  await page.locator('.sidebar a[href="/software"]').click()
+  const row = page.getByRole('row').filter({ hasText: 'Docker 引擎' })
+  await expect(row).toContainText('等待安装')
+  await expect(row.getByRole('button', { name: '安装', exact: true })).toBeDisabled()
+  task.state = 'running'
+  await page.reload()
+  await expect(row).toContainText('安装中')
+  await expect(row.getByRole('link', { name: '任务详情' })).toHaveAttribute('href', '/tasks?task=' + task.id)
+  engine = 'ready'
+  task.state = 'succeeded'
+  active = false
+  await expect(row.getByRole('link', { name: '进入 Docker 管理' })).toBeVisible()
+  await expect(row).toContainText('29.0.1')
+  expect(submits).toBe(1)
+})
+
+test('SSL automatic DNS configuration returns to the original application', async ({ page }) => {
+  const dns = { id: 'abcdabcdabcdabcdabcdabcdabcdabcd', name: '测试配置', provider: 'alidns', zones: ['example.test'] }
+  let saved = false
+  let application: Record<string, unknown> | undefined
+  await page.route('**/api/v1/settings/groups/panel', (route) =>
+    route.fulfill({ json: { config: { certificateEmail: 'test@example.test' } } }))
+  await page.route('**/api/v1/ssl', (route) => route.fulfill({ json: { rows: [], deployments: {} } }))
+  await page.route('**/api/v1/ssl/dns', async (route) => {
+    if (route.request().method() === 'POST') {
+      saved = true
+      return route.fulfill({ status: 201, json: dns })
+    }
+    return route.fulfill({ json: { rows: saved ? [dns] : [] } })
+  })
+  await page.route('**/api/v1/ssl/issue', (route) => {
+    application = route.request().postDataJSON()
+    return route.fulfill({ status: 202, json: { id: 'ssl-dns-test', state: 'queued' } })
+  })
+  await page.route('**/api/v1/tasks/ssl-dns-test', (route) =>
+    route.fulfill({ json: { id: 'ssl-dns-test', state: 'succeeded' } }))
+  await page.goto('/ssl')
+  await expect(page.getByRole('checkbox').filter({ hasText: '订户协议' })).toHaveCount(0)
+  await page.getByRole('button', { name: '申请免费证书' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('checkbox')).toHaveCount(0)
+  await dialog.locator('textarea').fill('*.example.test\nwww.example.test')
+  await dialog.getByRole('combobox', { name: '验证方式' }).press('Enter')
+  await page.getByRole('option', { name: 'DNS 自动解析' }).click()
+  await expect(dialog.getByText('尚未配置 DNS 密钥。')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: '申请证书', exact: true })).toBeDisabled()
+  await dialog.getByRole('button', { name: '配置 DNS 密钥' }).click()
+  await expect(dialog.getByText(/创建 API 密钥/)).toBeVisible()
+  await dialog.getByRole('button', { name: '保存配置' }).click()
+  await expect(dialog.locator('textarea')).toHaveValue('*.example.test\nwww.example.test')
+  await dialog.getByRole('combobox', { name: '密钥配置' }).press('Enter')
+  await page.getByRole('option', { name: '测试配置 · example.test' }).click()
+  await dialog.getByRole('button', { name: '申请证书', exact: true }).click()
+  await expect.poll(() => application?.profileId).toBe(dns.id)
+  expect(application?.acceptTerms).toBe(true)
+})
+
+test('page tabs share desktop and mobile sizing and keyboard navigation', async ({ page }) => {
+  await page.goto('/databases')
+  const nav = page.getByRole('tablist', { name: '数据库类型' })
+  const mysql = nav.getByRole('tab', { name: 'MySQL', exact: true })
+  await expect(mysql).toBeVisible()
+  await expect(mysql).toHaveCSS('height', '36px')
+  await expect(mysql).toHaveCSS('padding-left', '12px')
+  expect(await nav.evaluate((el) => el.closest('.surface'))).toBeNull()
+  await mysql.focus()
+  await mysql.press('ArrowRight')
+  await expect(nav.getByRole('tab', { name: 'PostgreSQL' })).toBeFocused()
+  await expect(nav.getByRole('tab', { name: 'PostgreSQL' })).toHaveAttribute('aria-selected', 'true')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(mysql).toHaveCSS('height', '44px')
+  await page.goto('/settings')
+  const settings = page.getByRole('tablist', { name: '面板设置导航' })
+  await expect(settings.getByRole('tab').first()).toHaveCSS('height', '44px')
+  await settings.getByRole('tab').first().focus()
+  await settings.getByRole('tab').first().press('End')
+  await expect(settings.getByRole('tab').last()).toBeFocused()
 })

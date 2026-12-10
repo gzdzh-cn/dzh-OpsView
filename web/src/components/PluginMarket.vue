@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import ToolbarSearch from './ToolbarSearch.vue'
 import { usePageState } from '../composables/pageState'
-import { isInstalled, installInProgress } from '../lib/installation'
+import { isInstalled } from '../lib/installation'
 import AppDialog from './AppDialog.vue'
 import { usePageQuery } from '../composables/pageQuery'
 import { computed, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { usePanel } from '../stores/panel'
-import { api, post, put, action, errorText, type Config } from '../lib/api'
+import { useInstallations, installationLabel } from '../stores/installations'
+import { api, post, action, errorText, type Config } from '../lib/api'
 import DataList from './DataList.vue'
 import ListPanel from './ListPanel.vue'
 import CodeEditor from './CodeEditor.vue'
 const props = defineProps<{ category: 'application' | 'operations' | 'all'; headless?: boolean }>()
+const installations = useInstallations()
 const panel = usePanel(),
   selected = ref<any>(),
   pluginForm = ref<Config>({}),
@@ -35,7 +37,10 @@ const {
   load: loadPlugins,
 } = usePageQuery<any[]>('/plugins', [], 300000)
 const load = () => loadPlugins(true)
+const keyFor = (p: { id: string }) => 'plugin:' + p.id
+const statusOf = (p: { id: string }) => installations.state(keyFor(p))
 function openPlugin(p: any) {
+  if (installations.locked(keyFor(p))) return
   selected.value = p
   pluginForm.value = { ...(installed(p)?.config.values || {}) }
   for (const f of p.form || [])
@@ -43,7 +48,7 @@ function openPlugin(p: any) {
   pluginOpen.value = true
 }
 async function installPlugin() {
-  if (!selected.value) return
+  if (!selected.value || busy.value || installations.locked(keyFor(selected.value))) return
   busy.value = true
   try {
     const p = selected.value
@@ -53,21 +58,14 @@ async function installPlugin() {
       { confirmButtonText: installed(p) ? '保存' : '安装', cancelButtonText: '取消' },
     )
     const existing = pluginRecord(p)
-    if (installInProgress(panel.tasks, existing)) return
-    const config = {
+    const task = await queuePlugin(p.id, {
       pluginId: p.id,
       builtin: !!p.builtin,
       envelope: p.envelope,
       values: pluginForm.value,
-    }
-    const resource = existing
-      ? await put('/resources/' + existing.id, {
-          name: existing.name,
-          config,
-          revision: existing.revision,
-        })
-      : await post('/resources', { kind: 'plugin', name: p.id, config })
-    await action(resource.id, 'install')
+      revision: existing?.revision,
+    })
+    if (!task) return
     pluginOpen.value = false
     await panel.refresh(['resources', 'tasks', 'catalog'])
     ElMessage.success('已提交插件安装任务')
@@ -78,6 +76,7 @@ async function installPlugin() {
   }
 }
 async function removePlugin(p: any) {
+  if (installations.locked(keyFor(p))) return
   const resource = panel.kind('plugin').find((r) => r.config.pluginId === p.id || r.name === p.id)
   if (!resource) return
   try {
@@ -85,6 +84,7 @@ async function removePlugin(p: any) {
       confirmButtonText: '卸载',
       cancelButtonText: '取消',
     })
+    if (installations.locked(keyFor(p))) return
     if (resource.status === 'pending' || resource.status === 'error') {
       try {
         await action(resource.id, 'uninstall')
@@ -99,6 +99,7 @@ async function removePlugin(p: any) {
   }
 }
 async function checkPlugin(p: any) {
+  if (installations.locked(keyFor(p))) return
   const resource = installed(p)
   if (!resource) return
   try {
@@ -117,15 +118,37 @@ function installed(p: any) {
   return isInstalled(record) ? record : undefined
 }
 
+async function queuePlugin(id: string, data: Record<string, unknown>) {
+  return installations.submit(keyFor({ id }), async () => {
+    const result = await post('/plugins/install', data)
+    return { ...result.task, pluginId: id }
+  })
+}
+
 async function importPackage() {
+  if (busy.value) return
+  busy.value = true
   try {
-    const resource = await post('/plugins/import', { envelope: JSON.parse(importText.value) })
-    await action(resource.id, 'install')
+    const envelope = JSON.parse(importText.value)
+    const id = JSON.parse(atob(envelope.payload)).id
+    if (typeof id !== 'string' || !id) throw new Error('签名清单缺少插件 ID')
+    const existing = pluginRecord({ id })
+    if (installations.locked(keyFor({ id }))) {
+      ElMessage.info(installationLabel(statusOf({ id })) || '正在读取安装状态，请稍后重试')
+      return
+    }
+    const task = await queuePlugin(id, {
+      pluginId: id, envelope, values: existing?.config.values, revision: existing?.revision,
+    })
+    if (!task) return
     importOpen.value = false
+    importText.value = ''
     await panel.refresh(['resources', 'tasks', 'catalog'])
     await load()
   } catch (e) {
     ElMessage.error(errorText(e))
+  } finally {
+    busy.value = false
   }
 }
 defineExpose({
@@ -173,14 +196,15 @@ const search = usePageState('plugin-market:template-query', '')
         </template>
       </el-table-column>
       <el-table-column label="状态" width="120">
-        <template #default="{ row }">{{ installInProgress(panel.tasks, pluginRecord(row)) ? '安装中' : installed(row)?.status || '未安装' }}</template>
+        <template #default="{ row }">{{ installationLabel(statusOf(row)) || installed(row)?.status || '未安装' }}</template>
       </el-table-column>
       <el-table-column label="操作" fixed="right" width="230">
         <template #default="{ row }">
-          <el-button v-if="installed(row)" link type="primary" @click="openPlugin(row)">
+          <router-link v-if="statusOf(row).task && installationLabel(statusOf(row))" :to="{ path: '/tasks', query: { task: statusOf(row).task!.id } }">任务详情</router-link>
+          <el-button v-if="installed(row)" :disabled="installations.locked(keyFor(row))" link type="primary" @click="openPlugin(row)">
             设置
           </el-button>
-          <el-button v-if="!installed(row) && !installInProgress(panel.tasks, pluginRecord(row))" type="primary" size="small" @click="openPlugin(row)">
+          <el-button v-if="!installed(row)" :disabled="installations.locked(keyFor(row))" type="primary" size="small" @click="openPlugin(row)">
             安装
           </el-button>
           <el-button
@@ -189,6 +213,7 @@ const search = usePageState('plugin-market:template-query', '')
             "
             link
             type="primary"
+            :disabled="installations.locked(keyFor(row))"
             @click="openPlugin(row)"
           >
             升级
@@ -196,11 +221,12 @@ const search = usePageState('plugin-market:template-query', '')
           <el-button
             v-if="installed(row) && row.type !== 'application'"
             link
+            :disabled="installations.locked(keyFor(row))"
             @click="checkPlugin(row)"
           >
             检查
           </el-button>
-          <el-button v-if="installed(row)" link type="danger" @click="removePlugin(row)">
+          <el-button v-if="installed(row)" :disabled="installations.locked(keyFor(row))" link type="danger" @click="removePlugin(row)">
             卸载
           </el-button>
         </template>
@@ -241,7 +267,7 @@ const search = usePageState('plugin-market:template-query', '')
     </el-form>
     <template #footer>
       <el-button @click="pluginOpen = false">取消</el-button>
-      <el-button type="primary" :loading="busy" @click="installPlugin">
+      <el-button type="primary" :loading="busy" :disabled="!!selected && installations.locked(keyFor(selected))" @click="installPlugin">
         {{ selected && installed(selected) ? '保存设置' : '安装' }}
       </el-button>
     </template>
@@ -251,7 +277,7 @@ const search = usePageState('plugin-market:template-query', '')
     <CodeEditor v-model="importText" />
     <template #footer>
       <el-button @click="importOpen = false">取消</el-button>
-      <el-button type="primary" @click="importPackage">验证并导入</el-button>
+      <el-button type="primary" :loading="busy" :disabled="!installations.ready" @click="importPackage">验证并导入</el-button>
     </template>
   </AppDialog>
 </template>

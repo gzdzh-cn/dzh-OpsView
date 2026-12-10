@@ -67,18 +67,12 @@ func (c *Controller) importPlugin(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	payload, err := base64.StdEncoding.DecodeString(b.Envelope.Payload)
-	var manifest catalog.Plugin
-	if err != nil || json.Unmarshal(payload, &manifest) != nil || !logic.Name.MatchString(manifest.ID) {
+	id := signedPluginID(b.Envelope)
+	if id == "" {
 		fail(w, 400, "插件清单缺少有效 ID")
 		return
 	}
-	b.Name = manifest.ID
-	res := model.Resource{ID: security.ID(), Kind: "plugin", Name: b.Name, Config: model.Config{"envelope": b.Envelope, "builtin": false}}
-	if !validPluginName(b.Name) {
-		fail(w, 400, "插件名称无效")
-		return
-	}
+	res := model.Resource{ID: security.ID(), Kind: "plugin", Name: id, Config: model.Config{"envelope": b.Envelope, "builtin": false}}
 	if e := c.App.Store.Create(&res); e != nil {
 		fail(w, 409, "插件记录创建失败")
 		return
@@ -87,7 +81,77 @@ func (c *Controller) importPlugin(w http.ResponseWriter, r *http.Request) {
 	res.Config = security.Redact(res.Config)
 	send(w, 201, res)
 }
-func validPluginName(s string) bool { return len(s) > 0 && len(s) < 64 }
+func signedPluginID(envelope catalog.Envelope) string {
+	payload, err := base64.StdEncoding.DecodeString(envelope.Payload)
+	var manifest catalog.Plugin
+	if err != nil || json.Unmarshal(payload, &manifest) != nil || !logic.Name.MatchString(manifest.ID) ||
+		len(manifest.ID) >= 64 {
+		return ""
+	}
+	return manifest.ID
+}
+
+func (c *Controller) activeInstallations(w http.ResponseWriter, r *http.Request) {
+	items, err := c.App.Store.ActiveInstallations(r.Context())
+	if err != nil {
+		fail(w, 500, "无法读取安装任务")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	send(w, 200, items)
+}
+
+func (c *Controller) installPlugin(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PluginID string           `json:"pluginId"`
+		Builtin  bool             `json:"builtin"`
+		Envelope catalog.Envelope `json:"envelope"`
+		Values   map[string]any   `json:"values"`
+		Revision int              `json:"revision"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	id := body.PluginID
+	if body.Builtin {
+		found := false
+		for _, plugin := range catalog.Plugins() {
+			if plugin.ID == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			fail(w, 422, "内置插件不存在")
+			return
+		}
+	} else {
+		id = signedPluginID(body.Envelope)
+		if id == "" || (body.PluginID != "" && body.PluginID != id) {
+			fail(w, 422, "插件清单缺少有效 ID 或与所选插件不匹配")
+			return
+		}
+	}
+	res := model.Resource{Kind: "plugin", Name: id, Config: model.Config{
+		"pluginId": id, "builtin": body.Builtin, "values": body.Values,
+	}}
+	if !body.Builtin {
+		res.Config["envelope"] = body.Envelope
+	}
+	if err := c.validate(&res); err != nil {
+		fail(w, 422, err.Error())
+		return
+	}
+	task, err := c.App.Store.QueuePluginInstall(&res, body.Revision)
+	if err != nil {
+		fail(w, 409, err.Error())
+		return
+	}
+	c.App.Store.Audit("action.install", res.ID, clientIP(r))
+	res.Config = publicResourceConfig(res)
+	send(w, 202, model.Config{"resource": res, "task": task})
+}
+
 func (c *Controller) importCatalog(w http.ResponseWriter, r *http.Request) {
 	var env catalog.Envelope
 	if !decode(w, r, &env) {

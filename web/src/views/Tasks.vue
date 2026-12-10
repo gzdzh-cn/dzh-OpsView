@@ -6,11 +6,13 @@ import { isAbort, queries } from '../lib/query'
 import { usePageState } from '../composables/pageState'
 import DataList from '../components/DataList.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { computed, onUnmounted, ref } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { Clock, ArrowLeft, ArrowRight } from '@element-plus/icons-vue'
 import { usePanel } from '../stores/panel'
 import { post, api, date, errorText, type Task } from '../lib/api'
 import StatusBadge from '../components/StatusBadge.vue'
+const route = useRoute(), router = useRouter()
 const panel = usePanel(),
   filter = usePageState('filter', 'all'),
   selected = ref<Task>(),
@@ -105,6 +107,25 @@ function close() {
   reader?.abort()
   stream?.close()
   selected.value = undefined
+}
+watch(
+  () => route.query.task,
+  async (id, _, onCleanup) => {
+    if (typeof id !== 'string') return
+    const request = new AbortController()
+    onCleanup(() => request.abort())
+    try {
+      const task = await api<Task>('/tasks/' + encodeURIComponent(id), { signal: request.signal })
+      if (!request.signal.aborted) await open(task)
+    } catch (err) {
+      if (!request.signal.aborted) ElMessage.error(errorText(err))
+    }
+  },
+  { immediate: true },
+)
+function closeDetails() {
+  close()
+  if (route.query.task) void router.replace({ query: { ...route.query, task: undefined } })
 }
 onUnmounted(close)
 async function cancelInstall(id: string) {
@@ -244,7 +265,7 @@ async function cancelInstall(id: string) {
   <AppDialog v-model="resultOpen" title="文件任务结果" width="min(760px, 95vw)">
     <pre class="log-box">{{ JSON.stringify(fileResult?.result, null, 2) }}</pre>
   </AppDialog>
-  <AppDrawer :model-value="!!selected" title="任务执行详情" size="680px" @close="close">
+  <AppDrawer :model-value="!!selected" title="任务执行详情" size="680px" @close="closeDetails">
     <template v-if="selected">
       <dl class="detail-grid">
         <dt>任务</dt>

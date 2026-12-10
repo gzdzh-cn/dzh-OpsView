@@ -1,5 +1,8 @@
 <script setup lang="ts">
+import PageTabs from '../components/PageTabs.vue'
 import { useRoute, useRouter } from 'vue-router'
+import CertificateTerms from '../components/CertificateTerms.vue'
+import PemFields from '../components/PemFields.vue'
 import SaaSIntegrationSettings from '../components/SaaSIntegrationSettings.vue'
 import { usePageState } from '../composables/pageState'
 import LoadingContent from '../components/LoadingContent.vue'
@@ -66,7 +69,10 @@ const panel = usePanel(),
   twoFactor = ref({ password: '', code: '' }),
   secret = ref(''),
   cert = ref({ certificate: '', privateKey: '' }),
-  acme = ref({ host: '', acceptTerms: false }),
+  certUpload = ref(false),
+  certBusy = ref(false),
+  acmeBusy = ref(false),
+  acme = ref({ host: '' }),
   username = ref({ username: '', password: '', code: '' })
 type Field = {
   key: string
@@ -402,7 +408,7 @@ function clearModeSecrets() {
   username.value = { username: '', password: '', code: '' }
   twoFactor.value = { password: '', code: '' }
   secret.value = ''
-  cert.value = { certificate: '', privateKey: '' }
+  clearCertificateUpload()
 }
 function openMode(value: string) {
   if (
@@ -583,7 +589,16 @@ async function totp(action: string) {
     if (!reads.signal.aborted) ElMessage.error(errorText(e))
   }
 }
+watch(mode, (value) => {
+  if (value !== 'certificate') clearCertificateUpload()
+})
+function clearCertificateUpload() {
+  certUpload.value = false
+  cert.value = { certificate: '', privateKey: '' }
+}
 async function certificate() {
+  if (certBusy.value || !cert.value.certificate.trim() || !cert.value.privateKey.trim()) return
+  certBusy.value = true
   try {
     await ElMessageBox.confirm(
       '验证证书有效期与主机名后替换，后续 HTTPS 连接生效。',
@@ -591,18 +606,25 @@ async function certificate() {
       { confirmButtonText: '应用', cancelButtonText: '取消' },
     )
     await post('/settings/certificate', cert.value)
-    cert.value = { certificate: '', privateKey: '' }
+    clearCertificateUpload()
+    await loadRuntime()
     ElMessage.success('证书已更新')
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error(errorText(e))
+  } finally {
+    certBusy.value = false
   }
 }
 async function issue() {
+  if (acmeBusy.value) return
+  acmeBusy.value = true
   try {
-    await post('/settings/certificate/issue', acme.value)
+    await post('/settings/certificate/issue', { ...acme.value, acceptTerms: true })
     ElMessage.success('证书申请任务已提交，请在任务中心查看')
   } catch (e) {
     if (!reads.signal.aborted) ElMessage.error(errorText(e))
+  } finally {
+    acmeBusy.value = false
   }
 }
 async function loadBackups() {
@@ -664,13 +686,18 @@ onMounted(() => {
 })
 </script>
 <template>
-  <el-tabs v-model="tab" class="panel-tabs" @tab-change="changeTab">
-    <el-tab-pane label="常用设置" name="common" />
-    <el-tab-pane label="安全设置" name="security" />
-    <el-tab-pane label="SaaS 配置" name="saas" />
-    <el-tab-pane label="告警通知" name="notifications" />
-    <el-tab-pane label="备份恢复" name="backup" />
-  </el-tabs>
+  <PageTabs
+    v-model="tab"
+    label="面板设置导航"
+    :items="[
+      { name: 'common', label: '常用设置' },
+      { name: 'security', label: '安全设置' },
+      { name: 'saas', label: 'SaaS 配置' },
+      { name: 'notifications', label: '告警通知' },
+      { name: 'backup', label: '备份恢复' },
+    ]"
+    @change="changeTab"
+  />
   <el-alert
     v-if="confirmToken"
     title="访问设置将在 120 秒后自动回退。请在当前访问条件下重新连接并确认。"
@@ -953,21 +980,16 @@ onMounted(() => {
                   <el-form-item label="联系邮箱">
                     {{ settings.certificateEmail || '请先在常用设置填写证书申请邮箱' }}
                   </el-form-item>
-                  <el-form-item label="服务条款">
-                    <el-checkbox v-model="acme.acceptTerms">
-                      同意 Let's Encrypt 服务条款
-                    </el-checkbox>
-                  </el-form-item>
                 </el-form>
-                <el-button :disabled="!settings.certificateEmail" @click="issue">申请 / 续期</el-button>
-                <el-divider />
-                <el-form label-position="top">
-                  <el-form-item label="PEM 证书链">
-                    <el-input v-model="cert.certificate" type="textarea" :rows="5" />
-                  </el-form-item>
-                  <el-form-item label="PEM 私钥">
-                    <el-input v-model="cert.privateKey" type="textarea" :rows="5" />
-                  </el-form-item>
+                <CertificateTerms />
+                <el-button :disabled="!settings.certificateEmail || !acme.host.trim()" :loading="acmeBusy" @click="issue">申请 / 续期</el-button>
+                <el-button v-if="!certUpload" @click="certUpload = true">上传 PEM 证书</el-button>
+                <el-form v-else label-position="top" :disabled="certBusy">
+                  <PemFields v-model="cert" />
+                  <el-button :disabled="certBusy" @click="clearCertificateUpload">取消上传</el-button>
+                  <el-button type="primary" :loading="certBusy" :disabled="!cert.certificate.trim() || !cert.privateKey.trim()" @click="certificate">
+                    验证并应用上传证书
+                  </el-button>
                 </el-form>
                 <p class="form-help">
                   HTTP-01 需要公网 TCP 80 可达；失败保留原证书。关闭 HTTPS 暂停续期。
@@ -1027,9 +1049,6 @@ onMounted(() => {
                   @click="changeRuntime"
                 >
                   保存并重新连接
-                </el-button>
-                <el-button v-if="mode === 'certificate'" type="primary" @click="certificate">
-                  验证并应用上传证书
                 </el-button>
                 <el-button v-if="mode === 'username'" type="primary" @click="changeUsername">
                   修改用户名并退出

@@ -181,6 +181,12 @@ const firstDomain = computed(
       .split(/\s+/)[0]
       ?.toLowerCase() || '',
 )
+watch(certificateMode, (value) => {
+  if (value !== 'upload') {
+    certificate.value = ''
+    privateKey.value = ''
+  }
+})
 watch(
   () => props.modelValue,
   async (open) => {

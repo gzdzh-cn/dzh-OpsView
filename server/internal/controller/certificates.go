@@ -16,11 +16,11 @@ var libraryID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
 func (c *Controller) certificates(w http.ResponseWriter, r *http.Request) {
 	switch r.Pattern {
-	case "GET /api/v1/ssl/saas-terms":
+	case "GET /api/v1/ssl/saas-terms", "GET /api/v1/settings/saas/certificate-authorization":
 		var accepted bool
 		_ = c.App.Store.Setting(logic.SaaSACMETermsSetting, &accepted)
 		send(w, 200, model.Config{"accepted": accepted})
-	case "PUT /api/v1/ssl/saas-terms":
+	case "PUT /api/v1/ssl/saas-terms", "PUT /api/v1/settings/saas/certificate-authorization":
 		var body struct {
 			Accepted bool `json:"accepted"`
 		}

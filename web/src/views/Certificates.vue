@@ -13,12 +13,18 @@ import { observeSiteTask } from '../lib/siteTask'
 import { usePanel } from '../stores/panel'
 import DataList from '../components/DataList.vue'
 import LoadingContent from '../components/LoadingContent.vue'
+import CertificateTerms from '../components/CertificateTerms.vue'
+import PemFields from '../components/PemFields.vue'
 import AppDialog from '../components/AppDialog.vue'
 
 const panel = usePanel()
 const lifetime = new AbortController()
 const library = ref<CertificateLibrary>({ rows: [], deployments: {} })
 const profiles = ref<DNSProfile[]>([])
+const profilesLoading = ref(false)
+const profilesError = ref('')
+const returnDialog = ref<'issue' | 'configure'>('issue')
+const fromIssue = ref(false)
 const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
@@ -26,7 +32,7 @@ const email = ref('')
 const dialog = ref<'issue' | 'import' | 'dns' | 'deploy' | 'renew' | 'configure' | ''>('')
 const selected = ref<LibraryCertificate>()
 const siteId = ref('')
-const issue = ref({ domains: '', method: 'http', profileId: '', acceptTerms: false })
+const issue = ref({ domains: '', method: 'http', profileId: '' })
 const material = ref({ certificate: '', privateKey: '' })
 const profile = ref({ name: '', provider: 'alidns', zones: '', accessKey: '', secretKey: '' })
 const activeTask = ref<Task>()
@@ -36,7 +42,7 @@ let stream: EventSource | undefined
 const open = computed({
   get: () => !!dialog.value,
   set: (value) => {
-    if (!value) close()
+    if (!value) leaveDialog()
   },
 })
 const titles = {
@@ -103,30 +109,80 @@ async function refresh() {
     loading.value = false
   }
 }
+const requestedDomains = computed(() => dialog.value === 'configure'
+  ? selected.value?.domains || []
+  : issue.value.domains.toLowerCase().trim().split(/\s+/).filter(Boolean))
+const eligibleProfiles = computed(() => profiles.value.filter((item) =>
+  requestedDomains.value.every((name) => {
+    const host = name.replace(/^\*\./, '')
+    return item.zones.some((zone) => host === zone || host.endsWith('.' + zone))
+  }),
+))
+const needsTerms = computed(() =>
+  ['issue', 'renew', 'configure'].includes(dialog.value) && issue.value.method !== 'none',
+)
+const validEmail = computed(() => /^[^\s@]+@[^\s@]+$/.test(email.value))
+const canSubmit = computed(() => {
+  if (dialog.value === 'deploy') return !!siteId.value
+  if (needsTerms.value && !validEmail.value) return false
+  if (dialog.value === 'issue' && !requestedDomains.value.length) return false
+  if (['issue', 'configure'].includes(dialog.value) && issue.value.method === 'dns-auto')
+    return !profilesLoading.value && !profilesError.value && eligibleProfiles.value.some((item) => item.id === issue.value.profileId)
+  if (dialog.value === 'import') return !!material.value.certificate.trim() && !!material.value.privateKey.trim()
+  return true
+})
 async function loadProfiles() {
-  profiles.value = (await api<{ rows: DNSProfile[] }>('/ssl/dns', { signal: lifetime.signal })).rows
+  if (profilesLoading.value) return
+  profilesLoading.value = true
+  profilesError.value = ''
+  try {
+    profiles.value = (await api<{ rows: DNSProfile[] }>('/ssl/dns', { signal: lifetime.signal })).rows
+  } catch (err) {
+    if (!lifetime.signal.aborted) profilesError.value = errorText(err)
+  } finally {
+    profilesLoading.value = false
+  }
+}
+function clearProfile() {
+  profile.value = { name: '', provider: 'alidns', zones: '', accessKey: '', secretKey: '' }
+}
+function leaveDialog() {
+  if (busy.value) return
+  if (dialog.value === 'dns' && fromIssue.value) {
+    fromIssue.value = false
+    dialog.value = returnDialog.value
+    clearProfile()
+    error.value = ''
+    return
+  }
+  close()
 }
 function close() {
   dialog.value = ''
+  fromIssue.value = false
   stream?.close()
   material.value = { certificate: '', privateKey: '' }
-  profile.value = { name: '', provider: 'alidns', zones: '', accessKey: '', secretKey: '' }
+  clearProfile()
   error.value = ''
+}
+function openDNSFromIssue() {
+  if (dialog.value !== 'issue' && dialog.value !== 'configure') return
+  returnDialog.value = dialog.value
+  fromIssue.value = true
+  clearProfile()
+  error.value = ''
+  dialog.value = 'dns'
 }
 function show(kind: Exclude<typeof dialog.value, ''>, row?: LibraryCertificate, target = '') {
   stream?.close()
   selected.value = row
   siteId.value = target
   dialog.value = kind
-  issue.value = { domains: '', method: kind === 'configure' ? row?.method || 'none' : 'http', profileId: '', acceptTerms: false }
+  issue.value = { domains: '', method: kind === 'configure' ? row?.method || 'none' : 'http', profileId: '' }
   activeTask.value = undefined
   events.value = []
   error.value = ''
-  if (kind === 'dns' || kind === 'issue' || kind === 'configure') {
-    void loadProfiles().catch((err) => {
-      if (!lifetime.signal.aborted) error.value = errorText(err)
-    })
-  }
+  if (kind === 'dns' || kind === 'issue' || kind === 'configure') void loadProfiles()
 }
 async function watchTask(task: Task) {
   activeTask.value = task
@@ -148,24 +204,29 @@ async function watchTask(task: Task) {
     throw new Error(result.error || '任务未完成，可在任务中心查看详情')
 }
 async function submit() {
+  if (busy.value || !canSubmit.value) return
   busy.value = true
   error.value = ''
   try {
     if (dialog.value === 'dns') {
       await post('/ssl/dns', profile.value)
-      profile.value = { name: '', provider: 'alidns', zones: '', accessKey: '', secretKey: '' }
+      clearProfile()
+      if (fromIssue.value) {
+        dialog.value = returnDialog.value
+        fromIssue.value = false
+      }
       await loadProfiles()
       ElMessage.success('DNS 配置已保存')
       return
     }
     let task: Task
-    if (dialog.value === 'issue') task = await post('/ssl/issue', issue.value)
+    if (dialog.value === 'issue') task = await post('/ssl/issue', { ...issue.value, acceptTerms: true })
     else if (dialog.value === 'import') task = await post('/ssl/import', material.value)
     else if (dialog.value === 'configure' && selected.value)
-      task = await post('/ssl/' + selected.value.id + '/renewal', issue.value)
+      task = await post('/ssl/' + selected.value.id + '/renewal', { ...issue.value, acceptTerms: needsTerms.value })
     else if (dialog.value === 'renew' && selected.value)
       task = await post('/ssl/' + selected.value.id + '/renew', {
-        acceptTerms: issue.value.acceptTerms,
+        acceptTerms: true,
       })
     else {
       const site = sites.value.find((item) => item.id === siteId.value)
@@ -234,30 +295,8 @@ async function remove(row: LibraryCertificate) {
     busy.value = false
   }
 }
-const saasTerms = ref(false)
-const savingTerms = ref(false)
-async function saveSaaSTerms(accepted: boolean) {
-  savingTerms.value = true
-  try {
-    if (accepted) {
-      await ElMessageBox.confirm("同意 Let's Encrypt 订户协议，并允许受管 SaaS 站点申请和续期证书？", 'SaaS 证书申请', {
-        confirmButtonText: '同意',
-        cancelButtonText: '取消',
-      })
-    }
-    const result = await api<{ accepted: boolean }>('/ssl/saas-terms', { method: 'PUT', body: JSON.stringify({ accepted }), signal: lifetime.signal })
-    saasTerms.value = result.accepted
-  } catch (err) {
-    if (err !== 'cancel' && err !== 'close' && !lifetime.signal.aborted) error.value = errorText(err)
-  } finally {
-    savingTerms.value = false
-  }
-}
 onMounted(() => {
   void refresh()
-  void api<{ accepted: boolean }>('/ssl/saas-terms', { signal: lifetime.signal })
-    .then((result) => { saasTerms.value = result.accepted })
-    .catch(() => {})
   void api('/settings/groups/panel', { signal: lifetime.signal })
     .then((result) => {
       email.value = result.config?.certificateEmail || ''
@@ -282,11 +321,6 @@ onUnmounted(() => {
         <el-button :loading="busy && !dialog" @click="scan">同步现有证书</el-button>
       </div>
       <div class="page-toolbar-right"><el-button :loading="loading" @click="refresh">刷新</el-button></div>
-    </div>
-    <div class="page-toolbar">
-      <el-checkbox :model-value="saasTerms" :disabled="savingTerms" @change="saveSaaSTerms($event === true)">
-        同意 Let's Encrypt 订户协议用于 SaaS 证书申请
-      </el-checkbox>
     </div>
     <el-alert v-if="error && !dialog" type="error" :title="error" :closable="false" />
     <LoadingContent :busy="loading" :ready="!loading">
@@ -406,12 +440,12 @@ onUnmounted(() => {
       </DataList>
     </LoadingContent>
   </section>
-  <AppDialog v-if="dialog" v-model="open" :title="titles[dialog]" width="580px">
+  <AppDialog v-if="dialog" v-model="open" :title="titles[dialog]" width="580px" :show-close="!busy" :close-on-click-modal="false" :close-on-press-escape="!busy">
     <el-alert v-if="error" type="error" :title="error" :closable="false" />
     <el-form label-position="top" :disabled="busy">
       <template v-if="dialog === 'issue' || dialog === 'renew' || dialog === 'configure'">
         <el-form-item label="证书申请邮箱">
-          <span v-if="email">{{ email }}</span>
+          <span v-if="validEmail">{{ email }}</span>
           <router-link v-else to="/settings?tab=common">前往常用设置填写证书申请邮箱</router-link>
         </el-form-item>
         <p v-if="dialog !== 'issue'">{{ selected?.domains.join('、') }}</p>
@@ -433,15 +467,25 @@ onUnmounted(() => {
             </el-select>
           </el-form-item>
           <el-form-item v-if="issue.method === 'dns-auto'" label="密钥配置">
-            <el-select v-model="issue.profileId" placeholder="请选择已授权的 DNS 配置">
+            <el-select v-model="issue.profileId" :loading="profilesLoading" :disabled="!!profilesError || !eligibleProfiles.length" placeholder="请选择已授权的 DNS 配置">
               <el-option
-                v-for="item in profiles"
+                v-for="item in eligibleProfiles"
                 :key="item.id"
                 :value="item.id"
                 :label="item.name + ' · ' + item.zones.join('、')"
               />
             </el-select>
           </el-form-item>
+          <div v-if="issue.method === 'dns-auto'" class="dns-profile-guide">
+            <p v-if="profilesLoading">正在读取 DNS 配置…</p>
+            <p v-else-if="profilesError" role="alert">
+              读取 DNS 配置失败：{{ profilesError }}
+              <el-button link type="primary" @click="loadProfiles">重试</el-button>
+            </p>
+            <p v-else-if="!profiles.length">尚未配置 DNS 密钥。</p>
+            <p v-else-if="!eligibleProfiles.length">没有 DNS 配置覆盖全部申请域名。请检查域名或添加授权配置。</p>
+            <el-button link type="primary" @click="openDNSFromIssue">配置 DNS 密钥</el-button>
+          </div>
           <p v-if="issue.method === 'dns-manual'">
             提交后，在 SSL 管理中查看 TXT 记录。添加后点击继续验证。
           </p>
@@ -449,15 +493,9 @@ onUnmounted(() => {
         <p v-else-if="selected?.method === 'dns-manual'">
           提交续期后，在 SSL 管理中查看本次 TXT 记录。添加后点击继续验证。
         </p>
-        <el-checkbox v-if="issue.method !== 'none'" v-model="issue.acceptTerms">我同意 Let’s Encrypt 服务条款</el-checkbox>
       </template>
       <template v-else-if="dialog === 'import'">
-        <el-form-item label="PEM 证书链">
-          <el-input v-model="material.certificate" type="textarea" :rows="4" autocomplete="off" />
-        </el-form-item>
-        <el-form-item label="PEM 私钥">
-          <el-input v-model="material.privateKey" type="textarea" :rows="4" autocomplete="off" />
-        </el-form-item>
+        <PemFields v-model="material" />
       </template>
       <template v-else-if="dialog === 'deploy'">
         <el-form-item label="证书">{{ selected?.domains.join('、') }}</el-form-item>
@@ -473,6 +511,14 @@ onUnmounted(() => {
         </el-form-item>
       </template>
       <template v-else>
+        <p class="form-help">
+          在阿里云云解析 DNS 或腾讯云 DNSPod 创建 API 密钥，授权管理目标域名的 TXT 记录。
+          在下方填写密钥和授权域名，每行一个主域名，例如 example.com。
+        </p>
+        <p v-if="profilesError" role="alert">
+          读取 DNS 配置失败：{{ profilesError }}
+          <el-button link type="primary" @click="loadProfiles">重试</el-button>
+        </p>
         <ul v-if="profiles.length">
           <li v-for="item in profiles" :key="item.id">
             {{ item.name }} · {{ item.zones.join('、') }}
@@ -496,21 +542,18 @@ onUnmounted(() => {
         </el-form-item>
       </template>
     </el-form>
+    <CertificateTerms v-if="needsTerms" />
     <pre v-if="events.length" class="ssl-events" aria-live="polite">{{ events.join('\n') }}</pre>
     <router-link v-if="activeTask" to="/tasks">在任务中心查看</router-link>
     <template #footer>
-      <el-button @click="close">关闭</el-button>
+      <el-button :disabled="busy" @click="leaveDialog">{{ fromIssue ? '返回申请' : '关闭' }}</el-button>
       <el-button
         type="primary"
         :loading="busy"
-        :disabled="
-          (dialog === 'deploy' && !siteId) ||
-          ((dialog === 'issue' || dialog === 'renew' || dialog === 'configure') &&
-            issue.method !== 'none' && (!email || !issue.acceptTerms))
-        "
+        :disabled="!canSubmit"
         @click="submit"
       >
-        {{ dialog === 'dns' ? '保存配置' : '提交任务' }}
+        {{ dialog === 'dns' ? '保存配置' : dialog === 'issue' ? '申请证书' : dialog === 'renew' ? '续期证书' : '提交任务' }}
       </el-button>
     </template>
   </AppDialog>

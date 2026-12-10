@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageTabs from '../components/PageTabs.vue'
 import ToolbarSearch from '../components/ToolbarSearch.vue'
 
 import { usePageState } from '../composables/pageState'
@@ -46,13 +47,17 @@ async function readLogs() {
 }
 </script>
 <template>
-  <el-tabs v-model="tab" class="panel-tabs">
-    <el-tab-pane label="系统防火墙" name="firewall" />
-    <el-tab-pane label="SSH 管理" name="ssh" />
-    <el-tab-pane label="端口与服务" name="services" />
-    <el-tab-pane label="系统日志" name="logs" />
-    <el-tab-pane label="操作审计" name="audit" />
-  </el-tabs>
+  <PageTabs
+    v-model="tab"
+    label="系统与安全导航"
+    :items="[
+      { name: 'firewall', label: '系统防火墙' },
+      { name: 'ssh', label: 'SSH 管理' },
+      { name: 'services', label: '端口与服务' },
+      { name: 'logs', label: '系统日志' },
+      { name: 'audit', label: '操作审计' },
+    ]"
+  />
   <FirewallManagement v-if="tab === 'firewall'" ref="firewall" />
   <SSHManagement v-if="tab === 'ssh'" @protection="openSSHProtection" />
   <template v-if="tab === 'services'">

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PemFields from '../components/PemFields.vue'
 import ToolbarSearch from '../components/ToolbarSearch.vue'
 
 import { isInstalled } from '../lib/installation'
@@ -640,14 +641,9 @@ async function backupLogs(row: Resource) {
       </el-button>
     </template>
   </AppDialog>
-  <AppDialog v-model="certificateOpen" title="上传站点证书" width="650px">
+  <AppDialog v-model="certificateOpen" title="上传站点证书" width="650px" @closed="certificateValues = { certificate: '', privateKey: '' }">
     <el-form label-position="top">
-      <el-form-item label="PEM 证书链">
-        <el-input v-model="certificateValues.certificate" type="textarea" :rows="6" />
-      </el-form-item>
-      <el-form-item label="PEM 私钥">
-        <el-input v-model="certificateValues.privateKey" type="textarea" :rows="6" />
-      </el-form-item>
+      <PemFields v-model="certificateValues" />
     </el-form>
     <template #footer>
       <el-button @click="certificateOpen = false">取消</el-button>

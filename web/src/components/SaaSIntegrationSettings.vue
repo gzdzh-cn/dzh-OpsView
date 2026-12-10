@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, errorText, post, put } from '../lib/api'
 import AppDialog from './AppDialog.vue'
 import LoadingContent from './LoadingContent.vue'
@@ -27,7 +27,46 @@ async function load(reset=true){
   catch(e){error.value=errorText(e)}
   finally{loading.value=false}
 }
-onMounted(()=>void load())
+const termsPath = '/settings/saas/certificate-authorization'
+const termsAccepted = ref<boolean>()
+const termsError = ref('')
+const termsBusy = ref(false)
+async function loadTerms() {
+  termsBusy.value = true
+  termsError.value = ''
+  try {
+    termsAccepted.value = (await api<{ accepted: boolean }>(termsPath)).accepted
+  } catch (err) {
+    termsError.value = errorText(err)
+  } finally {
+    termsBusy.value = false
+  }
+}
+async function saveTerms() {
+  if (termsBusy.value || termsAccepted.value === undefined) return
+  termsBusy.value = true
+  termsError.value = ''
+  const accepted = !termsAccepted.value
+  try {
+    await ElMessageBox.confirm(
+      accepted
+        ? '同意 Let’s Encrypt 订户协议，并允许受管 SaaS 站点自动申请及续期证书？'
+        : '撤销后，受管 SaaS 站点的后续自动申请和续期将暂停，现有证书继续使用。确认撤销？',
+      'SaaS 证书申请授权',
+      { confirmButtonText: accepted ? '确认授权' : '撤销授权', cancelButtonText: '取消' },
+    )
+    termsAccepted.value = (await put<{ accepted: boolean }>(termsPath, { accepted })).accepted
+  } catch (err) {
+    if (err !== 'cancel' && err !== 'close') termsError.value = errorText(err)
+  } finally {
+    termsBusy.value = false
+  }
+}
+onMounted(() => {
+  void load()
+  void loadTerms()
+})
+
 function show(kind:'save'|'generate'|'revoke'|'retire',id=''){
   action.value=kind;principal.value=id;grant.value=id?'adopt':'read';password.value='';code.value='';credential.value='';formError.value='';open.value=true
 }
@@ -114,6 +153,21 @@ async function copy(){
           <el-button v-if="row.managed" link type="danger" @click="show('revoke',row.id)">撤销</el-button>
         </div>
       </div>
+    </section>
+    <section v-if="state?.bound_pairing" class="surface settings-surface integrations-identities">
+      <div class="integration-title">
+        <strong>证书申请授权</strong>
+        <el-button v-if="termsAccepted !== undefined" :loading="termsBusy" @click="saveTerms">
+          {{ termsAccepted ? '撤销授权' : '确认授权' }}
+        </el-button>
+      </div>
+      <p class="form-help">
+        {{ termsAccepted === undefined ? '受管 SaaS 站点自动申请及续期证书' : termsAccepted ? '已授权受管 SaaS 站点自动申请及续期证书。' : '尚未授权受管 SaaS 站点自动申请及续期证书。' }}
+        <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener">Let’s Encrypt 订户协议</a>
+      </p>
+      <el-alert v-if="termsError" :title="termsError" type="error" :closable="false">
+        <el-button link @click="loadTerms">重试</el-button>
+      </el-alert>
     </section>
   </LoadingContent>
   <AppDialog v-model="open" size="small" :title="action==='save'?'保存 SaaS 配置':action==='revoke'?'撤销机器身份':action==='retire'?'关闭旧监听':'生成连接凭证'" :close-on-click-modal="false" :show-close="!busy" :close-on-press-escape="!busy" @closed="close">

@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import PageTabs from '../components/PageTabs.vue'
 import LoadingContent from '../components/LoadingContent.vue'
 import AppDialog from '../components/AppDialog.vue'
 import PluginMarket from '../components/PluginMarket.vue'
 import DataList from '../components/DataList.vue'
-import { ref, computed, onBeforeUnmount } from 'vue'
-import { waitForTask } from '../lib/taskProgress'
+import { ref, computed } from 'vue'
+import { useDockerEngine } from '../composables/dockerEngine'
 import { usePageState } from '../composables/pageState'
 import { usePageQuery } from '../composables/pageQuery'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -19,7 +20,13 @@ const {
   hasData: engineReady,
   error: engineError,
   load: checkEngine,
-} = usePageQuery<any>('/docker/status', null, 30000)
+  installations,
+  state: engineTask,
+  locked: engineLocked,
+  label: engineOperation,
+  taskError: engineTaskError,
+  run: runEngineTask,
+} = useDockerEngine()
 const {
   data: result,
   busy,
@@ -28,7 +35,7 @@ const {
   load: loadItems,
 } = usePageQuery<any>(
   () =>
-    engine.value?.status === 'ready' && !['compose', 'templates'].includes(tab.value)
+    engine.value?.status === 'ready' && !engineLocked.value && !['compose', 'templates'].includes(tab.value)
       ? '/docker/' + tab.value
       : '',
   {},
@@ -42,29 +49,6 @@ async function inspect() {
   if (ready) await loadItems(true)
 }
 const load = () => loadItems(true)
-const engineOperation = ref('')
-const engineTaskError = ref('')
-let engineJob: AbortController | undefined
-onBeforeUnmount(() => engineJob?.abort())
-
-async function runEngineTask(operation: 'install' | 'start') {
-  if (engineOperation.value) return
-  const job = (engineJob = new AbortController())
-  engineOperation.value = operation
-  engineTaskError.value = ''
-  try {
-    const task = await post('/system/actions/' + operation + '-docker')
-    await waitForTask(task.id, job.signal)
-    ElMessage.success(operation === 'install' ? 'Docker 安装完成' : 'Docker 已启动')
-  } catch (e) {
-    if (!job.signal.aborted) engineTaskError.value = errorText(e)
-  } finally {
-    if (!job.signal.aborted) {
-      await Promise.all([inspect(), panel.refresh(['tasks'])])
-      engineOperation.value = ''
-    }
-  }
-}
 const content = ref(''),
   showLog = ref(false),
   logTitle = ref('容器日志'),
@@ -133,50 +117,48 @@ function canDelete(row: any) {
     row.Labels?.['com.docker.compose.project']?.startsWith('opsview-')
   )
 }
-async function install() {
-  try {
-    await ElMessageBox.confirm(
-      '将从 Docker 官方软件源安装 Docker Engine 与 Compose，适用于未安装引擎的 Ubuntu/Debian。',
-      '安装 Docker',
-      { confirmButtonText: '安装', cancelButtonText: '取消' },
-    )
-    await runEngineTask('install')
-  } catch (e) {
-    if (e !== 'cancel' && e !== 'close') ElMessage.error(errorText(e))
-  }
-}
 </script>
 <template>
-  <el-tabs v-model="tab" class="panel-tabs">
-    <el-tab-pane label="容器" name="containers" />
-    <el-tab-pane label="镜像" name="images" />
-    <el-tab-pane label="网络" name="networks" />
-    <el-tab-pane label="数据卷" name="volumes" />
-    <el-tab-pane label="Compose 项目" name="compose" />
-    <el-tab-pane label="应用模板" name="templates" />
-  </el-tabs>
+  <PageTabs
+    v-model="tab"
+    label="Docker 资源"
+    :items="[
+      { name: 'containers', label: '容器' },
+      { name: 'images', label: '镜像' },
+      { name: 'networks', label: '网络' },
+      { name: 'volumes', label: '数据卷' },
+      { name: 'compose', label: 'Compose 项目' },
+      { name: 'templates', label: '应用模板' },
+    ]"
+  />
   <section v-if="engineError" class="surface">
     <el-alert :title="engineError" type="error" :closable="false">
       <el-button link @click="inspect">重试检测</el-button>
     </el-alert>
   </section>
-  <el-alert v-if="engineTaskError" :title="engineTaskError" type="error" :closable="false" />
+  <el-alert v-if="installations.error" :title="installations.error" type="error" :closable="false">
+    <el-button link @click="installations.refresh()">重试读取安装任务</el-button>
+  </el-alert>
+  <el-alert v-if="engineOperation" :title="engineOperation" :type="engineLocked ? 'info' : 'error'" :closable="false">
+    <p v-if="engineTaskError">{{ engineTaskError }}</p>
+    <router-link v-if="engineTask.task" :to="{ path: '/tasks', query: { task: engineTask.task.id } }">任务详情</router-link>
+  </el-alert>
   <LoadingContent :busy="engineBusy" :ready="engineReady">
     <section v-if="!engine || engine.status !== 'ready'" class="surface engine-message">
-      <h3>{{ engineError || engine?.reason || '正在检测 Docker 引擎…' }}</h3>
+      <h3>{{ engineOperation || engineError || engine?.reason || '正在检测 Docker 引擎…' }}</h3>
       <p v-if="engine?.status === 'incompatible'">面板支持 API 1.41–1.47，请手动配置兼容引擎。</p>
       <el-button :loading="engineBusy" @click="inspect">重新检测</el-button>
-      <el-button v-if="engine?.status === 'not_installed'" type="primary" :disabled="!!engineOperation" :loading="engineOperation === 'install'" @click="install">
+      <el-button v-if="engine?.status === 'not_installed'" type="primary" :disabled="engineLocked" @click="runEngineTask('install')">
         安装 Docker 引擎
       </el-button>
-      <el-button v-if="engine?.status === 'stopped'" type="primary" :disabled="!!engineOperation" :loading="engineOperation === 'start'" @click="runEngineTask('start')">
+      <el-button v-if="engine?.status === 'stopped'" type="primary" :disabled="engineLocked" @click="runEngineTask('start')">
         启动 Docker 服务
       </el-button>
     </section>
-    <PluginMarket v-if="engine?.status === 'ready' && tab === 'templates'" category="application" />
-    <Resources v-if="engine?.status === 'ready' && tab === 'compose'" kind="compose" />
+    <PluginMarket v-if="engine?.status === 'ready' && !engineLocked && tab === 'templates'" category="application" />
+    <Resources v-if="engine?.status === 'ready' && !engineLocked && tab === 'compose'" kind="compose" />
     <section
-      v-if="engine?.status === 'ready' && !['compose', 'templates'].includes(tab)"
+      v-if="engine?.status === 'ready' && !engineLocked && !['compose', 'templates'].includes(tab)"
       class="surface"
     >
       <div class="page-toolbar">

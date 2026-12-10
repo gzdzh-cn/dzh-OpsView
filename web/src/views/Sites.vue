@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import PageTabs from '../components/PageTabs.vue'
+import PemFields from '../components/PemFields.vue'
 import { isInstalled } from '../lib/installation'
 import ToolbarSearch from '../components/ToolbarSearch.vue'
 import LoadingContent from '../components/LoadingContent.vue'
@@ -63,6 +65,23 @@ const panel = usePanel(),
   cert = ref({ certificate: '', privateKey: '' })
 if (route.query.tab) tab.value = String(route.query.tab)
 const availableCertificates = ref<CertificateLibrary['rows']>([])
+const certUpload = ref(false)
+const certBusy = ref(false)
+function clearCertificateUpload() {
+  certUpload.value = false
+  cert.value = { certificate: '', privateKey: '' }
+}
+watch([settingsOpen, page, () => selected.value?.id], clearCertificateUpload)
+async function uploadCertificate() {
+  const site = selected.value
+  if (!site || certBusy.value || !cert.value.certificate.trim() || !cert.value.privateKey.trim()) return
+  certBusy.value = true
+  try {
+    if (await run(site, 'certificate', cert.value)) clearCertificateUpload()
+  } finally {
+    certBusy.value = false
+  }
+}
 const chosenCertificate = ref('')
 const compatibleCertificates = computed(() => {
   const site = selected.value
@@ -367,14 +386,16 @@ async function run(row: Resource, op: string, params: Config = {}) {
   try {
     await ElMessageBox.confirm(
       `确认对 ${row.name} 执行${op === 'stop' ? '停止访问' : op === 'resume' ? '恢复访问' : op === 'renew' ? '申请 / 续期证书' : '操作'}？`,
-      '网站管理',
+      op === 'certificate' ? '验证并上传站点证书' : '网站管理',
       { confirmButtonText: '确认', cancelButtonText: '取消' },
     )
     await action(row.id, op, params)
     await panel.refresh()
     ElMessage.success('任务已提交')
+    return true
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') error.value = errorText(e)
+    return false
   }
 }
 let logSequence = 0
@@ -407,11 +428,15 @@ async function loadLogs() {
     type="info"
     :closable="false"
   />
-  <el-tabs v-model="tab">
-    <el-tab-pane label="PHP 项目" name="php" />
-    <el-tab-pane label="反向代理" name="proxy" />
-    <el-tab-pane label="其他项目" name="other" />
-  </el-tabs>
+  <PageTabs
+    v-model="tab"
+    label="网站类型"
+    :items="[
+      { name: 'php', label: 'PHP 项目' },
+      { name: 'proxy', label: '反向代理' },
+      { name: 'other', label: '其他项目' },
+    ]"
+  />
   <LoadingContent :busy="panel.pending.resources" :ready="panel.hasData.resources">
     <div v-if="!webServers.length" class="surface web-entry-required">
       <div class="web-entry-copy">
@@ -903,14 +928,18 @@ async function loadLogs() {
               免费申请 / 续期
             </el-button>
           </DialogActions>
-          <el-divider />
-          <el-input v-model="cert.certificate" type="textarea" placeholder="PEM 证书链" :rows="4" />
-          <el-input v-model="cert.privateKey" type="textarea" placeholder="PEM 私钥" :rows="4" />
-          <DialogActions>
-            <el-button v-if="selected" @click="run(selected, 'certificate', cert)">
-              验证并上传证书
-            </el-button>
+          <DialogActions v-if="!certUpload">
+            <el-button @click="certUpload = true">上传 PEM 证书</el-button>
           </DialogActions>
+          <el-form v-else label-position="top" :disabled="certBusy">
+            <PemFields v-model="cert" />
+            <DialogActions>
+              <el-button @click="clearCertificateUpload">取消上传</el-button>
+              <el-button type="primary" :loading="certBusy" :disabled="!cert.certificate.trim() || !cert.privateKey.trim()" @click="uploadCertificate">
+                验证并上传证书
+              </el-button>
+            </DialogActions>
+          </el-form>
         </template>
         <template v-else-if="page === 'traffic'">
           <h3>今日流量 {{ size(traffic[selected?.id || '']?.todayBytes) }}</h3>

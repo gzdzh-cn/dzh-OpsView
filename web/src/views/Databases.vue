@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageTabs from '../components/PageTabs.vue'
 import ToolbarSearch from '../components/ToolbarSearch.vue'
 import { isInstalled } from '../lib/installation'
 import { copyOrSelect } from '../lib/clipboard'
@@ -357,23 +358,12 @@ async function batchBackup() {
 }
 </script>
 <template>
+  <PageTabs
+    v-model="tab"
+    label="数据库类型"
+    :items="[{ name: 'mysql', label: 'MySQL' }, { name: 'postgresql', label: 'PostgreSQL' }, { name: 'redis', label: 'Redis' }]"
+  />
   <section class="surface databases-page">
-        <div class="tab-bar" role="tablist" aria-label="数据库类型">
-          <button
-            v-for="[key, label] in [
-              ['mysql', 'MySQL'],
-              ['postgresql', 'PostgreSQL'],
-              ['redis', 'Redis'],
-            ]"
-            :key="key"
-            role="tab"
-            :aria-selected="tab === key"
-            :class="{ active: tab === key }"
-            @click="tab = key"
-          >
-            {{ label }}
-          </button>
-        </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <LoadingContent :busy="panel.pending.resources" :ready="panel.hasData.resources">
       <el-empty v-if="!instance" description="尚未安装对应数据库实例">
@@ -950,22 +940,6 @@ async function batchBackup() {
   overflow-wrap: anywhere;
   background: var(--el-fill-color-light);
   padding: 12px;
-}
-.tab-bar {
-  display: flex;
-  gap: 4px;
-}
-.tab-bar button {
-  padding: 8px 14px;
-  border: 0;
-  background: none;
-  color: var(--el-text-color-regular);
-  cursor: pointer;
-  border-bottom: 2px solid transparent;
-}
-.tab-bar button.active {
-  color: var(--el-color-primary);
-  border-bottom-color: var(--el-color-primary);
 }
 .databases-page :deep(.el-input) {
   min-width: 100px;
