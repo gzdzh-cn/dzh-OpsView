@@ -19250,6 +19250,11 @@
           },
           "version": {
             "type": "string"
+          },
+          "install_method": {
+            "type": "string",
+            "enum": ["binary", "source"],
+            "description": "Install method for a new web server option."
           }
         }
       },

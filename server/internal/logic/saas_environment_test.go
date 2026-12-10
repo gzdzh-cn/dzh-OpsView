@@ -2,6 +2,7 @@ package logic
 
 import (
 	"errors"
+	"opsview/internal/catalog"
 	"opsview/internal/dao"
 	"opsview/internal/model"
 	"opsview/internal/saasintegration"
@@ -88,5 +89,24 @@ func TestSaaSEnvironmentCertificateRejectsConcurrentReplacement(t *testing.T) {
 	}
 	if err := store.Setting(SaaSACMETermsSetting, &accepted); err != nil || !accepted {
 		t.Fatalf("missing explicit certificate authorization: %v", err)
+	}
+}
+
+func TestSaaSEnvironmentWebInstallMethods(t *testing.T) {
+	for _, system := range []string{"debian:12", "debian:13", "ubuntu:22.04", "ubuntu:24.04"} {
+		t.Run(system, func(t *testing.T) {
+			for _, tc := range []struct{ id, method string }{
+				{"nginx-1.30.6", "source"},
+				{"caddy-2.11.9", "binary"},
+			} {
+				entry, ok := catalog.Find(tc.id)
+				if !ok {
+					t.Fatalf("missing catalog entry %s", tc.id)
+				}
+				if got := environmentMethodForSystem(entry, system); got != tc.method {
+					t.Errorf("%s: got %q, want %q", tc.id, got, tc.method)
+				}
+			}
+		})
 	}
 }

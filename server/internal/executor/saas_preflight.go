@@ -82,23 +82,26 @@ func (e *Engine) saasWebServerRuntime(ctx context.Context, ref model.Resource) (
 	if err != nil || !sameSaaSNativeWebRuntime(ref, inst) {
 		return state("unavailable")
 	}
-	check, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	check, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	if inst.Config.String("software") == "caddy" {
 		if err := e.webConfig(check, inst, func(string) {}, false); err != nil {
 			if check.Err() != nil {
-				return state("unavailable")
+				return state("busy")
 			}
 			return state("configuration_invalid")
 		}
 		if err := probeCaddyRuntime(check, inst); err != nil {
+			if check.Err() != nil {
+				return state("busy")
+			}
 			return state("unavailable")
 		}
 		return state("ready")
 	}
 	blocker := e.saasNginxRuntimeBlocker(check, inst)
 	if check.Err() != nil {
-		return state("unavailable")
+		return state("busy")
 	}
 	switch blocker {
 	case "":

@@ -32,11 +32,12 @@ type SaaSEnvironment struct {
 
 type environmentJob struct {
 	saasintegration.EnvironmentReceipt
-	Identity saasintegration.EnvironmentIdentity
-	Input    saasintegration.EnvironmentInput
-	Digest   string
-	Child    string
-	MySQL    string
+	Identity      saasintegration.EnvironmentIdentity
+	Input         saasintegration.EnvironmentInput
+	Digest        string
+	Child         string
+	MySQL         string
+	ProbeAttempts int
 }
 
 type environmentInventory struct {
@@ -114,6 +115,10 @@ func (e *SaaSEnvironment) inspect(ctx context.Context, id saasintegration.Enviro
 				check("web", "error", "WEB_SERVER_PROBE_FAILED", detail)
 			case result.String("state") == "ready":
 				check("web", "ready", "", detail)
+			case result.String("state") == "module_missing":
+				check("web", "blocked", "NGINX_AUTH_REQUEST_REQUIRED", detail)
+			case result.String("state") == "configuration_invalid":
+				check("web", "blocked", "WEB_SERVER_CONFIG_INVALID", detail)
 			case r.Status == "stopped" && result.String("state") == "unavailable":
 				check("web", "pending", "WEB_SERVER_STOPPED", detail)
 			default:
@@ -123,7 +128,7 @@ func (e *SaaSEnvironment) inspect(ctx context.Context, id saasintegration.Enviro
 	} else {
 		for _, name := range []string{"nginx", "caddy"} {
 			if entry, ok := environmentEntry(name); ok {
-				out.WebOptions = append(out.WebOptions, saasintegration.EnvironmentOption{ID: name, Name: name, Version: entry.Version})
+				out.WebOptions = append(out.WebOptions, saasintegration.EnvironmentOption{ID: name, Name: name, Version: entry.Version, Method: environmentMethod(entry)})
 			}
 		}
 		if len(out.WebOptions) == 0 {
@@ -411,12 +416,22 @@ func (e *SaaSEnvironment) advance(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	job.State = "running"
 	for _, check := range status.Checks {
-		if check.State == "error" || check.State == "blocked" {
+		if check.State == "blocked" {
 			return save(check.Code)
 		}
 	}
-	job.State = "running"
+	for _, check := range status.Checks {
+		if check.State == "error" {
+			job.ProbeAttempts++
+			if job.ProbeAttempts < 4 {
+				return save("")
+			}
+			return save(check.Code)
+		}
+	}
+	job.ProbeAttempts = 0
 	switch job.Phase {
 	case "web":
 		if status.WebServer != "" && job.Input.WebServer != "" && status.WebServer != job.Input.WebServer {
@@ -561,8 +576,16 @@ func environmentMethod(e catalog.Entry) string {
 			values[key] = strings.Trim(value, "\"'")
 		}
 	}
-	system := values["ID"] + ":" + values["VERSION_ID"]
-	for _, method := range []string{"binary", "source"} {
+	return environmentMethodForSystem(e, values["ID"]+":"+values["VERSION_ID"])
+}
+
+func environmentMethodForSystem(e catalog.Entry, system string) string {
+	methods := []string{"binary", "source"}
+	if e.Software == "nginx" {
+		// The published fast packages predate the auth_request build flag.
+		methods = []string{"source"}
+	}
+	for _, method := range methods {
 		if catalog.InstallationReason(e, "native", method, system) == "" {
 			return method
 		}

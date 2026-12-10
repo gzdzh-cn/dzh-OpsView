@@ -37,6 +37,7 @@ type EnvironmentOption struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Version string `json:"version,omitempty"`
+	Method  string `json:"install_method,omitempty"`
 }
 
 type EnvironmentReceipt struct {
