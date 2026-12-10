@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { confirmAction } from '../lib/confirm'
 import ToolbarSearch from './ToolbarSearch.vue'
 import LoadingContent from './LoadingContent.vue'
 import DialogActions from './DialogActions.vue'
 import AppDialog from './AppDialog.vue'
 import { ref, watch, onBeforeUnmount } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { api, downloadPOST, toBase64, errorText, type Config, type Resource } from '../lib/api'
 import { usePageState } from '../composables/pageState'
 const props = defineProps<{ instance: Resource }>()
@@ -33,13 +34,13 @@ async function request(operation: string, p: Config, signal?: AbortSignal) {
     signal,
   })
 }
-async function scan(reset = true) {
+async function scan(reset = true, keepRows = false) {
   const seq = ++sequence
   controller?.abort()
   controller = new AbortController()
   busy.value = true
   error.value = ''
-  if (reset) {
+  if (reset && !keepRows) {
     rows.value = []
     cursor.value = '0'
     started.value = false
@@ -47,11 +48,11 @@ async function scan(reset = true) {
   try {
     const result = await request(
       'scan',
-      { cursor: cursor.value, pattern: pattern.value, type: type.value },
+      { cursor: reset ? '0' : cursor.value, pattern: pattern.value, type: type.value },
       controller.signal,
     )
     if (seq !== sequence) return
-    const map = new Map(rows.value.map((r) => [r.key, r]))
+    const map = new Map((reset ? [] : rows.value).map((r) => [r.key, r]))
     for (const r of result.rows) map.set(r.key, r)
     rows.value = [...map.values()]
     cursor.value = result.cursor
@@ -161,7 +162,7 @@ async function save(operation = 'set') {
     if (operation === 'remove-member' && draft.value.type === 'hash') p.value = p.field
     if (operation === 'rename') p.target = toBase64(draft.value.target || '')
     if (operation === 'delete') {
-      await ElMessageBox.confirm('删除此键不会进入数据库回收站，确认删除？', '删除 Redis 键', {
+      await confirmAction('删除此键不会进入数据库回收站，确认删除？', '删除 Redis 键', {
         type: 'warning',
       })
       p.confirmed = true
@@ -200,7 +201,7 @@ async function download() {
       </el-select>
       <el-button type="primary" @click="create">添加键</el-button>
     </div>
-    <ToolbarSearch v-model="pattern" label="搜索 Redis 键" placeholder="键名匹配，例如 session:*" :loading="busy" @search="scan()" @refresh="scan()" />
+    <ToolbarSearch v-model="pattern" label="搜索 Redis 键" placeholder="键名匹配，例如 session:*" :loading="busy" @search="scan()" :refresh="() => scan(true, true)" />
   </div>
   <el-alert v-if="error" :title="error" type="error" :closable="false">
     <el-button link @click="scan()">重试</el-button>

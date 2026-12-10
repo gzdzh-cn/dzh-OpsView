@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RefreshButton from '../components/RefreshButton.vue'
+import { confirmAction } from '../lib/confirm'
 import PageTabs from '../components/PageTabs.vue'
 import PemFields from '../components/PemFields.vue'
 import { isInstalled } from '../lib/installation'
@@ -11,7 +13,7 @@ import { usePageState } from '../composables/pageState'
 import DataList from '../components/DataList.vue'
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { usePanel } from '../stores/panel'
 import {
   action,
@@ -250,7 +252,7 @@ const dirty = computed(() => JSON.stringify([draftName.value, draft.value]) !== 
 async function confirmLeave() {
   if (!dirty.value) return true
   try {
-    await ElMessageBox.confirm('当前修改尚未保存，是否放弃？', '未保存的修改', {
+    await confirmAction('当前修改尚未保存，是否放弃？', '未保存的修改', {
       confirmButtonText: '放弃修改',
       cancelButtonText: '继续编辑',
     })
@@ -384,7 +386,7 @@ async function loadDirectories() {
 }
 async function run(row: Resource, op: string, params: Config = {}) {
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       `确认对 ${row.name} 执行${op === 'stop' ? '停止访问' : op === 'resume' ? '恢复访问' : op === 'renew' ? '申请 / 续期证书' : '操作'}？`,
       op === 'certificate' ? '验证并上传站点证书' : '网站管理',
       { confirmButtonText: '确认', cancelButtonText: '取消' },
@@ -475,7 +477,7 @@ async function loadLogs() {
           label="搜索网站列表"
           placeholder="搜索名称、域名或备注"
           :loading="refreshing"
-          @refresh="refreshSites"
+          :refresh="refreshSites"
         />
       </div>
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
@@ -956,7 +958,7 @@ async function loadLogs() {
               <small>{{ size(point.bytes) }}</small>
             </div>
           </div>
-          <el-button v-if="selected" @click="loadTraffic(selected)">刷新统计</el-button>
+          <RefreshButton v-if="selected" label="刷新统计" :run="() => selected && loadTraffic(selected)" />
         </template>
         <template v-else-if="page === 'expiry'">
           <p>到期停止公众访问及专属进程，文件与数据库保留。延长时间后点击恢复访问。</p>
@@ -1036,7 +1038,7 @@ async function loadLogs() {
                 }}
               </el-radio-button>
             </el-radio-group>
-            <el-button @click="loadLogs">刷新日志</el-button>
+            <RefreshButton label="刷新日志" :run="loadLogs" />
           </div>
           <pre>{{ logs }}</pre>
         </template>

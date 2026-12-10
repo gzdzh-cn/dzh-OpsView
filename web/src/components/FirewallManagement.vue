@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { confirmAction } from '../lib/confirm'
 import ToolbarSearch from './ToolbarSearch.vue'
 
 import DialogActions from './DialogActions.vue'
 import AppDialog from './AppDialog.vue'
 import { computed, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import DataList from './DataList.vue'
 import { usePageState } from '../composables/pageState'
 import LoadingContent from './LoadingContent.vue'
@@ -169,7 +170,7 @@ async function applyDelete() {
 }
 async function confirmPending() {
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       '请重新打开面板并验证 SSH 新连接。确认后保留本次修改。',
       '确认访问正常',
       { confirmButtonText: '访问正常，保留' },
@@ -192,7 +193,7 @@ async function changeMode() {
 }
 async function changePing() {
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       data.value.pingBlocked
         ? '恢复响应 Ping？'
         : '仅阻止 Echo Request，保留必要 ICMP 通信。确认禁 Ping？',
@@ -283,7 +284,7 @@ async function observe() {
 }
 async function restore() {
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       '将明确勾选的历史缺失规则重新写入系统，可能改变当前访问策略。',
       '恢复历史规则',
       { type: 'warning' },
@@ -335,7 +336,7 @@ const countryCodes =
 const countryNames = new Intl.DisplayNames(['zh-CN'], { type: 'region' })
 async function installDependencies() {
   try {
-    await ElMessageBox.confirm('安装地区地址集合所需 ipset，操作进入任务中心。', '安装地区依赖')
+    await confirmAction('安装地区地址集合所需 ipset，操作进入任务中心。', '安装地区依赖')
     await run('dependencies', { confirmedImpact: true })
   } catch {
     /* cancelled */
@@ -466,7 +467,7 @@ defineExpose({ openProtection })
           删除所选 ({{ selected.length }})
         </el-button>
       </div>
-      <ToolbarSearch v-model="search" label="搜索防火墙规则" :loading="reading" @refresh="load(true)" />
+      <ToolbarSearch v-model="search" label="搜索防火墙规则" :loading="reading" :refresh="() => load(true)" />
     </div>
     <LoadingContent :busy="reading" :ready="hasData">
       <DataList

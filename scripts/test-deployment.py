@@ -493,21 +493,31 @@ with tempfile.TemporaryDirectory() as stage:
     assert_saas_settings(username, password)
     print('PASS: public v0.1.5 upgraded with its login, HTTPS, secure entrance and native ov menu intact')
 
-    previous = legacy_release('v0.1.10')
-    cleanup_install()
-    PORT = 18790
-    output = run(['bash', previous/'deploy/install.sh', '--public-host', 'previous.example.com'])
-    username = re.search(r'用户名：(ov_[a-f0-9]{12})', output).group(1)
-    password = re.search(r'密码：([A-Za-z0-9_-]{32})', output).group(1)
-    del output
-    session = login(username, password)
-    cert = digest(PANEL/'panel.pem')
-    key = digest(PANEL/'master.key')
-    assert run(['opsview', 'version']).strip() == '0.1.10'
-    run(['bash', RELEASE/'deploy/update.sh'])
-    assert authenticated(session)
-    assert digest(PANEL/'panel.pem') == cert and digest(PANEL/'master.key') == key
-    print('PASS: public v0.1.10 upgraded with its logged-in session and HTTPS intact')
+    for previous_tag in ('v0.1.10', 'v0.1.11', 'v0.1.12'):
+        previous = legacy_release(previous_tag)
+        cleanup_install()
+        PORT = 18790
+        output = run(['bash', previous/'deploy/install.sh', '--public-host', 'previous.example.com'])
+        username = re.search(r'用户名：(ov_[a-f0-9]{12})', output).group(1)
+        password = re.search(r'密码：([A-Za-z0-9_-]{32})', output).group(1)
+        del output
+        session = login(username, password)
+        cert = digest(PANEL/'panel.pem')
+        key = digest(PANEL/'master.key')
+        old_saas = api('settings/saas', opener=session)
+        content = dict(enabled=True, listen=old_saas['listen'], endpoint='https://127.0.0.1:19447',
+            sources=['127.0.0.1/32'], domains=[], exact_domains=[], publish=False,
+            version=old_saas['version'], password=password)
+        before = api('settings/saas', content, session, method='PUT', csrf=session.csrf)
+        assert before['enabled'] and before['listening']
+        assert run(['opsview', 'version']).strip() == previous_tag.removeprefix('v')
+        run(['bash', RELEASE/'deploy/update.sh'])
+        assert authenticated(session)
+        assert digest(PANEL/'panel.pem') == cert and digest(PANEL/'master.key') == key
+        after = api('settings/saas', opener=session)
+        assert after['enabled'] and after['listening']
+        assert after['node'] == before['node'] and after['listen'] == before['listen']
+        print(f'PASS: public {previous_tag} upgraded with the logged-in session, HTTPS and legacy SaaS listener intact')
 
     # A failed repair must restore an originally absent file as absent.
     executor = Path('/opt/opsview/bin/opsview-executor')

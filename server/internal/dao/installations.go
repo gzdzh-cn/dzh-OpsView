@@ -21,7 +21,7 @@ func (s *Store) ActiveInstallations(ctx context.Context) ([]ActiveInstallation, 
 		       COALESCE(r.name,''),COALESCE(r.config,'')
 		FROM tasks t LEFT JOIN resources r ON r.id=t.resource_id
 		WHERE t.state IN ('queued','running')
-		  AND t.operation IN ('instance.install','plugin.install','system.install-docker','system.start-docker')
+		  AND t.operation IN ('instance.install','plugin.install','system.install-docker','system.start-docker','instance.uninstall','plugin.uninstall')
 		ORDER BY t.rowid`)
 	if err != nil {
 		return nil, err
@@ -41,9 +41,9 @@ func (s *Store) ActiveInstallations(ctx context.Context) ([]ActiveInstallation, 
 				return nil, err
 			}
 			switch item.Operation {
-			case "instance.install":
+			case "instance.install", "instance.uninstall":
 				item.Software, item.Version = config.String("software"), config.String("version")
-			case "plugin.install":
+			case "plugin.install", "plugin.uninstall":
 				item.PluginID = config.String("pluginId")
 				if item.PluginID == "" {
 					item.PluginID = name
@@ -106,4 +106,41 @@ func (s *Store) QueuePluginInstall(r *model.Resource, revision int) (model.Task,
 		return model.Task{}, err
 	}
 	return task, tx.Commit()
+}
+
+// CompleteUninstall is reached only after the executor has confirmed success.
+// Releasing the version and finishing the task must be visible together.
+func (s *Store) CompleteUninstall(taskID string, resource model.Resource) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var state, operation, resourceID string
+	if err := tx.QueryRow(`SELECT state,operation,resource_id FROM tasks WHERE id=?`, taskID).
+		Scan(&state, &operation, &resourceID); err != nil {
+		return err
+	}
+	if state != "running" || resourceID != resource.ID ||
+		(operation != "instance.uninstall" && operation != "plugin.uninstall") ||
+		operation != resource.Kind+".uninstall" {
+		return errors.New("卸载任务状态已变更")
+	}
+	if err := s.checkUninstallReferences(tx, resource); err != nil {
+		return err
+	}
+	if err := s.deleteResourceTx(tx, resource.ID); err != nil {
+		return err
+	}
+	now := Now()
+	if _, err := tx.Exec(`UPDATE tasks SET state='succeeded',error='',updated_at=? WHERE id=?`, now, taskID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO events(task_id,message,created_at) VALUES(?,?,?)`, taskID, "卸载完成，已清除记录，业务数据保留", now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO audit(action,resource_id,ip,created_at) VALUES(?,?,'local-task',?)`, "uninstall.completed", resource.ID, now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

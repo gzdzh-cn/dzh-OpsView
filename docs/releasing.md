@@ -4,14 +4,24 @@
 
 ## 首次发布及后续版本
 
-维护者在代码验证完成后推送版本标签：
+从 GitHub 最新的 `main` 开始开发。需要隔离验证时，从最新的 `main` 创建测试分支。测试通过后，将拟发布的功能、版本号和发行说明合入 `main`。测试分支生成的包用于候选验收。
+
+在本地 `main` 验证并推送拟发布提交：
 
 ```bash
-make check
-./scripts/test-installer.sh
-git push github HEAD
-git tag -a v0.1.3-rc.1 -m 'OpsView 0.1.3-rc.1 test release'
-git push github v0.1.3-rc.1
+test "$(git branch --show-current)" = main &&
+  make check &&
+  ./scripts/test-installer.sh &&
+  git push github main
+```
+
+确认 GitHub 上该提交的 `OpsView checks` 全部通过。正式版和预发布版都从已进入远端 `main` 且通过检查的提交打标签。将 `release_tag` 设为已在代码和发行说明中使用的新标签，将 `release_commit` 设为已通过检查的完整提交 SHA。
+
+```bash
+git fetch github main &&
+  git merge-base --is-ancestor "$release_commit" github/main &&
+  git tag -a "$release_tag" "$release_commit" -m "OpsView $release_tag" &&
+  git push github "refs/tags/$release_tag"
 ```
 
 GitHub Actions 的 `Publish Linux release` 工作流会执行 Go race 测试与 vet、前端测试与构建、安装器检查和 Playwright，再构建四个 Linux 二进制，并在临时 Ubuntu 24.04 主机以真实 systemd 验证首次安装、正常更新和失败回退。`scripts/test-deployment.sh` 仅允许在隔离 CI 主机执行。构建 Job 只有读权限，发布 Job 使用仓库自动提供的 `GITHUB_TOKEN` 写 Release，无需额外保存个人 Token。需要仓库启用 Actions，且组织策略允许工作流写 Release。

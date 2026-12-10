@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { confirmAction } from '../lib/confirm'
 import ToolbarSearch from './ToolbarSearch.vue'
 import { usePageState } from '../composables/pageState'
 import { computed, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { usePageQuery } from '../composables/pageQuery'
 import { usePanel } from '../stores/panel'
 import { api, post, errorText, date, type Config, type Resource } from '../lib/api'
@@ -108,7 +109,7 @@ async function save() {
 }
 async function remove(row: Resource) {
   try {
-    await ElMessageBox.confirm('删除 ' + row.name + '？', '删除配置', {
+    await confirmAction('删除 ' + row.name + '？', '删除配置', {
       type: 'warning',
       confirmButtonText: '删除',
       cancelButtonText: '取消',
@@ -142,7 +143,7 @@ const search = usePageState(() => 'notification-query:' + tab.value, '')
       <el-button v-if="tab !== 'records'" type="primary" @click="edit()">
         {{ tab === 'rules' ? '添加告警规则' : '添加通知渠道' }}
       </el-button>
-      <ToolbarSearch v-model="search" label="搜索告警通知" :loading="active.busy.value" @refresh="active.load(true)" />
+      <ToolbarSearch v-model="search" label="搜索告警通知" :loading="active.busy.value" :refresh="() => active.load(true)" />
     </div>
     <el-alert v-if="active.error.value" :title="active.error.value" type="error" :closable="false">
       <el-button link @click="active.load(true)">重试</el-button>

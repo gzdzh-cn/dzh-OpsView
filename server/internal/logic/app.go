@@ -32,6 +32,7 @@ type App struct {
 	cancel                             context.CancelFunc
 	wg                                 sync.WaitGroup
 	taskMu                             sync.Mutex
+	saasEnvironment                    atomic.Pointer[SaaSEnvironment]
 	saasProvisionPolicy                atomic.Pointer[saasProvisionPolicy]
 	saasActivationPolicy               atomic.Pointer[saasActivationPolicy]
 	saasReleaseReclaim                 atomic.Pointer[saasActivationPolicy]
@@ -348,6 +349,13 @@ func (a *App) runNext(ctx context.Context) {
 		log.Printf("claim task: %v", e)
 		return
 	}
+	if key := op.Params.String("saasEnvironmentJob"); key != "" {
+		env := a.saasEnvironment.Load()
+		if env == nil || !env.childAuthorized(key, t.ID) {
+			_ = a.Store.Finish(t.ID, "cancelled", "SaaS 环境配置授权已失效")
+			return
+		}
+	}
 	a.Store.Event(t.ID, "任务开始："+op.Name)
 	logBytes := 0
 	truncated := false
@@ -603,16 +611,20 @@ func (a *App) runNext(ctx context.Context) {
 			}
 		}
 	}
+	if op.Name == "instance.uninstall" || op.Name == "plugin.uninstall" {
+		if err := a.Store.CompleteUninstall(t.ID, op.Resource); err != nil {
+			msg := "服务卸载已执行，记录未能清理：" + security.MaskLog(err.Error(), op)
+			_ = a.Store.Finish(t.ID, "failed", msg)
+			emit(msg)
+		}
+		return
+	}
 	r, er := a.Store.Resource(op.Resource.ID)
 	// Session changes persist only their explicitly linked instance/site. Cleanup
 	// and site-scoped changes must not mark the whole PHP version running or
 	// replace its configuration revision with a site's revision.
 	if er == nil && op.Name != "instance.rotate-log" && op.Name != "instance.delete-log-archive" && op.Name != "instance.session" {
-		if strings.HasSuffix(op.Name, ".uninstall") && r.Kind == "instance" {
-			r.Status = "uninstalled"
-			r.Config["retainedData"] = true
-			er = a.Store.Update(&r)
-		} else if strings.HasSuffix(op.Name, ".delete") || strings.HasSuffix(op.Name, ".uninstall") {
+		if strings.HasSuffix(op.Name, ".delete") || strings.HasSuffix(op.Name, ".uninstall") {
 			er = a.Store.Delete(r.ID)
 		} else {
 			if r.Config == nil {

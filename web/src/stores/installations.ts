@@ -14,9 +14,13 @@ type InstallationState = {
   submitting?: boolean
   error?: string
 }
+export function lifecycleInProgress(state: InstallationState) {
+  return !!state.submitting || state.task?.state === 'queued' || state.task?.state === 'running'
+}
+
 function keys(task: InstallationTask) {
   if (task.resourceId === 'system-docker') return ['docker']
-  if (task.pluginId) return ['plugin:' + task.pluginId]
+  if (task.pluginId) return ['plugin:' + task.pluginId, 'resource:' + task.resourceId]
   return task.software
     ? ['software:' + task.software, 'resource:' + task.resourceId]
     : ['resource:' + task.resourceId]
@@ -157,9 +161,10 @@ export function useInstallationMonitoring() {
 
 export function installationLabel(state: InstallationState, start = false) {
   if (state.submitting && !state.task) return '正在提交…'
-  if (state.task?.state === 'queued') return start ? '等待启动' : '等待安装'
-  if (state.task?.state === 'running') return start ? '正在启动…' : '安装中'
-  if (state.task?.state === 'failed') return start ? '启动失败' : '安装失败'
+  const uninstall = state.task?.operation.endsWith('.uninstall')
+  if (state.task?.state === 'queued') return uninstall ? '等待卸载' : start ? '等待启动' : '等待安装'
+  if (state.task?.state === 'running') return uninstall ? '卸载中' : start ? '正在启动…' : '安装中'
+  if (state.task?.state === 'failed') return uninstall ? '卸载失败' : start ? '启动失败' : '安装失败'
   if (state.task?.state === 'interrupted') return '任务已中断'
   if (state.task?.state === 'cancelled') return '任务已取消'
   if (state.error) return '提交失败'

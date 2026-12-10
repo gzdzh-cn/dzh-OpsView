@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmAction } from '../lib/confirm'
 import ToolbarSearch from './ToolbarSearch.vue'
 import { usePageState } from '../composables/pageState'
 import { ref, onMounted, onBeforeUnmount } from 'vue'
@@ -124,7 +125,7 @@ async function archiveTask(verb: string, row: Config) {
 }
 async function remove(row: Config) {
   try {
-    await ElMessageBox.confirm('永久删除此备份文件？恢复和校验中的归档不能删除。', '删除备份', {
+    await confirmAction('永久删除此备份文件？恢复和校验中的归档不能删除。', '删除备份', {
       type: 'warning',
       confirmButtonText: '删除',
       cancelButtonText: '取消',
@@ -244,7 +245,7 @@ async function send() {
         <el-button type="primary" @click="backup">备份面板</el-button>
         <el-button @click="upload = true">上传归档</el-button>
       </div>
-      <ToolbarSearch v-model="search" label="搜索备份记录" :loading="busy" @refresh="load" />
+      <ToolbarSearch v-model="search" label="搜索备份记录" :loading="busy" :refresh="load" />
     </div>
     <el-alert v-if="error" :title="error" type="warning" :closable="false">
       <el-button link @click="load">重试</el-button>

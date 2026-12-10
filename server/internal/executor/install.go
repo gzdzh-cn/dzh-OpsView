@@ -27,6 +27,17 @@ import (
 	"time"
 )
 
+func requireInactiveInstance(ctx context.Context, r model.Resource) error {
+	state, err := output(ctx, "systemctl", "show", "--property=ActiveState", "--value", serviceName(r))
+	if err == nil {
+		switch strings.TrimSpace(state) {
+		case "inactive", "failed":
+			return nil
+		}
+	}
+	return errors.Join(errors.New("无法确认实例服务已经停止"), err)
+}
+
 func (e *Engine) instance(ctx context.Context, op model.Operation, log func(string)) (result model.Config, retErr error) {
 	action := strings.TrimPrefix(op.Name, "instance.")
 	r := op.Resource
@@ -89,7 +100,7 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 		}
 		required := uint64(2 << 30)
 		if r.Config.String("mode") == "native" {
-			required = 6 << 30
+			required = model.NativeInstallMinFreeBytes
 		}
 		if usage.Free < required {
 			return nil, fmt.Errorf("可用磁盘不足，安装至少需要 %d GiB", required>>30)
@@ -191,7 +202,18 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 			if _, unitErr := os.Lstat(unit); !os.IsNotExist(unitErr) {
 				return nil, errors.New("存在未登记的服务文件，请先诊断现场后清理")
 			}
-			log("此安装尚未创建服务，保留现有文件；可在面板清理记录后重试")
+			if requested.Config.String("mode") == "docker" {
+				_, probeErr := dockerRequest(ctx, "GET", "/containers/opsview-"+requested.ID+"/json", nil)
+				var apiError *dockerAPIError
+				if !errors.As(probeErr, &apiError) || apiError.code != 404 {
+					return nil, errors.New("无法确认实例容器已卸载，请核对实际状态")
+				}
+			} else if requested.Config.String("software") != "nodejs" {
+				if inactiveErr := requireInactiveInstance(ctx, requested); inactiveErr != nil {
+					return nil, inactiveErr
+				}
+			}
+			log("未发现实例服务记录，保留现有文件")
 			return model.Config{}, nil
 		}
 		return nil, err
@@ -226,13 +248,8 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 			}
 		} else {
 			stopErr := systemctl(ctx, log, "stop", serviceName(r))
-			if model.IsWebServer(r.Config.String("software")) {
-				state, stateErr := output(ctx, "systemctl", "show", "--property=ActiveState", "--value", serviceName(r))
-				switch strings.TrimSpace(state) {
-				case "inactive", "failed":
-				default:
-					return nil, errors.Join(errors.New("无法确认 Web 入口已经停止"), stopErr, stateErr)
-				}
+			if inactiveErr := requireInactiveInstance(ctx, r); inactiveErr != nil {
+				return nil, errors.Join(inactiveErr, stopErr)
 			}
 			_ = systemctl(ctx, log, "disable", serviceName(r))
 			err = os.Remove(filepath.Join("/etc/systemd/system", serviceName(r)))

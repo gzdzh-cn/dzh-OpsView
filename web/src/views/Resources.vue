@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmAction } from '../lib/confirm'
 import PemFields from '../components/PemFields.vue'
 import ToolbarSearch from '../components/ToolbarSearch.vue'
 
@@ -107,7 +108,7 @@ async function migrate() {
   if (!migrationSource.value || !migrationTarget.value) return
   migrating.value = true
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       '请先停止应用写入。将新建目标数据库并验证表和行数；成功后需更新应用连接端口，原库保留。',
       '确认维护窗口',
       { confirmButtonText: '已停止写入，开始迁移', cancelButtonText: '取消' },
@@ -162,7 +163,7 @@ function edit(row: Resource) {
 async function execute(row: Resource, op: string, params: Record<string, any> = {}) {
   try {
     if (['delete', 'uninstall'].includes(op)) {
-      await ElMessageBox.confirm(
+      await confirmAction(
         op === 'delete' && row.kind === 'database'
           ? `将永久删除数据库 ${row.name} 及专用用户。请确认已完成备份。`
           : `确认${op === 'uninstall' ? '卸载' : '移除'} ${row.name}？业务文件、卷和实例数据默认保留。`,
@@ -204,7 +205,7 @@ async function execute(row: Resource, op: string, params: Record<string, any> = 
         })
         params.databaseName = result.value
       } else
-        await ElMessageBox.confirm('恢复到新目录，原站点文件保持不变。', '恢复备份', {
+        await confirmAction('恢复到新目录，原站点文件保持不变。', '恢复备份', {
           confirmButtonText: '恢复',
           cancelButtonText: '取消',
         })
@@ -239,7 +240,7 @@ async function configuration(row: Resource) {
     logTitle.value = row.name + ' · 当前配置与历史'
     showLog.value = true
     if (result.drift) {
-      await ElMessageBox.confirm(
+      await confirmAction(
         '检测到外部修改。配置与历史已显示；确认后将用面板配置重新生成并保留当前文件为历史。',
         '配置漂移',
         { confirmButtonText: '接受差异并重新应用', cancelButtonText: '保留并检查' },
@@ -301,7 +302,7 @@ async function backupLogs(row: Resource) {
           {{ kind === 'instance' ? '安装软件' : '添加' + (titles[kind] || '') }}
         </el-button>
       </div>
-      <ToolbarSearch v-if="!externalSearch" v-model="filter" :label="'搜索' + (titles[kind] || '列表')" :loading="panel.pending.resources" @refresh="panel.refresh(['resources', 'tasks'])" />
+      <ToolbarSearch v-if="!externalSearch" v-model="filter" :label="'搜索' + (titles[kind] || '列表')" :loading="panel.pending.resources" :refresh="() => panel.refresh(['resources', 'tasks'])" />
     </div>
     <LoadingContent :busy="panel.pending.resources" :ready="panel.hasData.resources">
       <DataList

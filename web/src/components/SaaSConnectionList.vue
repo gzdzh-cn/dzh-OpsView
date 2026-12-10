@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import RefreshButton from './RefreshButton.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, errorText, post } from '../lib/api'
 import AppDialog from './AppDialog.vue'
 import DataList from './DataList.vue'
+import { usePanel } from '../stores/panel'
 
 type Candidate = { request: string; code: string; fingerprint: string }
 type Connection = {
@@ -11,13 +13,15 @@ type Connection = {
   listen: string
   endpoint: string
   sources: string[]
+  ingress_addresses?: string[]
   state: 'waiting' | 'pending' | 'expired' | 'bound' | 'revoked'
   fingerprint?: string
+  environment_allowed?: boolean
   listening: boolean
   adopt_principal?: string
   candidates?: Candidate[]
 }
-type Action = 'add' | 'confirm' | 'regenerate' | 'revoke'
+type Action = 'add' | 'confirm' | 'regenerate' | 'revoke' | 'authorize-environment' | 'update-ingress'
 defineProps<{ legacyIdentities: { id: string }[] }>()
 const labels = {
   waiting: '待连接',
@@ -43,6 +47,13 @@ const sources = ref('')
 const endpoint = ref('')
 const ingress = ref('')
 const adoptPrincipal = ref('')
+const panel = usePanel()
+const environmentAllowed = ref(false)
+const environmentMySQL = ref('')
+const mysqlInstances = computed(() => panel.resources.filter(item =>
+  item.kind === 'instance' && item.config.software === 'mysql' && item.config.mode === 'native' &&
+  !item.config.installationIncomplete && ['ready', 'running', 'stopped'].includes(item.status),
+))
 const suggestedPort = ref(19447)
 const advanced = ref(false)
 const defaultEndpoint = computed(() => 'https://' + window.location.hostname + ':' + port.value)
@@ -53,6 +64,8 @@ const title = computed(() => ({
   confirm: '确认 SaaS 身份',
   regenerate: '重新生成连接凭证',
   revoke: '撤销 SaaS 连接',
+  'authorize-environment': '一键配置环境授权',
+  'update-ingress': '高级设置',
 })[action.value])
 const lifetime = new AbortController()
 let timer: ReturnType<typeof setInterval>
@@ -89,6 +102,9 @@ function show(kind: Action, item?: Connection, candidate?: Candidate) {
   credential.value = ''
   password.value = ''
   code.value = ''
+  environmentAllowed.value = kind === 'authorize-environment' || !!item?.environment_allowed
+  environmentMySQL.value = ''
+  if (kind === 'confirm' || kind === 'authorize-environment') void panel.refresh(['resources'])
   if (kind === 'add') {
     const occupied = new Set(rows.value.map((item) => Number(item.listen.split(':').at(-1))))
     let available = suggestedPort.value
@@ -101,6 +117,7 @@ function show(kind: Action, item?: Connection, candidate?: Candidate) {
     adoptPrincipal.value = ''
     advanced.value = false
   }
+  if (kind === 'update-ingress') ingress.value = item?.ingress_addresses?.join('\n') || ''
   open.value = true
 }
 
@@ -117,13 +134,15 @@ async function submit() {
       confirmation: claim.value?.code,
       password: password.value,
       code: code.value,
+      environment_allowed: environmentAllowed.value,
+      environment_mysql: environmentAllowed.value ? environmentMySQL.value : undefined,
       ...(action.value === 'add' ? {
         listen: (host.includes(':') ? '[' + host + ']' : host) + ':' + port.value,
         endpoint: address.value,
         sources: words(sources.value),
         ingress_addresses: words(ingress.value),
         adopt_principal: adoptPrincipal.value || undefined,
-      } : {}),
+      } : action.value === 'update-ingress' ? { ingress_addresses: words(ingress.value) } : {}),
     })
     credential.value = out.credential
     if (!out.credential) open.value = false
@@ -153,7 +172,7 @@ async function copy() {
         <h3>SaaS 对接</h3>
         <el-button type="primary" @click="show('add')">添加</el-button>
       </div>
-      <div class="page-toolbar-right"><el-button @click="load">刷新</el-button></div>
+      <div class="page-toolbar-right"><RefreshButton :run="load" /></div>
     </div>
     <el-alert v-if="loadError" :title="loadError" type="error" :closable="false">
       <el-button link @click="load">重试</el-button>
@@ -170,9 +189,11 @@ async function copy() {
         <template #default="{ row }">{{ row.listening ? labels[row.state as Connection['state']] : '监听不可用' }}</template>
       </el-table-column>
       <el-table-column prop="fingerprint" label="SaaS 指纹" min-width="165" show-overflow-tooltip />
-      <el-table-column label="操作" min-width="220">
+      <el-table-column label="操作" min-width="285">
         <template #default="{ row }">
           <el-button v-if="row.state !== 'bound'" link type="primary" @click="show('regenerate', row)">重新生成凭证</el-button>
+          <el-button v-if="row.state === 'bound'" link type="primary" @click="show('authorize-environment', row)">{{ row.environment_allowed ? '环境授权' : '授权配置环境' }}</el-button>
+          <el-button v-if="row.state !== 'revoked'" link @click="show('update-ingress', row)">高级设置</el-button>
           <el-button v-if="row.state === 'bound'" link type="danger" @click="show('revoke', row)">撤销</el-button>
           <el-button v-for="candidate in row.candidates || []" :key="candidate.request" link type="primary" @click="show('confirm', row, candidate)">
             核对 {{ candidate.code }}
@@ -209,7 +230,23 @@ async function copy() {
           </el-form-item>
         </template>
       </template>
+      <template v-if="action === 'update-ingress'">
+        <p class="form-help">网站入口 IP 由本节点所有 SaaS 对接共用。保存将短暂重启机器监听。</p>
+        <el-form-item label="网站入口 IP" required>
+          <el-input v-model="ingress" type="textarea" :rows="3" placeholder="每行填写一个公网 IP" />
+        </el-form-item>
+      </template>
       <p v-if="claim">请确认 SaaS 正在显示校验码 <strong>{{ claim.code }}</strong>。</p>
+      <template v-if="action === 'confirm' || action === 'authorize-environment'">
+        <el-checkbox v-model="environmentAllowed">允许此 SaaS 一键配置环境</el-checkbox>
+        <p class="form-help">允许安装或启动网站入口及 MySQL，补全证书申请设置。</p>
+        <el-form-item v-if="environmentAllowed && mysqlInstances.length" label="授权复用的 MySQL">
+          <el-select v-model="environmentMySQL" clearable placeholder="选择实例（可留空）">
+            <el-option v-for="item in mysqlInstances" :key="item.id" :label="item.name" :value="item.id" />
+          </el-select>
+          <p class="form-help">获准的 SaaS 仅能在该实例上管理归属自己的站点库。</p>
+        </el-form-item>
+      </template>
       <p v-if="action === 'revoke'">撤销后，该 SaaS 将失去管理连接。已部署的网站继续运行。</p>
       <el-form-item label="管理员密码" required><el-input v-model="password" type="password" autocomplete="current-password" /></el-form-item>
       <el-form-item label="双因素验证码（如已启用）"><el-input v-model="code" inputmode="numeric" autocomplete="one-time-code" /></el-form-item>
@@ -217,7 +254,7 @@ async function copy() {
     <template #footer>
       <el-button :disabled="saving" @click="open = false">{{ credential ? '关闭' : '取消' }}</el-button>
       <el-button v-if="credential" type="primary" @click="copy">复制凭证</el-button>
-      <el-button v-else native-type="submit" form="saas-connection" type="primary" :loading="saving" :disabled="!password || (action === 'add' && (!port || !sources.trim()))">
+      <el-button v-else native-type="submit" form="saas-connection" type="primary" :loading="saving" :disabled="!password || (action === 'add' && (!port || !sources.trim())) || (action === 'update-ingress' && !ingress.trim())">
         {{ action === 'add' ? '保存并生成凭证' : '确认' }}
       </el-button>
     </template>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RefreshButton from '../components/RefreshButton.vue'
+import { confirmAction } from '../lib/confirm'
 import AppDialog from '../components/AppDialog.vue'
 import FilePermissionFields from '../components/FilePermissionFields.vue'
 import { usePageState } from '../composables/pageState'
@@ -7,7 +9,7 @@ import { cachedDirectorySizes } from '../lib/fileSizes'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox, type InputInstance } from 'element-plus'
-import { Folder, Document, ArrowLeft, RefreshRight, Loading } from '@element-plus/icons-vue'
+import { Folder, Document, ArrowLeft, Loading } from '@element-plus/icons-vue'
 import { api, post, errorText, size, date, type Config } from '../lib/api'
 import ListPanel from '../components/ListPanel.vue'
 import DataList from '../components/DataList.vue'
@@ -112,6 +114,7 @@ function remember(p: string) {
   recent.value = [p, ...recent.value.filter((x) => x !== p)].slice(0, 15)
   localStorage.setItem('opsview:file-recent', JSON.stringify(recent.value))
 }
+const refreshDirectory = ref<InstanceType<typeof RefreshButton>>()
 async function load() {
   await loadDirectory(path.value, page.value)
 }
@@ -268,7 +271,7 @@ async function batch(action: string, rows = selection.value, extra: Config = {})
   }
   try {
     if (action === 'delete')
-      await ElMessageBox.confirm(
+      await confirmAction(
         `将 ${selected.length} 项移入回收站，默认保留 30 天。`,
         '删除文件',
         { confirmButtonText: '移入回收站', cancelButtonText: '取消', type: 'warning' },
@@ -614,7 +617,7 @@ async function savePermissions() {
       ElMessage.warning('请先计算影响范围')
       return
     }
-    await ElMessageBox.confirm(
+    await confirmAction(
       permission.value.recursive
         ? permissionCount.value
         : `修改 ${permissionRows.value.length} 项的权限及所有者`,
@@ -651,7 +654,7 @@ async function trashAction(action: string, row?: Config) {
       )
       target = answer.value
     } else
-      await ElMessageBox.confirm(
+      await confirmAction(
         action === 'empty' ? '永久清空回收站全部内容，无法恢复。' : '永久删除此项，无法恢复。',
         '永久删除',
         { type: 'warning', confirmButtonText: '永久删除', cancelButtonText: '取消' },
@@ -800,7 +803,7 @@ function actionsFor(rows: Config[]): FileAction[] {
           { key: 'new-file', label: '新建文件', disabled: readOnly.value },
           { key: 'new-directory', label: '新建目录', disabled: readOnly.value },
           { key: 'upload', label: '上传文件', disabled: readOnly.value },
-          { key: 'refresh', label: '刷新目录' },
+          { key: 'refresh', label: '刷新目录', disabled: busy.value },
         ]
       : []),
   ]
@@ -860,7 +863,7 @@ async function fileAction(key: string, rows = [...selection.value]) {
         uploadInput.value?.click()
         break
       case 'refresh':
-        await load()
+        await refreshDirectory.value?.refresh()
         break
     }
   } catch (e) {
@@ -968,7 +971,7 @@ onUnmounted(() => {
           </div>
         </div>
         <el-button @click="navigate(address)">前往</el-button>
-        <el-button :icon="RefreshRight" aria-label="刷新目录" title="刷新目录" @click="load" />
+        <RefreshButton ref="refreshDirectory" icon-only label="刷新目录" :busy="busy" :run="load" />
         <el-dropdown @command="navigate">
           <el-button>快捷目录</el-button>
           <template #dropdown>

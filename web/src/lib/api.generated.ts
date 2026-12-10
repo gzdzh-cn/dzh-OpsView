@@ -200,7 +200,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 全部等待或运行中的软件、插件及 Docker 引擎任务 */
+        /** 全部等待或运行中的软件及插件安装、卸载任务和 Docker 引擎任务 */
         get: operations["get_installations_active"];
         put?: never;
         post?: never;

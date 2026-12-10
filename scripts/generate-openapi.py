@@ -39,7 +39,7 @@ add('/resources/{id}/actions/{action}','post','提交持久化任务；logs 为�
 add('/instances/install','post','原子创建安装任务或按修订重试同版本实例',obj({"resource":ref("Resource"),"task":ref("Task")}),obj({"config":config,"resourceId":string,"revision":{"type":"integer"}},["config"]),status='202')
 paths['/api/v1/instances/install']['post']['responses']['422']={"description":"软件配方或安装参数校验失败"}
 schemas["ActiveInstallation"] = {"allOf": [ref("Task"), {"type":"object","properties":{"software":string,"version":string,"pluginId":string}}]}
-add('/installations/active','get','全部等待或运行中的软件、插件及 Docker 引擎任务',{"type":"array","items":ref("ActiveInstallation")})
+add('/installations/active','get','全部等待或运行中的软件及插件安装、卸载任务和 Docker 引擎任务',{"type":"array","items":ref("ActiveInstallation")})
 add('/ssl','get','证书库与部署元数据')
 add('/ssl/dns','get','DNS 密钥配置与授权域名')
 add('/ssl/dns','post','创建加密 DNS 密钥配置',body=obj({"name":string,"provider":string,"zones":string,"accessKey":string,"secretKey":string}),status='201')

@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -18,6 +19,22 @@ import (
 	"testing"
 	"time"
 )
+
+type fixtureEnvironment struct{ owner string }
+
+func (f fixtureEnvironment) EnvironmentStatus(_ context.Context, id EnvironmentIdentity) (EnvironmentStatus, error) {
+	return EnvironmentStatus{Allowed: id.Binding == f.owner && id.Principal != "" && id.Fingerprint != "", Checks: []EnvironmentCheck{}}, nil
+}
+
+func (f fixtureEnvironment) EnvironmentRequest(_ context.Context, id EnvironmentIdentity, request string, _ *EnvironmentInput) (EnvironmentReceipt, error) {
+	if id.Principal == "" || id.Fingerprint == "" {
+		return EnvironmentReceipt{}, ErrEnvironmentDenied
+	}
+	if id.Binding != f.owner {
+		return EnvironmentReceipt{}, ErrEnvironmentMissing
+	}
+	return EnvironmentReceipt{Request: request, State: "running", Phase: "mysql"}, nil
+}
 
 func TestBoundEnrollmentRequiresSelectedKeyAndListener(t *testing.T) {
 	newAddress := func() string {
@@ -66,7 +83,7 @@ func TestBoundEnrollmentRequiresSelectedKeyAndListener(t *testing.T) {
 		return c
 	}
 	a, b := makeConnection(""), makeConnection("")
-	server, err := Open(Config{Address: legacyAddress, CertFile: legacyCert, KeyFile: legacyKey, ClientCA: e.ClientCAPath(), Allowlist: e.PolicyPath(), Enrollment: e,
+	server, err := Open(Config{Address: legacyAddress, CertFile: legacyCert, KeyFile: legacyKey, ClientCA: e.ClientCAPath(), Allowlist: e.PolicyPath(), Enrollment: e, Environment: fixtureEnvironment{owner: a.id},
 		Describe: func(context.Context, []string) (Node, error) { return Node{OpsViewVersion: "fixture"}, nil }})
 	if err != nil {
 		t.Fatal(err)
@@ -123,11 +140,39 @@ func TestBoundEnrollmentRequiresSelectedKeyAndListener(t *testing.T) {
 		}
 		return out
 	}
+	forward, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = forward.Close() })
+	go func() {
+		for {
+			incoming, err := forward.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer incoming.Close()
+				outgoing, err := net.DialTimeout("tcp4", a.address, time.Second)
+				if err != nil {
+					return
+				}
+				defer outgoing.Close()
+				go func() {
+					_, _ = io.Copy(outgoing, incoming)
+					_ = outgoing.(*net.TCPConn).CloseWrite()
+				}()
+				_, _ = io.Copy(incoming, outgoing)
+			}()
+		}
+	}()
+	forwarded := a
+	forwarded.address, forwarded.code.Endpoint = forward.Addr().String(), "https://"+forward.Addr().String()
 	csr, private := key()
 	stolenCSR, stolenKey := key()
 	request, stolenRequest := randomHex(16), randomHex(16)
 	stolen := redeem(a, a.code.Token, stolenRequest, stolenCSR, stolenKey)
-	pending := redeem(a, a.code.Token, request, csr, private)
+	pending := redeem(forwarded, a.code.Token, request, csr, private)
 	if pending.Confirmation == "" || pending.Certificate != "" || stolen.Confirmation == "" || stolen.Confirmation == pending.Confirmation {
 		t.Fatal("claims were not independently pending")
 	}
@@ -137,10 +182,10 @@ func TestBoundEnrollmentRequiresSelectedKeyAndListener(t *testing.T) {
 	if reply := redeem(b, a.code.Token, request, csr, private); reply.Error != "PAIRING_DENIED" {
 		t.Fatal("accepted token on wrong listener")
 	}
-	if err := e.ConfirmBound(a.id, request, pending.Confirmation); err != nil {
+	if err := e.ConfirmBoundEnvironment(a.id, request, pending.Confirmation, EnvironmentAuthorization{Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	winner := redeem(a, a.code.Token, request, csr, private)
+	winner := redeem(forwarded, a.code.Token, request, csr, private)
 	if winner.Certificate == "" || winner.Error != "" {
 		t.Fatalf("selected proof rejected: %q", winner.Error)
 	}
@@ -180,6 +225,67 @@ func TestBoundEnrollmentRequiresSelectedKeyAndListener(t *testing.T) {
 	}
 	inspect(a, 200)
 	inspect(b, 403)
+	node, err := e.policy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkEnvironment := func(c connection, path string, status int, result any) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, c.code.Endpoint+prefix+"environment"+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("SaaS-Node-ID", node.NodeID)
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != status {
+			t.Fatalf("environment request got %d, expected %d", res.StatusCode, status)
+		}
+		if result != nil {
+			if err := json.NewDecoder(res.Body).Decode(result); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var inspected EnvironmentStatus
+	checkEnvironment(a, "", 200, &inspected)
+	if inspected.Binding != a.id || inspected.Node != node.NodeID || !inspected.Allowed {
+		t.Fatal("environment lookup did not use the authenticated binding")
+	}
+	var job EnvironmentReceipt
+	checkEnvironment(forwarded, "/"+request, 200, &job)
+	if job.Request != request || job.Phase != "mysql" {
+		t.Fatal("environment request did not return its original job")
+	}
+	checkEnvironment(b, "/"+request, 403, nil)
+	otherID := randomHex(16)
+	otherPending := redeem(b, b.code.Token, otherID, stolenCSR, stolenKey)
+	if err := e.ConfirmBound(b.id, otherID, otherPending.Confirmation); err != nil {
+		t.Fatal(err)
+	}
+	other := redeem(b, b.code.Token, otherID, stolenCSR, stolenKey)
+	otherDER, err := x509.MarshalPKCS8PrivateKey(stolenKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCert, err := tls.X509KeyPair([]byte(other.Certificate), pemKey(otherDER))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainClient := client
+	otherTransport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, Certificates: []tls.Certificate{otherCert}}}
+	t.Cleanup(otherTransport.CloseIdleConnections)
+	client = &http.Client{Transport: otherTransport, Timeout: 3 * time.Second}
+	checkEnvironment(b, "", 200, &inspected)
+	if inspected.Allowed || inspected.Binding != b.id {
+		t.Fatal("authorization leaked to a second SaaS connection")
+	}
+	checkEnvironment(b, "/"+request, 404, nil)
+	checkEnvironment(a, "/"+request, 403, nil)
+	client = mainClient
 	rotatedReq, _ := json.Marshal(enrollmentRequest{Request: randomHex(16), CSR: csr})
 	res, err := client.Post(a.code.Endpoint+prefix+"credentials/rotate", "application/json", bytes.NewReader(rotatedReq))
 	if err != nil {
@@ -194,6 +300,7 @@ func TestBoundEnrollmentRequiresSelectedKeyAndListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	inspect(a, 403)
+	checkEnvironment(a, "/"+request, 403, nil)
 
 	legacyCode, err := e.Generate("read", "")
 	if err != nil {
@@ -232,6 +339,9 @@ func TestBoundEnrollmentRequiresSelectedKeyAndListener(t *testing.T) {
 	pendingAdoption := redeem(adopted, adopted.code.Token, migration, csr, private, old)
 	if pendingAdoption.Confirmation == "" {
 		t.Fatal("original machine certificate did not prove ownership")
+	}
+	if err := e.ConfirmBoundEnvironment(adopted.id, migration, pendingAdoption.Confirmation, EnvironmentAuthorization{Enabled: true, MySQL: randomHex(16)}); err == nil {
+		t.Fatal("read-only legacy identity must not acquire MySQL authorization")
 	}
 	if err := e.ConfirmBound(adopted.id, migration, pendingAdoption.Confirmation); err != nil {
 		t.Fatal(err)

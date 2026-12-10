@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { confirmAction } from '../lib/confirm'
 import ToolbarSearch from './ToolbarSearch.vue'
 import { usePageState } from '../composables/pageState'
 import { ref, watch, onBeforeUnmount } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { api, post, put, errorText, type Config, type Resource } from '../lib/api'
 import { saveJSON } from '../lib/identity'
 import { usePageQuery } from '../composables/pageQuery'
@@ -87,7 +88,7 @@ async function save() {
 }
 async function remove(row: Resource) {
   try {
-    await ElMessageBox.confirm('删除脚本模板？已有计划使用自己的副本，继续保留。', '删除脚本', {
+    await confirmAction('删除脚本模板？已有计划使用自己的副本，继续保留。', '删除脚本', {
       type: 'warning',
       confirmButtonText: '删除',
       cancelButtonText: '取消',
@@ -149,7 +150,7 @@ const search = usePageState('script-library:toolbar-query', '')
         <el-button type="primary" @click="edit()">添加脚本</el-button>
         <el-button @click="importOpen = true">导入</el-button>
       </div>
-      <ToolbarSearch v-model="search" label="搜索脚本库" :loading="busy" @refresh="load(true)" />
+      <ToolbarSearch v-model="search" label="搜索脚本库" :loading="busy" :refresh="() => load(true)" />
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false">
       <el-button link @click="load(true)">重试</el-button>

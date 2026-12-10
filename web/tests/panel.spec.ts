@@ -4148,7 +4148,8 @@ test('deleting task history updates overview and task center', async ({ page }) 
     .getByRole('button', { name: '删除', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: '删除', exact: true }).click()
   await expect(page.getByText(task.operation, { exact: true })).toHaveCount(0)
-  await page.getByRole('button', { name: '返回概览', exact: true }).click()
+  await expect(page.getByRole('button', { name: '返回概览', exact: true })).toHaveCount(0)
+  await page.getByRole('link', { name: '概览', exact: true }).click()
   await expect(page).toHaveURL('/')
   await expect(page.locator('.recent-tasks')).not.toContainText(task.operation)
 })
@@ -4174,7 +4175,8 @@ test('overview warms the first sample and retains rates when returning to it', a
   await expect(trend.getByText('1.0 KB/s')).toBeVisible({ timeout: 3000 })
   await page.getByRole('link', { name: '查看全部', exact: true }).click()
   paused = true
-  await page.getByRole('button', { name: '返回概览', exact: true }).click()
+  await expect(page.getByRole('button', { name: '返回概览', exact: true })).toHaveCount(0)
+  await page.getByRole('link', { name: '概览', exact: true }).click()
   await trend.getByRole('tab', { name: '磁盘 I/O', exact: true }).click()
   await expect(trend.getByText('1.0 KB/s')).toBeVisible()
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
@@ -4203,7 +4205,7 @@ test('SaaS binding adds a two-field connection and confirms the displayed code o
       pending = true
       return route.fulfill({ json: { credential: 'ovsaas1.bound-fixture' } })
     }
-    expect(payload).toMatchObject({ action: 'confirm', id: row.id, request: 'request-fixture', confirmation: '14256789' })
+    expect(payload).toMatchObject({ action: 'confirm', id: row.id, request: 'request-fixture', confirmation: '14256789', environment_allowed: true })
     pending = false
     return route.fulfill({ json: { credential: '' } })
   })
@@ -4220,6 +4222,10 @@ test('SaaS binding adds a two-field connection and confirms the displayed code o
   await dialog.getByRole('button', { name: '关闭', exact: true }).last().click()
   await page.getByRole('button', { name: '核对 14256789' }).click()
   await expect(dialog).toContainText('请确认 SaaS 正在显示校验码 14256789')
+  const environmentGrant = dialog.getByRole('checkbox', { name: '允许此 SaaS 一键配置环境' })
+  await expect(environmentGrant).not.toBeChecked()
+  await dialog.getByText('允许此 SaaS 一键配置环境', { exact: true }).click()
+  await expect(environmentGrant).toBeChecked()
   await dialog.getByLabel('管理员密码').fill(password)
   await dialog.getByRole('button', { name: '确认', exact: true }).click()
   await expect(dialog).toHaveCount(0)
@@ -4253,7 +4259,7 @@ test('Docker installation is disabled immediately and restored in both entry poi
   await page.locator('.sidebar a[href="/software"]').click()
   const row = page.getByRole('row').filter({ hasText: 'Docker 引擎' })
   await expect(row).toContainText('等待安装')
-  await expect(row.getByRole('button', { name: '安装', exact: true })).toBeDisabled()
+  await expect(row.getByRole('button', { name: '安装', exact: true })).toHaveCount(0)
   task.state = 'running'
   await page.reload()
   await expect(row).toContainText('安装中')
@@ -4327,4 +4333,74 @@ test('page tabs share desktop and mobile sizing and keyboard navigation', async 
   await settings.getByRole('tab').first().focus()
   await settings.getByRole('tab').first().press('End')
   await expect(settings.getByRole('tab').last()).toBeFocused()
+})
+
+test('market confirms uninstall once and restores the install entry after cleanup', async ({ page }) => {
+  const task = {
+    id: 'market-uninstall-fixture', resourceId: nginxFixture.id, operation: 'instance.uninstall',
+    software: 'nginx', state: 'queued', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+  }
+  let submitted = 0, removed = false
+  await page.route('**/api/v1/resources', (route) =>
+    route.fulfill({ json: removed ? [] : [nginxFixture] }))
+  await page.route('**/api/v1/installations/active', (route) =>
+    route.fulfill({ json: submitted && !removed ? [task] : [] }))
+  await page.route('**/api/v1/tasks/' + task.id, (route) => route.fulfill({ json: task }))
+  await page.route('**/api/v1/resources/' + nginxFixture.id + '/actions/uninstall', (route) => {
+    submitted++
+    return route.fulfill({ status: 202, json: task })
+  })
+  await page.goto('/software?software=nginx')
+  const row = page.getByRole('row').filter({ hasText: 'Nginx' })
+  const uninstall = row.getByRole('button', { name: '卸载', exact: true })
+  const dialog = page.getByRole('dialog', { name: '卸载实例' })
+  await uninstall.click()
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('button', { name: '取消' })).toBeFocused()
+  await expect(dialog.locator('.ops-dialog')).toHaveCSS('height', '192px')
+  await expect(dialog.locator('.ops-dialog')).toHaveCSS('width', '440px')
+  await expect(dialog).toContainText(nginxFixture.name)
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  expect(submitted).toBe(0)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await uninstall.click()
+  await expect(dialog.getByRole('button', { name: '卸载', exact: true })).toBeInViewport()
+  expect((await dialog.locator('.ops-dialog').boundingBox())!.width).toBeLessThan(390)
+  await dialog.getByRole('button', { name: '卸载', exact: true }).click()
+  await expect(row).toContainText('等待卸载')
+  await expect(row.getByRole('button', { name: '卸载', exact: true })).toHaveCount(0)
+  await expect(row.getByRole('link', { name: '任务详情' })).toHaveAttribute('href', '/tasks?task=' + task.id)
+  task.state = 'succeeded'
+  removed = true
+  await expect(row.getByRole('button', { name: '安装', exact: true })).toBeEnabled()
+  await expect(row.getByRole('button', { name: '清理记录', exact: true })).toHaveCount(0)
+  expect(submitted).toBe(1)
+})
+
+test('manual refresh keeps the existing list while a request is pending', async ({ page }) => {
+  await page.route('**/api/v1/resources', (route) => route.fulfill({ json: [nginxFixture] }))
+  await page.goto('/software?software=nginx')
+  const row = page.getByRole('row').filter({ hasText: 'Nginx' })
+  const refresh = page.getByRole('button', { name: '刷新插件市场' })
+  await expect(row).toBeVisible()
+  let reads = 0
+  let complete!: () => void
+  const hold = new Promise<void>((resolve) => { complete = resolve })
+  await page.route('**/api/v1/catalog', async (route) => {
+    reads++
+    await hold
+    await route.continue()
+  })
+  await refresh.click()
+  await expect(refresh).toHaveAttribute('aria-busy', 'true')
+  await expect(refresh).toBeDisabled()
+  await expect(row).toBeVisible()
+  await expect.poll(() => reads).toBe(1)
+  complete()
+  await expect(refresh).toHaveAttribute('aria-busy', 'false')
+  await expect(refresh).toBeEnabled()
+  await expect(row).toBeVisible()
 })

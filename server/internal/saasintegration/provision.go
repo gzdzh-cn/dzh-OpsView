@@ -260,7 +260,31 @@ func serveProvision(cfg Config, node string, w http.ResponseWriter, r *http.Requ
 				provisionError(w, ErrProvisionBusy)
 				return
 			}
-			if deployment {
+			if in.RestoreMySQL == nil && client.ProvisionAutoEnroll && client.Binding != "" && cfg.Environment != nil {
+				id, ok := cfg.Enrollment.environmentIdentity(client)
+				if !ok {
+					writeReleaseError(w, errRevoked)
+					return
+				}
+				environment, checkErr := cfg.Environment.EnvironmentStatus(ctx, id)
+				blocker := ""
+				switch {
+				case checkErr != nil:
+					blocker = "ENVIRONMENT_CHECK_FAILED"
+				case !environment.HasEmail:
+					blocker = "DEPLOYMENT_ACME_EMAIL_REQUIRED"
+				case !environment.TermsAccepted:
+					blocker = "DEPLOYMENT_ACME_TERMS_REQUIRED"
+				case !environment.Ready:
+					blocker = "ENVIRONMENT_NOT_READY"
+				case in.MySQL != environment.MySQL || in.MessageStorage != "mysql":
+					blocker = "MYSQL_MESSAGE_STORAGE_NOT_READY"
+				}
+				if blocker != "" {
+					result = ProvisionCheck{Node: node, Site: site, Domain: in.Domain, Blocker: blocker}
+				}
+			}
+			if deployment && result == nil {
 				if blocker := deploymentDNSBlocker(ctx, in.Domain, cfg.IngressAddresses); blocker != "" {
 					result = ProvisionCheck{Node: node, Site: site, Domain: in.Domain, Blocker: blocker, DNS: "blocked"}
 				}

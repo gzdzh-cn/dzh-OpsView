@@ -12,6 +12,7 @@ for component in opsview executor plugin-worker pack; do
   (cd server && CGO_ENABLED=0 GOOS=linux GOARCH="$architecture" go build -trimpath -o "$test_dir/bin/$binary" "./cmd/$component")
 done
 (cd server && CGO_ENABLED=0 GOOS=linux GOARCH="$architecture" go test -c -o "$test_dir/maintenance.test" ./internal/maintenance)
+(cd server && CGO_ENABLED=0 GOOS=linux GOARCH="$architecture" go test -c -o "$test_dir/executor.test" ./internal/executor)
 cp deploy/*.service "$test_dir/deploy/"
 cp install.sh "$test_dir/bin/opsview-install.sh"
 # Load an ordinary Redis image into the isolated daemon; never mount the host socket.
@@ -25,4 +26,6 @@ for attempt in $(seq 1 60); do
   if docker exec "$container_id" test -d /run/systemd/system; then break; fi
   sleep 1
 done
+docker exec -e OPSVIEW_INSTANCE_UNINSTALL_SMOKE=true "$container_id" \
+  /tests/executor.test -test.run '^TestLinuxInstanceUninstallPreservesData$' -test.v -test.timeout=2m
 docker exec "$container_id" /tests/maintenance.test -test.run '^TestLinuxPanelUninstall$' -test.v -test.timeout=8m

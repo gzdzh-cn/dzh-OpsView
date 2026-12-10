@@ -12,6 +12,46 @@ import (
 	"opsview/internal/security"
 )
 
+func (s *Store) checkUninstallReferences(tx *sql.Tx, resource model.Resource) error {
+	if resource.Kind == "instance" && model.IsWebServer(resource.Config.String("software")) {
+		if err := s.checkWebServerUninstall(tx, resource.ID); err != nil {
+			return err
+		}
+	}
+	rows, err := tx.Query(`SELECT name,config FROM resources WHERE id<>? ORDER BY name,id`, resource.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name, encoded string
+		if err := rows.Scan(&name, &encoded); err != nil {
+			return err
+		}
+		var config model.Config
+		if err := s.decode(encoded, &config); err != nil {
+			return err
+		}
+		for _, key := range []string{"instanceId", "phpInstanceId", "sessionRedisInstanceId", "targetId", "storageId"} {
+			if config.String(key) == resource.ID {
+				names = append(names, name)
+				break
+			}
+		}
+		if slices.Contains(scheduling.TargetIDs(config), resource.ID) {
+			names = append(names, name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(names) != 0 {
+		return fmt.Errorf("资源仍被以下配置使用：%s", strings.Join(slices.Compact(names), "、"))
+	}
+	return nil
+}
+
 func (s *Store) checkWebServerUninstall(tx *sql.Tx, id string) error {
 	rows, err := tx.Query(`SELECT name,config FROM resources WHERE kind='site' ORDER BY name,id`)
 	if err != nil {

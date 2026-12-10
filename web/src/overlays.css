@@ -7,7 +7,8 @@
   --ops-overlay-gap: 16px;
   --ops-dialog-height: min(720px, calc(100dvh - var(--ops-overlay-gap) * 2));
   --ops-dialog-small-height: min(480px, calc(100dvh - var(--ops-overlay-gap) * 2));
-  --ops-confirm-height: min(320px, calc(100dvh - var(--ops-overlay-gap) * 2));
+  --ops-prompt-height: min(264px, calc(100dvh - var(--ops-overlay-gap) * 2));
+  --ops-confirm-height: min(192px, calc(100dvh - var(--ops-overlay-gap) * 2));
 }
 
 :is(.app-shell, .ops-dialog, .ops-drawer, .el-message-box) {
@@ -259,10 +260,20 @@
   overscroll-behavior: contain;
 }
 
+.ops-dialog.ops-dialog--confirm,
+.el-message-box {
+  width: min(440px, calc(100vw - var(--ops-overlay-gap) * 2));
+  height: var(--ops-confirm-height);
+}
+
+.ops-dialog.ops-dialog--confirm-choice,
+.el-message-box:not(.ops-confirm) {
+  height: var(--ops-prompt-height);
+}
+
 .el-message-box {
   display: flex;
   flex-direction: column;
-  height: var(--ops-confirm-height);
   padding: 0;
   max-width: calc(100vw - var(--ops-overlay-gap) * 2);
   overflow: hidden;
@@ -394,4 +405,24 @@
 }
 .site-settings-dialog :is(.el-tabs, .el-table, .site-domain-manager) {
   min-width: 0;
+}
+
+.market-task-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-text-color-primary);
+  font-weight: 600;
+}
+
+.market-task-link {
+  color: var(--el-color-primary);
+  text-underline-offset: 3px;
+}
+
+.market-task-link:hover,
+.market-task-link:focus-visible {
+  text-decoration: underline;
 }

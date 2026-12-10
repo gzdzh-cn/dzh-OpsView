@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import RefreshButton from '../components/RefreshButton.vue'
+import { confirmAction } from '../lib/confirm'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { api, date, errorText, post, type Task } from '../lib/api'
 import {
   certificateCoversSite,
@@ -255,7 +257,7 @@ async function submit() {
 async function updateDNSOrder(order: ManualDNSOrder, action: 'continue' | 'discard') {
   try {
     if (action === 'discard') {
-      await ElMessageBox.confirm('放弃 ' + order.domains.join('、') + ' 的手动 DNS 订单？', '放弃订单', {
+      await confirmAction('放弃 ' + order.domains.join('、') + ' 的手动 DNS 订单？', '放弃订单', {
         type: 'warning',
       })
     }
@@ -283,7 +285,7 @@ async function scan() {
 }
 async function remove(row: LibraryCertificate) {
   try {
-    await ElMessageBox.confirm('删除证书 ' + row.domains.join('、') + '？', '删除证书', {
+    await confirmAction('删除证书 ' + row.domains.join('、') + '？', '删除证书', {
       type: 'warning',
     })
     busy.value = true
@@ -320,7 +322,7 @@ onUnmounted(() => {
         <el-button :disabled="busy" @click="show('dns')">DNS 密钥配置</el-button>
         <el-button :loading="busy && !dialog" @click="scan">同步现有证书</el-button>
       </div>
-      <div class="page-toolbar-right"><el-button :loading="loading" @click="refresh">刷新</el-button></div>
+      <div class="page-toolbar-right"><RefreshButton :busy="loading" :run="refresh" /></div>
     </div>
     <el-alert v-if="error && !dialog" type="error" :title="error" :closable="false" />
     <LoadingContent :busy="loading" :ready="!loading">

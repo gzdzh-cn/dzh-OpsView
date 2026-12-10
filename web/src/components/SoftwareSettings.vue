@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import RefreshButton from './RefreshButton.vue'
+import { confirmAction } from '../lib/confirm'
 import { isInstalled } from '../lib/installation'
 import DialogActions from './DialogActions.vue'
 import AppDialog from './AppDialog.vue'
 import DataList from './DataList.vue'
 import { computed, ref, watch, onUnmounted } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { api, action, post, errorText, type Config, type Resource } from '../lib/api'
 import { usePanel } from '../stores/panel'
 import CodeEditor from './CodeEditor.vue'
@@ -104,7 +106,7 @@ function resetLogFilters() {
 }
 async function manageLog(remove = false) {
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       remove
         ? '永久删除选定归档，无法恢复。当前日志和其他归档会保留。'
         : '将当前日志完整归档，并建立新日志文件。Nginx 在线重开日志；其他软件须先停止对应服务。归档占用磁盘，需要时可单独删除。',
@@ -453,7 +455,7 @@ async function submit(operation: string, params: Config = {}) {
 }
 async function control(op: string) {
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       `将${{ start: '启动', stop: '停止', restart: '重启', reload: '重载配置' }[op as 'start']} ${props.resource?.name}，关联资源 ${info.value.associated?.length || 0} 个。`,
       '服务操作',
       { confirmButtonText: '确认', cancelButtonText: '取消' },
@@ -494,7 +496,7 @@ function params(source: 'text' | 'values') {
 }
 async function switchVersion() {
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       '将校验全部站点，在维护窗口更换入口版本。失败时恢复原版本。',
       '更换 Web 服务版本',
       { confirmButtonText: '确认切换', cancelButtonText: '取消' },
@@ -510,7 +512,7 @@ async function switchVersion() {
 }
 async function moveStorage() {
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       '必须先停止关联应用写入。将备份所有数据库、停止实例、复制并验证，旧目录保留。',
       '确认维护窗口',
       { confirmButtonText: '已停止写入，开始迁移', cancelButtonText: '取消' },
@@ -525,7 +527,7 @@ async function moveStorage() {
 }
 async function saveSession() {
   try {
-    await ElMessageBox.confirm('切换会话存储可能使现有用户退出登录，确认应用？', 'Session 配置', {
+    await confirmAction('切换会话存储可能使现有用户退出登录，确认应用？', 'Session 配置', {
       confirmButtonText: '确认保存',
       cancelButtonText: '取消',
     })
@@ -551,7 +553,7 @@ async function saveSession() {
 }
 async function cleanSession() {
   try {
-    await ElMessageBox.confirm('将删除超过 24 小时未更新的受管会话文件，确认清理？', '清理会话')
+    await confirmAction('将删除超过 24 小时未更新的受管会话文件，确认清理？', '清理会话')
     await submit('session', { operation: 'clean', siteId: scopeSite.value, confirmed: true })
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') error.value = errorText(e)
@@ -652,7 +654,7 @@ const documentGlobal = window.document
             {{ resource?.name }} · {{ resource?.config.mode === 'docker' ? 'Docker' : '原生安装' }}
           </span>
           <span>关联资源 {{ info.associated?.length || 0 }} 个</span>
-          <el-button text @click="load">刷新</el-button>
+          <RefreshButton text :run="load" />
         </div>
         <div v-if="sw === 'caddy' && page === 'status'">
           <div class="settings-toolbar">
@@ -660,7 +662,7 @@ const documentGlobal = window.document
             <el-tag :type="info.state === 'active' ? 'success' : 'info'">
               {{ ({ active: '运行中', inactive: '已停止', failed: '运行失败', activating: '启动中', deactivating: '停止中' } as Record<string, string>)[info.state] || '状态不可用' }}
             </el-tag>
-            <el-button text :loading="loading" @click="load">刷新</el-button>
+            <RefreshButton text :busy="loading" :run="load" />
           </div>
           <div class="service-buttons">
             <el-button :disabled="!!caddyOperation || !['inactive', 'failed'].includes(info.state)" @click="control('start')">启动</el-button>
@@ -678,14 +680,14 @@ const documentGlobal = window.document
             <strong>Caddyfile</strong>
             <span v-if="document.revision" class="form-help">修订号 {{ document.revision.slice(0, 12) }}</span>
             <el-button :disabled="!document.revision" @click="copyCaddyConfiguration">复制配置</el-button>
-            <el-button text :loading="loading" @click="load">刷新</el-button>
+            <RefreshButton text :busy="loading" :run="load" />
           </div>
           <pre v-if="document.revision" class="service-log">{{ document.content }}</pre>
         </template>
         <template v-else-if="sw === 'caddy' && page === 'logs'">
           <div class="page-toolbar">
             <el-button :disabled="!logResult.content || loading" @click="download">下载当前结果</el-button>
-            <ToolbarSearch v-model="search" label="搜索 Caddy 日志" :loading="loading" @search="loadCaddy" @refresh="loadCaddy" />
+            <ToolbarSearch v-model="search" label="搜索 Caddy 日志" :loading="loading" @search="loadCaddy" :refresh="loadCaddy" />
           </div>
           <pre class="service-log">{{ logText }}</pre>
         </template>

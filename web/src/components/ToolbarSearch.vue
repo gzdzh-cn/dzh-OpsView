@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { Refresh } from '@element-plus/icons-vue'
+import RefreshButton from './RefreshButton.vue'
 import { ref, watch } from 'vue'
 
 const model = defineModel<string>({ required: true })
-defineProps<{ label: string; placeholder?: string; loading?: boolean }>()
-const emit = defineEmits<{ search: [query: string]; refresh: [query: string] }>()
+const props = defineProps<{ label: string; placeholder?: string; loading?: boolean; refresh: (query: string) => unknown }>()
+const emit = defineEmits<{ search: [query: string] }>()
 const draft = ref(model.value)
 let composing = false
 let blurredDuringComposition = false
@@ -16,7 +16,7 @@ function apply(force = false) {
   draft.value = query
   const changed = query !== model.value
   if (changed) model.value = query
-  if (force) emit('refresh', query)
+  if (force) return props.refresh(query)
   else if (changed) emit('search', query)
 }
 
@@ -53,13 +53,12 @@ function compositionEnd() {
       @compositionstart="composing = true"
       @compositionend="compositionEnd"
     />
-    <el-button
-      :icon="Refresh"
-      :loading="loading"
-      :aria-label="'刷新' + label.replace(/^搜索/, '')"
-      :title="'刷新' + label.replace(/^搜索/, '')"
+    <RefreshButton
+      icon-only
+      :busy="loading"
+      :label="'刷新' + label.replace(/^搜索/, '')"
+      :run="() => apply(true)"
       @mousedown.prevent
-      @click="apply(true)"
     />
   </div>
 </template>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
+import { confirmAction } from '../lib/confirm'
 import { computed, ref, watch } from 'vue'
-import { ElMessageBox } from 'element-plus'
 import { errorText, type Config } from '../lib/api'
 const config = defineModel<Config>({ required: true })
 const props = defineProps<{
@@ -79,7 +79,7 @@ async function add() {
 }
 async function remove(keys: string[]) {
   try {
-    await ElMessageBox.confirm(`将解除 ${keys.length} 个域名绑定，网站文件保留。`, '解除域名绑定', {
+    await confirmAction(`将解除 ${keys.length} 个域名绑定，网站文件保留。`, '解除域名绑定', {
       confirmButtonText: '解除绑定',
       cancelButtonText: '取消',
     })

@@ -38,21 +38,22 @@ type Instance struct {
 }
 
 type Node struct {
-	ID                string                  `json:"node_id"`
-	APIVersion        int                     `json:"api_version"`
-	OpsViewVersion    string                  `json:"opsview_version"`
-	Capabilities      []string                `json:"capabilities"`
-	PairingBinding    string                  `json:"pairing_binding,omitempty"`
-	WebServer         string                  `json:"web_server,omitempty"`
-	WebServerID       string                  `json:"web_server_id,omitempty"`
-	WebServerRevision int                     `json:"web_server_revision,omitempty"`
-	WebServerStatus   string                  `json:"web_server_status,omitempty"`
-	WebServerRuntime  string                  `json:"web_server_runtime,omitempty"`
-	Nginx             *Instance               `json:"nginx"`
-	NginxRuntime      string                  `json:"nginx_runtime,omitempty"`
-	Certificates      *NodeCertificateSummary `json:"certificate_summary,omitempty"`
-	MySQL             []Instance              `json:"mysql"`
-	DiskAvailable     *uint64                 `json:"disk_available_bytes"`
+	ID                  string                  `json:"node_id"`
+	APIVersion          int                     `json:"api_version"`
+	OpsViewVersion      string                  `json:"opsview_version"`
+	Capabilities        []string                `json:"capabilities"`
+	PairingBinding      string                  `json:"pairing_binding,omitempty"`
+	WebServer           string                  `json:"web_server,omitempty"`
+	WebServerID         string                  `json:"web_server_id,omitempty"`
+	WebServerRevision   int                     `json:"web_server_revision,omitempty"`
+	WebServerStatus     string                  `json:"web_server_status,omitempty"`
+	EnvironmentRequired bool                    `json:"environment_required,omitempty"`
+	WebServerRuntime    string                  `json:"web_server_runtime,omitempty"`
+	Nginx               *Instance               `json:"nginx"`
+	NginxRuntime        string                  `json:"nginx_runtime,omitempty"`
+	Certificates        *NodeCertificateSummary `json:"certificate_summary,omitempty"`
+	MySQL               []Instance              `json:"mysql"`
+	DiskAvailable       *uint64                 `json:"disk_available_bytes"`
 }
 
 type access struct {
@@ -79,6 +80,7 @@ type allowlist struct {
 }
 
 type Config struct {
+	Environment                       EnvironmentBackend  `json:"-"`
 	Enrollment                        *Enrollment         `json:"-"`
 	AdditionalClientCA                string              `json:"-"`
 	EnableDomainPreflight             bool                `json:"enable_domain_change_preflight"`
@@ -712,6 +714,11 @@ func handler(cfg Config, nodeID string) http.Handler {
 		}
 	}
 	mux := http.NewServeMux()
+	if cfg.Environment != nil {
+		for _, route := range []string{"GET " + prefix + "environment", "GET " + prefix + "environment/{request}", "PUT " + prefix + "environment/{request}"} {
+			mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) { serveEnvironment(cfg, nodeID, w, r) })
+		}
+	}
 	mux.HandleFunc(prefix+"node", auth(func(w http.ResponseWriter, r *http.Request, client access) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
@@ -725,6 +732,10 @@ func handler(cfg Config, nodeID string) http.Handler {
 		// Capabilities are derived from mounted handlers, not panel inventory.
 		report.Capabilities = []string{"node.read"}
 		report.PairingBinding = client.Binding
+		if cfg.Environment != nil && client.Binding != "" {
+			report.Capabilities = append(report.Capabilities, EnvironmentCapability)
+			report.EnvironmentRequired = client.ProvisionAutoEnroll
+		}
 		if cfg.provisionSlots != nil && slices.Contains(client.Scopes, "site.provision") {
 			report.Capabilities = append(report.Capabilities, "site.provision")
 			if slices.Contains(client.Scopes, ProvisionAbandonScope) {
@@ -954,6 +965,13 @@ func handler(cfg Config, nodeID string) http.Handler {
 			return
 		}
 		canonical := r.URL.EscapedPath()
+		if cfg.Environment != nil {
+			request, requestPath := strings.CutPrefix(canonical, prefix+"environment/")
+			if canonical == prefix+"environment" || requestPath && idPattern.MatchString(request) {
+				mux.ServeHTTP(w, r)
+				return
+			}
+		}
 		if cfg.SiteDetach != nil {
 			if match := siteDetachPath.FindStringSubmatch(canonical); match != nil {
 				serveSiteDetach(cfg, nodeID, w, r, match[1], match[2], match[3] == "/preflight")

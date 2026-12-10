@@ -70,8 +70,18 @@ func TestArchiveRejectsExternalSymlink(t *testing.T) {
 }
 
 func TestPreflightFailedInstanceCanReleaseRetainedRecord(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\nprintf '%s\\n' \"$OPSVIEW_TEST_UNIT_STATE\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	e, _ := fileFixture(t)
 	r := model.Resource{ID: "preflight12345", Kind: "instance", Config: model.Config{"software": "redis", "version": "8.10.3", "mode": "native"}}
+	t.Setenv("OPSVIEW_TEST_UNIT_STATE", "active")
+	if _, err := e.instance(context.Background(), model.Operation{Name: "instance.uninstall", Resource: r}, func(string) {}); err == nil {
+		t.Fatal("unknown active unit was silently abandoned")
+	}
+	t.Setenv("OPSVIEW_TEST_UNIT_STATE", "inactive")
 	if _, err := e.instance(context.Background(), model.Operation{Name: "instance.uninstall", Resource: r}, func(string) {}); err != nil {
 		t.Fatal(err)
 	}

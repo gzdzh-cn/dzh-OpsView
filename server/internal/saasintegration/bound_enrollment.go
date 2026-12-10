@@ -38,6 +38,7 @@ type BoundCandidate struct {
 }
 
 type BoundConnectionView struct {
+	Environment bool `json:"environment_allowed"`
 	BoundConnectionInput
 	ID          string           `json:"id"`
 	State       string           `json:"state"`
@@ -54,6 +55,8 @@ type boundClaim struct {
 }
 
 type boundConnection struct {
+	EnvironmentMySQL string `json:"environment_mysql,omitempty"`
+	Environment      bool   `json:"environment_allowed,omitempty"`
 	BoundConnectionInput
 	ID             string                `json:"id"`
 	TokenHash      string                `json:"token_hash,omitempty"`
@@ -88,7 +91,7 @@ func (e *Enrollment) BoundConnections() ([]BoundConnectionView, error) {
 	rows := make([]BoundConnectionView, 0, len(p.Enrollment.Connections))
 	now := time.Now().Unix()
 	for _, c := range p.Enrollment.Connections {
-		row := BoundConnectionView{BoundConnectionInput: c.BoundConnectionInput, ID: c.ID, Fingerprint: c.Fingerprint, Expires: c.Expires}
+		row := BoundConnectionView{BoundConnectionInput: c.BoundConnectionInput, ID: c.ID, Fingerprint: c.Fingerprint, Expires: c.Expires, Environment: c.Environment}
 		switch {
 		case c.Revoked:
 			row.State = "revoked"
@@ -206,6 +209,7 @@ func (e *Enrollment) IssueBound(id string, in *BoundConnectionInput) (string, er
 	}
 	token := randomHex(32)
 	c.TokenHash, c.Expires, c.Claims, c.Revoked = digest([]byte(token)), time.Now().Add(enrollmentTTL).Unix(), nil, false
+	c.Environment, c.EnvironmentMySQL = false, ""
 	c.Principal, c.Fingerprint, c.Request, c.CSRHash, c.Certificate, c.OldCertificate = "", "", "", "", "", ""
 	if state.Connections == nil {
 		state.Connections = map[string]boundConnection{}
@@ -219,6 +223,10 @@ func (e *Enrollment) IssueBound(id string, in *BoundConnectionInput) (string, er
 }
 
 func (e *Enrollment) ConfirmBound(id, request, code string) error {
+	return e.ConfirmBoundEnvironment(id, request, code, EnvironmentAuthorization{})
+}
+
+func (e *Enrollment) ConfirmBoundEnvironment(id, request, code string, environment EnvironmentAuthorization) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !e.boundPairing {
@@ -247,13 +255,23 @@ func (e *Enrollment) ConfirmBound(id, request, code string) error {
 		grant = original
 		grant.Binding = id
 	}
+	if environment.Enabled && environment.MySQL != "" && !slices.Contains(grant.Scopes, "site.provision") {
+		return errors.New("原机器身份未获建站权限，不能授权专属 MySQL")
+	}
 	c.Fingerprint, c.Request, c.CSRHash = claim.Fingerprint, request, digest([]byte(claim.CSR))
 	cert, fp, err := e.sign(claim.CSR, c.Principal, time.Now())
 	if err != nil {
 		return err
 	}
 	c.Certificate, c.Claims = cert, nil
+	c.Environment = environment.Enabled
+	if c.Environment {
+		c.EnvironmentMySQL = environment.MySQL
+	}
 	p.Clients[fp] = grant
+	if c.Environment {
+		allowBoundMySQL(&p, c, environment.MySQL)
+	}
 	p.Enrollment.Identities[c.Principal] = true
 	p.Enrollment.Connections[id] = c
 	return e.save(p)
@@ -270,6 +288,70 @@ func newBoundGrant(c boundConnection) access {
 			TargetHandoffDomainPreparationScope, TargetHandoffDomainCertificateScope, TargetHandoffDomainIngressScope,
 			TargetHandoffDomainPayloadScope, TargetHandoffDomainReleaseScope, TargetHandoffDomainRuntimeScope, TargetHandoffDomainAdoptionScope,
 		}}
+}
+
+func (e *Enrollment) AuthorizeBoundEnvironment(id string, environment EnvironmentAuthorization) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p, err := e.policy()
+	if err != nil {
+		return err
+	}
+	c := p.Enrollment.Connections[id]
+	if !e.boundPairing || c.Revoked || c.Fingerprint == "" {
+		return ErrEnvironmentDenied
+	}
+	c.Environment = environment.Enabled
+	if c.Environment && environment.MySQL != "" {
+		if !boundCanProvision(p, c) {
+			return errors.New("该机器身份未获建站权限，不能授权专属 MySQL")
+		}
+		c.EnvironmentMySQL = environment.MySQL
+	}
+	p.Enrollment.Connections[id] = c
+	if c.Environment {
+		allowBoundMySQL(&p, c, environment.MySQL)
+	}
+	return e.save(p)
+}
+
+// The website ingress addresses are node-wide. Update all rows together so a
+// restart always reconstructs the same address set whichever row is read first.
+func (e *Enrollment) UpdateBoundIngress(id string, ingress []string) (map[string][]string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p, err := e.policy()
+	if err != nil {
+		return nil, err
+	}
+	c, ok := p.Enrollment.Connections[id]
+	if !e.boundPairing || !ok || c.Revoked {
+		return nil, errors.New("此 SaaS 对接不能修改网站入口")
+	}
+	previous := map[string][]string{}
+	for key, c := range p.Enrollment.Connections {
+		previous[key] = c.Ingress
+		c.Ingress = slices.Clone(ingress)
+		p.Enrollment.Connections[key] = c
+	}
+	return previous, e.save(p)
+}
+
+func (e *Enrollment) RestoreBoundIngress(previous map[string][]string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p, err := e.policy()
+	if err != nil {
+		return err
+	}
+	for key, list := range previous {
+		c, ok := p.Enrollment.Connections[key]
+		if ok {
+			c.Ingress = list
+			p.Enrollment.Connections[key] = c
+		}
+	}
+	return e.save(p)
 }
 
 func (e *Enrollment) RevokeBound(id string) error {

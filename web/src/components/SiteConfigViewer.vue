@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RefreshButton from './RefreshButton.vue'
 import { computed, ref } from 'vue'
 import LoadingContent from './LoadingContent.vue'
 import { usePageQuery } from '../composables/pageQuery'
@@ -33,7 +34,7 @@ const content = computed(() =>
         :label="item.revision"
       />
     </el-select>
-    <el-button :loading="query.busy.value" @click="query.load(true)">刷新配置</el-button>
+    <RefreshButton label="刷新配置" :busy="query.busy.value" :run="() => query.load(true)" />
   </div>
   <LoadingContent :busy="query.busy.value" :ready="query.hasData.value">
     <CodeEditor :key="revision" :model-value="content" readonly />

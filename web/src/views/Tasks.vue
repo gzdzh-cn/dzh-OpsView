@@ -1,14 +1,16 @@
 <script setup lang="ts">
+import RefreshButton from '../components/RefreshButton.vue'
+import { confirmAction } from '../lib/confirm'
 import LoadingContent from '../components/LoadingContent.vue'
 import AppDialog from '../components/AppDialog.vue'
 import AppDrawer from '../components/AppDrawer.vue'
 import { isAbort, queries } from '../lib/query'
 import { usePageState } from '../composables/pageState'
 import DataList from '../components/DataList.vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Clock, ArrowLeft, ArrowRight } from '@element-plus/icons-vue'
+import { Clock, ArrowRight } from '@element-plus/icons-vue'
 import { usePanel } from '../stores/panel'
 import { post, api, date, errorText, type Task } from '../lib/api'
 import StatusBadge from '../components/StatusBadge.vue'
@@ -38,7 +40,7 @@ const finished = new Set(['succeeded', 'failed', 'interrupted', 'cancelled'])
 const deleting = ref('')
 async function removeHistory(task: Task) {
   try {
-    await ElMessageBox.confirm('从任务中心和概览删除这条任务记录？', '删除任务记录', {
+    await confirmAction('从任务中心和概览删除这条任务记录？', '删除任务记录', {
       confirmButtonText: '删除',
       cancelButtonText: '取消',
       type: 'warning',
@@ -139,11 +141,6 @@ async function cancelInstall(id: string) {
 }
 </script>
 <template>
-  <div class="page-toolbar">
-    <router-link to="/" custom v-slot="{ navigate }">
-      <el-button :icon="ArrowLeft" @click="navigate">返回概览</el-button>
-    </router-link>
-  </div>
   <div class="resource-shortcuts" style="margin-top: 0; margin-bottom: 20px">
     <article
       v-for="state in [
@@ -189,7 +186,7 @@ async function cancelInstall(id: string) {
         </el-select>
       </div>
       <div class="page-toolbar-right">
-        <el-button :loading="panel.pending.tasks" @click="panel.refresh(['tasks'])">刷新</el-button>
+        <RefreshButton :busy="panel.pending.tasks" :run="() => panel.refresh(['tasks'])" />
       </div>
     </div>
     <LoadingContent :busy="panel.pending.tasks" :ready="panel.hasData.tasks">

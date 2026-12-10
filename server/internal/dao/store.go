@@ -312,6 +312,13 @@ func (s *Store) Delete(id string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.deleteResourceTx(tx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) deleteResourceTx(tx *sql.Tx, id string) error {
 	if err := fenceSaaSSiteLifecycle(context.Background(), tx, id); err != nil {
 		return err
 	}
@@ -336,13 +343,13 @@ func (s *Store) Delete(id string) error {
 		return err
 	}
 	var n int
-	if err = tx.QueryRow(`SELECT COUNT(*) FROM schedule_runs JOIN tasks ON tasks.id=schedule_runs.task_id WHERE schedule_id=? AND state IN ('queued','running')`, id).Scan(&n); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM schedule_runs JOIN tasks ON tasks.id=schedule_runs.task_id WHERE schedule_id=? AND state IN ('queued','running')`, id).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
 		return errors.New("计划正在执行，请先停止")
 	}
-	if _, err = tx.Exec(`DELETE FROM resources WHERE id=?`, id); err != nil {
+	if _, err := tx.Exec(`DELETE FROM resources WHERE id=?`, id); err != nil {
 		return err
 	}
 	// Historical duplicate instances remain version occupants after the selected
@@ -378,7 +385,7 @@ func (s *Store) Delete(id string) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 func (s *Store) Audit(action, id, ip string) {
 	defer func() {
@@ -405,6 +412,9 @@ func (s *Store) Audits() ([]model.Audit, error) {
 	return out, rows.Err()
 }
 func (s *Store) Enqueue(op model.Operation) (model.Task, error) {
+	if _, reserved := op.Params["saasEnvironmentJob"]; reserved {
+		return model.Task{}, errors.New("不支持的任务参数")
+	}
 	tx, e := s.DB.Begin()
 	if e != nil {
 		return model.Task{}, e
@@ -484,8 +494,8 @@ func (s *Store) enqueueTxWithDomainPreparation(tx *sql.Tx, op model.Operation, r
 			return t, errors.New("该实例保留有 SaaS 迁移源库，需先通过独立清理流程核对")
 		}
 	}
-	if op.Name == "instance.uninstall" && model.IsWebServer(op.Resource.Config.String("software")) {
-		if err := s.checkWebServerUninstall(tx, op.Resource.ID); err != nil {
+	if op.Name == "instance.uninstall" || op.Name == "plugin.uninstall" {
+		if err := s.checkUninstallReferences(tx, op.Resource); err != nil {
 			return t, err
 		}
 	}

@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { confirmAction } from '../lib/confirm'
 import DialogActions from './DialogActions.vue'
 import AppDialog from './AppDialog.vue'
 import { computed, ref, onBeforeUnmount } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { api, action, post, errorText, size, date, type Config, type Resource } from '../lib/api'
 import { usePanel } from '../stores/panel'
 import SoftwareSettings from './SoftwareSettings.vue'
@@ -91,7 +92,7 @@ async function webAction(op: string) {
   try {
     const labels: Config = { start: '启动', stop: '停止', reload: '平滑重载', restart: '重启' }
     const affected = sites.value.filter((s) => s.config.instanceId === r.id)
-    await ElMessageBox.confirm(
+    await confirmAction(
       `${labels[op]} ${r.name} 将影响 ${affected.length} 个关联网站${op === 'restart' || op === 'stop' ? '，可能中断访问' : ''}。确认继续？`,
       engine.value + ' 服务',
       { confirmButtonText: '确认', cancelButtonText: '取消' },
@@ -107,7 +108,7 @@ async function applySecurity() {
   const r = selected.value
   if (!r) return
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       '将检查并重载该站点配置。同源嵌入限制可能影响第三方 iframe；上传目录 PHP 限制适用于 /upload、/uploads、/storage。',
       '应用网站安全',
       { confirmButtonText: '检查并应用', cancelButtonText: '取消' },

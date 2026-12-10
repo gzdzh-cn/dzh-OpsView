@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { confirmAction } from '../lib/confirm'
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { api, post, errorText, date, type Config } from '../lib/api'
 import AppDialog from './AppDialog.vue'
 import DataList from './DataList.vue'
@@ -98,7 +99,7 @@ function download() {
 }
 async function clear() {
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       '清理当前筛选结束时间之前的执行历史和日志？默认清理三十天前，运行中的任务保留。',
       '清理历史',
       { type: 'warning', confirmButtonText: '清理', cancelButtonText: '取消' },

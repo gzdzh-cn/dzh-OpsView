@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { confirmAction } from '../lib/confirm'
 import ToolbarSearch from './ToolbarSearch.vue'
 
 import AppDialog from './AppDialog.vue'
 import LoadingContent from './LoadingContent.vue'
 import { computed, ref, onBeforeUnmount } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import DataList from './DataList.vue'
 import { usePageState } from '../composables/pageState'
 import { usePageQuery } from '../composables/pageQuery'
@@ -71,7 +72,7 @@ async function save() {
 }
 async function confirm() {
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       '请使用新的端口与认证方式另开终端完成 SSH 登录。确认后将移除临时保留的旧监听端口，已有防火墙规则保留。',
       '确认 SSH 新连接',
       { confirmButtonText: '已用新配置登录', cancelButtonText: '尚未验证', type: 'warning' },
@@ -83,7 +84,7 @@ async function confirm() {
 }
 async function deleteKey(row: Config) {
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       `删除 root 公钥 ${row.fingerprint}？请先验证其他公钥可以登录，现有连接不会断开。`,
       '删除公钥',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
@@ -180,7 +181,7 @@ async function saveUser() {
 }
 async function service(operation: string) {
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       operation === 'stop'
         ? '停用会同时关闭开机自启，新 SSH 连接将不可用。请保留云控制台；120 秒内未确认将自动恢复。'
         : '将' + (operation === 'start' ? '启动' : '重启') + ' SSH 服务，已有配置保留。',
@@ -194,7 +195,7 @@ async function service(operation: string) {
 }
 async function confirmStop() {
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       '请先确认云控制台或备用管理通道可用。保留停用后，需要通过该通道才能重新启动 SSH。',
       '保留 SSH 停用',
       { confirmButtonText: '已验证备用通道，保留停用', cancelButtonText: '取消', type: 'warning' },
@@ -340,7 +341,7 @@ async function confirmStop() {
         <div class="page-toolbar">
           <span class="form-help">{{ users.notice }}</span>
           <el-button type="primary" @click="openUser('create')">创建系统账号</el-button>
-          <ToolbarSearch v-model="search" label="搜索系统账号" :loading="userReading" @refresh="loadUsers(true)" />
+          <ToolbarSearch v-model="search" label="搜索系统账号" :loading="userReading" :refresh="() => loadUsers(true)" />
         </div>
         <el-alert v-if="usersError" :title="usersError" type="error" :closable="false">
           <el-button link @click="loadUsers(true)">重试</el-button>
@@ -389,7 +390,7 @@ async function confirmStop() {
           >
             添加公钥
           </el-button>
-          <ToolbarSearch v-model="search" label="搜索 SSH 公钥" :loading="reading" @refresh="load(true)" />
+          <ToolbarSearch v-model="search" label="搜索 SSH 公钥" :loading="reading" :refresh="() => load(true)" />
         </div>
         <el-alert
           v-if="data.keys?.reason"
@@ -426,7 +427,7 @@ async function confirmStop() {
             <el-option label="最近 30 天" value="30d" />
           </el-select>
           <span>采样成功 {{ logs.success || 0 }} · 失败 {{ logs.failed || 0 }}</span>
-          <ToolbarSearch v-model="search" label="搜索 SSH 登录记录" :loading="logReading" @refresh="loadLogs(true)" />
+          <ToolbarSearch v-model="search" label="搜索 SSH 登录记录" :loading="logReading" :refresh="() => loadLogs(true)" />
         </div>
         <el-alert v-if="logsError" :title="logsError" type="error" :closable="false" />
         <p class="form-help">{{ logs.notice }}</p>

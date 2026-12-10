@@ -1,19 +1,22 @@
 <script setup lang="ts">
+import { confirmAction } from '../lib/confirm'
 import ToolbarSearch from './ToolbarSearch.vue'
 import { usePageState } from '../composables/pageState'
 import { isInstalled } from '../lib/installation'
+import UninstallDialog from './UninstallDialog.vue'
 import AppDialog from './AppDialog.vue'
 import { usePageQuery } from '../composables/pageQuery'
 import { computed, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { usePanel } from '../stores/panel'
-import { useInstallations, installationLabel } from '../stores/installations'
-import { api, post, action, errorText, type Config } from '../lib/api'
+import { useInstallations, installationLabel, lifecycleInProgress } from '../stores/installations'
+import { post, action, errorText, type Config } from '../lib/api'
 import DataList from './DataList.vue'
 import ListPanel from './ListPanel.vue'
 import CodeEditor from './CodeEditor.vue'
 const props = defineProps<{ category: 'application' | 'operations' | 'all'; headless?: boolean }>()
 const installations = useInstallations()
+const uninstallDialog = ref<InstanceType<typeof UninstallDialog>>()
 const panel = usePanel(),
   selected = ref<any>(),
   pluginForm = ref<Config>({}),
@@ -52,7 +55,7 @@ async function installPlugin() {
   busy.value = true
   try {
     const p = selected.value
-    await ElMessageBox.confirm(
+    await confirmAction(
       `插件来源：${p.builtin ? '项目内置' : '已签名仓库'}\n请求权限：${(p.permissions || []).join('、') || '无额外权限'}。应用插件的端口默认仅绑定本机。`,
       installed(p) ? '应用插件设置' : '安装权限',
       { confirmButtonText: installed(p) ? '保存' : '安装', cancelButtonText: '取消' },
@@ -75,28 +78,9 @@ async function installPlugin() {
     busy.value = false
   }
 }
-async function removePlugin(p: any) {
-  if (installations.locked(keyFor(p))) return
-  const resource = panel.kind('plugin').find((r) => r.config.pluginId === p.id || r.name === p.id)
-  if (!resource) return
-  try {
-    await ElMessageBox.confirm('卸载后保留配置、业务数据和卷。', '卸载插件', {
-      confirmButtonText: '卸载',
-      cancelButtonText: '取消',
-    })
-    if (installations.locked(keyFor(p))) return
-    if (resource.status === 'pending' || resource.status === 'error') {
-      try {
-        await action(resource.id, 'uninstall')
-      } catch {
-        await api('/resources/' + resource.id, { method: 'DELETE' })
-      }
-    } else await action(resource.id, 'uninstall')
-    await panel.refresh(['resources', 'tasks', 'catalog'])
-    ElMessage.success('已提交卸载任务')
-  } catch (e) {
-    if (e !== 'cancel' && e !== 'close') ElMessage.error(errorText(e))
-  }
+function removePlugin(p: any) {
+  const resource = installed(p)
+  if (resource && !installations.locked(keyFor(p))) uninstallDialog.value?.open([resource])
 }
 async function checkPlugin(p: any) {
   if (installations.locked(keyFor(p))) return
@@ -178,7 +162,7 @@ const search = usePageState('plugin-market:template-query', '')
       <el-button @click="importOpen = true">导入签名插件</el-button>
     </template>
     <template #actions>
-      <ToolbarSearch v-model="search" label="搜索应用模板" :loading="loading" @refresh="load" />
+      <ToolbarSearch v-model="search" label="搜索应用模板" :loading="loading" :refresh="load" />
     </template>
     <DataList state-key="PluginMarket-1" :rows="rows" :search-query="search">
       <el-table-column prop="name" label="名称" width="170" />
@@ -196,43 +180,49 @@ const search = usePageState('plugin-market:template-query', '')
         </template>
       </el-table-column>
       <el-table-column label="状态" width="120">
-        <template #default="{ row }">{{ installationLabel(statusOf(row)) || installed(row)?.status || '未安装' }}</template>
+        <template #default="{ row }">
+          <span v-if="lifecycleInProgress(statusOf(row))" class="market-task-status">{{ installationLabel(statusOf(row)) }}</span>
+          <span v-else>{{ installationLabel(statusOf(row)) || (installed(row) ? '已安装' : '未安装') }}</span>
+        </template>
       </el-table-column>
       <el-table-column label="操作" fixed="right" width="230">
         <template #default="{ row }">
-          <router-link v-if="statusOf(row).task && installationLabel(statusOf(row))" :to="{ path: '/tasks', query: { task: statusOf(row).task!.id } }">任务详情</router-link>
-          <el-button v-if="installed(row)" :disabled="installations.locked(keyFor(row))" link type="primary" @click="openPlugin(row)">
-            设置
-          </el-button>
-          <el-button v-if="!installed(row)" :disabled="installations.locked(keyFor(row))" type="primary" size="small" @click="openPlugin(row)">
-            安装
-          </el-button>
-          <el-button
-            v-else-if="
-              installed(row)?.config.version && installed(row)?.config.version !== row.version
-            "
-            link
-            type="primary"
-            :disabled="installations.locked(keyFor(row))"
-            @click="openPlugin(row)"
-          >
-            升级
-          </el-button>
-          <el-button
-            v-if="installed(row) && row.type !== 'application'"
-            link
-            :disabled="installations.locked(keyFor(row))"
-            @click="checkPlugin(row)"
-          >
-            检查
-          </el-button>
-          <el-button v-if="installed(row)" :disabled="installations.locked(keyFor(row))" link type="danger" @click="removePlugin(row)">
-            卸载
-          </el-button>
+          <router-link class="market-task-link" v-if="statusOf(row).task && installationLabel(statusOf(row))" :to="{ path: '/tasks', query: { task: statusOf(row).task!.id } }">任务详情</router-link>
+          <template v-if="!lifecycleInProgress(statusOf(row))">
+            <el-button v-if="installed(row)" :disabled="installations.locked(keyFor(row))" link type="primary" @click="openPlugin(row)">
+              设置
+            </el-button>
+            <el-button v-if="!installed(row)" :disabled="installations.locked(keyFor(row))" type="primary" size="small" @click="openPlugin(row)">
+              安装
+            </el-button>
+            <el-button
+              v-else-if="
+                installed(row)?.config.version && installed(row)?.config.version !== row.version
+              "
+              link
+              type="primary"
+              :disabled="installations.locked(keyFor(row))"
+              @click="openPlugin(row)"
+            >
+              升级
+            </el-button>
+            <el-button
+              v-if="installed(row) && row.type !== 'application'"
+              link
+              :disabled="installations.locked(keyFor(row))"
+              @click="checkPlugin(row)"
+            >
+              检查
+            </el-button>
+            <el-button v-if="installed(row)" :disabled="installations.locked(keyFor(row))" link type="danger" @click="removePlugin(row)">
+              卸载
+            </el-button>
+          </template>
         </template>
       </el-table-column>
     </DataList>
   </ListPanel>
+  <UninstallDialog ref="uninstallDialog" />
   <AppDialog
     size="small"
     :model-value="!!details"

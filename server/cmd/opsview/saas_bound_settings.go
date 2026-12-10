@@ -77,11 +77,13 @@ func boundIngressAddresses(raw []string, endpoint string) ([]netip.Addr, error) 
 }
 
 func (m *saasSettings) boundRuntime(cfg saasintegration.Config) saasintegration.Config {
+	cfg.Environment = m.environment
 	if runtime.GOOS != "linux" || len(m.boundIngress) == 0 {
 		return cfg
 	}
 	cfg.UsePanelACME, cfg.IngressAddresses = true, slices.Clone(m.boundIngress)
 	cfg.EnableInbox, cfg.EnableProvision, cfg.EnableCandidate, cfg.EnableActivation = true, true, true, true
+	cfg.EnableMySQLMessages = true
 	cfg.EnablePreparedCertificates, cfg.EnableCertificateRenewal, cfg.EnableCertificateImport = true, true, true
 	cfg.EnableAutomaticRenewal = true
 	cfg.EnableSiteDiagnostics, cfg.EnableSitePolicy, cfg.EnableSiteEdit, cfg.EnableSiteDetach = true, true, true, true
@@ -163,15 +165,24 @@ func (m *saasSettings) restoreBoundListeners() error {
 	return errors.Join(failures...)
 }
 
-func (m *saasSettings) BoundAction(action, id, request, confirmation string, in saasintegration.BoundConnectionInput) (string, error) {
+func (m *saasSettings) BoundAction(action, id, request, confirmation string, in saasintegration.BoundConnectionInput, environment saasintegration.EnvironmentAuthorization) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.boundMode {
 		return "", errors.New("新版 SaaS 对接未启用")
 	}
+	if (action == "authorize-environment" || action == "confirm") && environment.Enabled && environment.MySQL != "" {
+		instance, err := m.app.Store.Resource(environment.MySQL)
+		if err != nil || instance.Kind != "instance" || instance.Config.String("software") != "mysql" ||
+			instance.Config.String("mode") != "native" || !instance.Installed() {
+			return "", errors.New("请选择已安装的原生 MySQL 实例")
+		}
+	}
 	switch action {
 	case "confirm":
-		return "", m.enrollment.ConfirmBound(id, request, confirmation)
+		return "", m.enrollment.ConfirmBoundEnvironment(id, request, confirmation, environment)
+	case "authorize-environment":
+		return "", m.enrollment.AuthorizeBoundEnvironment(id, environment)
 	case "revoke":
 		return "", m.enrollment.RevokeBound(id)
 	case "regenerate":
@@ -189,6 +200,8 @@ func (m *saasSettings) BoundAction(action, id, request, confirmation string, in 
 			break
 		}
 		return m.enrollment.IssueBound(id, nil)
+	case "update-ingress":
+		return "", m.updateBoundIngress(id, in.Ingress)
 	case "add":
 	default:
 		return "", errors.New("不支持的对接操作")
@@ -277,4 +290,37 @@ func (m *saasSettings) BoundAction(action, id, request, confirmation string, in 
 		return "", rollbackRuntime(err)
 	}
 	return credential, nil
+}
+
+func (m *saasSettings) updateBoundIngress(id string, raw []string) error {
+	if len(raw) == 0 {
+		return errors.New("请填写公网网站入口 IP")
+	}
+	addresses, err := boundIngressAddresses(raw, "")
+	if err != nil {
+		return err
+	}
+	if slices.Equal(m.boundIngress, addresses) {
+		return nil
+	}
+	state, err := m.enrollment.View()
+	if err != nil {
+		return err
+	}
+	canonical := make([]string, 0, len(addresses))
+	for _, ip := range addresses {
+		canonical = append(canonical, ip.String())
+	}
+	previous, err := m.enrollment.UpdateBoundIngress(id, canonical)
+	if err != nil {
+		return err
+	}
+	old := m.boundIngress
+	m.boundIngress = addresses
+	if err = m.restartSaaS(state.EnrollmentSettings); err == nil {
+		return nil
+	}
+	m.boundIngress = old
+	return errors.Join(errors.New("网站入口未能更新"), err,
+		m.enrollment.RestoreBoundIngress(previous), m.restartSaaS(state.EnrollmentSettings))
 }

@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "OpsView API",
-    "version": "0.1.12"
+    "version": "0.1.13"
   },
   "paths": {
     "/api/v1/health": {
@@ -947,7 +947,7 @@
     "/api/v1/installations/active": {
       "get": {
         "operationId": "get_installations_active",
-        "summary": "全部等待或运行中的软件、插件及 Docker 引擎任务",
+        "summary": "全部等待或运行中的软件及插件安装、卸载任务和 Docker 引擎任务",
         "security": [
           {
             "session": []

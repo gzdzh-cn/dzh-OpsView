@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmAction } from '../lib/confirm'
 import PageTabs from '../components/PageTabs.vue'
 import { useRoute, useRouter } from 'vue-router'
 import CertificateTerms from '../components/CertificateTerms.vue'
@@ -31,7 +32,7 @@ import {
   ref,
   watch,
 } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { api, put, post, errorText, type Config } from '../lib/api'
 import { usePanel } from '../stores/panel'
 const reads = new AbortController()
@@ -352,13 +353,13 @@ async function save() {
       patch.unknownCountry = unknownCountry.value
     }
     if (f.key === 'timezone' && editValue.value !== settings.value.timezone)
-      await ElMessageBox.confirm(
+      await confirmAction(
         '已有计划保留各自时区，新计划使用新的默认时区。请核对执行时间。',
         '更改时区',
         { confirmButtonText: '继续', cancelButtonText: '取消' },
       )
     if (f.key === 'webDisabled' && editValue.value)
-      await ElMessageBox.confirm(
+      await confirmAction(
         '关闭后无法通过网页重新开启。请确认能够 SSH 登录并执行 ov panel on；计划、备份和告警继续运行。',
         '关闭网页入口',
         { type: 'warning', confirmButtonText: '关闭入口', cancelButtonText: '取消' },
@@ -539,7 +540,7 @@ async function changeRuntime() {
   runtimeBusy.value = true
   editError.value = ''
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       `面板将使用 ${runtime.value.protocol.toUpperCase()}，TCP ${runtime.value.port}。修改后需在 120 秒内打开新地址确认，超时自动恢复。云安全组需单独放行。`,
       '修改访问设置',
       { confirmButtonText: '确认修改', cancelButtonText: '取消', type: 'warning' },
@@ -600,7 +601,7 @@ async function certificate() {
   if (certBusy.value || !cert.value.certificate.trim() || !cert.value.privateKey.trim()) return
   certBusy.value = true
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       '验证证书有效期与主机名后替换，后续 HTTPS 连接生效。',
       '上传面板证书',
       { confirmButtonText: '应用', cancelButtonText: '取消' },

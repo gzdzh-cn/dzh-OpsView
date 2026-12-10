@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import RefreshButton from './RefreshButton.vue'
+import { confirmAction } from '../lib/confirm'
 import { computed, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { api, errorText, type Config, type Resource } from '../lib/api'
 import { usePageQuery } from '../composables/pageQuery'
 import LoadingContent from './LoadingContent.vue'
@@ -57,7 +59,7 @@ async function save() {
 }
 async function remove(row: Resource) {
   try {
-    await ElMessageBox.confirm('删除该网站告警规则？', '删除告警', {
+    await confirmAction('删除该网站告警规则？', '删除告警', {
       confirmButtonText: '删除',
       cancelButtonText: '取消',
     })
@@ -124,7 +126,7 @@ async function remove(row: Resource) {
   <template v-else>
     <div class="page-toolbar">
       <el-button @click="edit()">添加网站告警</el-button>
-      <el-button :loading="rules.busy.value" @click="rules.load(true)">刷新</el-button>
+      <RefreshButton :busy="rules.busy.value" :run="() => rules.load(true)" />
     </div>
     <LoadingContent :busy="rules.busy.value" :ready="rules.hasData.value">
       <el-table :data="rows">

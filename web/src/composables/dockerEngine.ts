@@ -1,5 +1,5 @@
+import { confirmAction } from '../lib/confirm'
 import { computed, watch } from 'vue'
-import { ElMessageBox } from 'element-plus'
 import { usePageQuery } from './pageQuery'
 import { post, type Task } from '../lib/api'
 import { useInstallationMonitoring, installationLabel } from '../stores/installations'
@@ -27,7 +27,7 @@ export function useDockerEngine(enabled: () => boolean = () => true) {
     if (locked.value) return
     if (operation === 'install') {
       try {
-        await ElMessageBox.confirm(
+        await confirmAction(
           '将从 Docker 官方软件源安装 Docker Engine 与 Compose，适用于未安装引擎的 Ubuntu/Debian。',
           '安装 Docker',
           { confirmButtonText: '安装', cancelButtonText: '取消' },

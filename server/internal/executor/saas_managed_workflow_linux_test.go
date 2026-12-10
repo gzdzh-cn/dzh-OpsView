@@ -400,6 +400,24 @@ func TestSaaSManagedWorkflowSystemd(t *testing.T) {
 		}
 	}
 
+	if fixtureNode == "" && !publicFixture {
+		env, err := e.saasEnvironmentProbe(ctx, inst, model.Config{"checkMySQLPort": mysql.ID != ""})
+		wantPort := "occupied" // The Nginx fixture runs outside a managed systemd unit.
+		if inst.Config.String("software") == "caddy" {
+			wantPort = "managed"
+		}
+		if err != nil || !env.Bool("runtime") || env.String("80") != wantPort || env.String("443") != "free" ||
+			mysql.ID != "" && env.String("3306") != "occupied" {
+			t.Fatalf("environment port ownership: %+v %v", env, err)
+		}
+		if mysql.ID != "" {
+			result, err := e.saasMySQLPreflight(ctx, model.Operation{Name: "instance.saas-mysql-environment", Resource: mysql})
+			if err != nil || result.String("blocker") != "" {
+				t.Fatalf("environment MySQL probe: %+v %v", result, err)
+			}
+		}
+	}
+
 	// Exercise cancellation and operation serialization across the native
 	// executor's HTTP protocol over a private Unix socket.
 	sock := filepath.Join(p, "executor.sock")

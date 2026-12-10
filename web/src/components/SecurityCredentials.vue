@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { confirmAction } from '../lib/confirm'
 import { ref, onBeforeUnmount } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { api, post, errorText, type Config } from '../lib/api'
 import { identity } from '../lib/identity'
 import { copyOrSelect } from '../lib/clipboard'
@@ -80,7 +81,7 @@ onBeforeUnmount(() => {
 })
 async function revoke(row?: Config) {
   try {
-    await ElMessageBox.confirm(row ? '撤销此授权？' : '使所有登录会话失效？', '撤销访问', {
+    await confirmAction(row ? '撤销此授权？' : '使所有登录会话失效？', '撤销访问', {
       type: 'warning',
       confirmButtonText: '撤销',
       cancelButtonText: '取消',

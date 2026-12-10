@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"opsview/internal/model"
 	"opsview/internal/saasintegration"
@@ -13,14 +14,15 @@ func (e *Engine) saasMySQLPreflight(ctx context.Context, op model.Operation) (mo
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	name, account := saasintegration.ProvisionDatabaseNames(op.Params.String("site"))
-	if name == "" {
+	environment := op.Name == "instance.saas-mysql-environment"
+	if name == "" && !environment {
 		return nil, errors.New("invalid SaaS site identity")
 	}
 	inst, err := e.load(op.Resource.ID)
 	if err != nil || inst.Kind != "instance" || inst.Config.String("software") != "mysql" || inst.Config.Bool("installationIncomplete") || (inst.Status != "ready" && inst.Status != "running") {
 		return model.Config{"blocker": "MYSQL_NOT_READY"}, nil
 	}
-	if op.Params.Bool("mysqlMessages") {
+	if environment || op.Params.Bool("mysqlMessages") {
 		flush, err := e.scalar(ctx, inst, "", "SELECT @@GLOBAL.innodb_flush_log_at_trx_commit;")
 		if err != nil || flush != 1 || inst.Config.String("mode") != "native" ||
 			!isLoopbackSource(inst.Config.String("bind")) {
@@ -29,6 +31,16 @@ func (e *Engine) saasMySQLPreflight(ctx context.Context, op model.Operation) (mo
 	}
 	if _, known := e.saasMySQLLiteralGrants(ctx, inst); !known {
 		return model.Config{"blocker": "MYSQL_NOT_READY"}, nil
+	}
+	if environment {
+		bind := ""
+		err := e.sql(ctx, inst, "", strings.NewReader("SELECT @@GLOBAL.bind_address;"), func(line string) {
+			bind = line
+		})
+		if err != nil || !isLoopbackSource(bind) {
+			return model.Config{"blocker": "MYSQL_MESSAGE_STORAGE_NOT_READY"}, nil
+		}
+		return model.Config{}, nil
 	}
 	restore := saasintegration.MySQLHandoffPreparation{Charset: op.Params.String("restoreCharset"), Collation: op.Params.String("restoreCollation"), Privilege: op.Params.String("restorePrivilege")}
 	if restore != (saasintegration.MySQLHandoffPreparation{}) {

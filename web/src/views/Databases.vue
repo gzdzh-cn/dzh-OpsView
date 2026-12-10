@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RefreshButton from '../components/RefreshButton.vue'
+import { confirmAction } from '../lib/confirm'
 import PageTabs from '../components/PageTabs.vue'
 import ToolbarSearch from '../components/ToolbarSearch.vue'
 import { isInstalled } from '../lib/installation'
@@ -258,7 +260,7 @@ async function backupAction(b: Resource, op: string, artifact?: string) {
           '恢复整个实例',
         )
         p.targetInstanceId = answer.value
-        await ElMessageBox.confirm('确认目标为空且处于维护窗口？', '恢复确认')
+        await confirmAction('确认目标为空且处于维护窗口？', '恢复确认')
         p.maintenanceConfirmed = true
       } else {
         const answer = await ElMessageBox.prompt('恢复为新数据库名，不覆盖原库', '恢复')
@@ -279,7 +281,7 @@ async function recycleAction(r: Resource, op: string) {
       payload.value = { targetInstanceId: instanceId.value, databaseName: '' }
       return
     }
-    await ElMessageBox.confirm(`永久删除 ${r.name} 的回收记录和专属备份？`, '永久删除', {
+    await confirmAction(`永久删除 ${r.name} 的回收记录和专属备份？`, '永久删除', {
       type: 'warning',
     })
     await task(r, op, p)
@@ -290,7 +292,7 @@ async function clearTrash() {
   const scope = [...recycled.value]
   if (!scope.length) return
   await perform(async () => {
-    await ElMessageBox.confirm(
+    await confirmAction(
       `永久删除当前实例的 ${scope.length} 条回收记录及其专属备份？业务数据库不会删除。`,
       '清空回收站',
       { type: 'warning' },
@@ -303,7 +305,7 @@ async function clearTrash() {
 async function maintain(t: Config, operation: string) {
   if (!current.value) return
   await perform(async () => {
-    await ElMessageBox.confirm(
+    await confirmAction(
       `对 ${t.schema}.${t.name} 执行 ${operation}，可能增加负载或等待锁。`,
       '确认表维护',
     )
@@ -460,7 +462,7 @@ async function batchBackup() {
                 备份所选 {{ selected.length }} 项
               </el-button>
             </div>
-            <ToolbarSearch v-model="search" label="搜索数据库列表" placeholder="数据库名 / 用户名 / 备注" :loading="list.busy.value" @refresh="refresh" />
+            <ToolbarSearch v-model="search" label="搜索数据库列表" placeholder="数据库名 / 用户名 / 备注" :loading="list.busy.value" :refresh="refresh" />
           </div>
           <el-alert
             v-if="list.error.value"
@@ -845,7 +847,7 @@ async function batchBackup() {
           <el-button :disabled="!recycled.length" type="danger" plain @click="clearTrash">
             清空当前实例回收站
           </el-button>
-          <el-button @click="loadTrash">刷新</el-button>
+          <RefreshButton :run="loadTrash" />
         </div>
         <DataList :rows="recycled" state-key="db-trash">
           <el-table-column prop="name" label="数据库" />

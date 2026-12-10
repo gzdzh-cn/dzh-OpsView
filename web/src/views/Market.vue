@@ -1,10 +1,13 @@
 <script setup lang="ts">
+import RefreshButton from '../components/RefreshButton.vue'
+import { confirmAction } from '../lib/confirm'
 import PageTabs from '../components/PageTabs.vue'
 import { useDockerEngine } from '../composables/dockerEngine'
-import { installationLabel } from '../stores/installations'
+import { installationLabel, lifecycleInProgress } from '../stores/installations'
 import ToolbarSearch from '../components/ToolbarSearch.vue'
 import { isInstalled } from '../lib/installation'
 import LoadingContent from '../components/LoadingContent.vue'
+import UninstallDialog from '../components/UninstallDialog.vue'
 import AppDialog from '../components/AppDialog.vue'
 import { usePageState } from '../composables/pageState'
 import PluginMarket from '../components/PluginMarket.vue'
@@ -19,7 +22,7 @@ import {
 } from '../lib/market'
 const route = useRoute(),
   router = useRouter()
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { Grid, MoreFilled } from '@element-plus/icons-vue'
 import { usePanel } from '../stores/panel'
 import { post, action, errorText, type Config } from '../lib/api'
@@ -28,6 +31,7 @@ import Resources from './Resources.vue'
 import SoftwareSettings from '../components/SoftwareSettings.vue'
 import type { Resource } from '../lib/api'
 import CodeEditor from '../components/CodeEditor.vue'
+const uninstallDialog = ref<InstanceType<typeof UninstallDialog>>()
 const panel = usePanel(),
   tab = usePageState('market-tab', 'market'),
   category = usePageState('market-category', 'all'),
@@ -260,16 +264,16 @@ function editRow(row: any) {
   else if (row.kind === 'instance') chooseInstance(row.resource)
   else openSettings(row.software)
 }
-async function removeRow(row: any) {
-  if (row.kind === 'plugin') await pluginMarket.value?.removePlugin(row.plugin)
-  else if (row.kind === 'instance') await removeInstance(row.resource)
-  else await uninstallSoftware(row.software)
+function removeRow(row: any) {
+  if (row.kind === 'plugin') pluginMarket.value?.removePlugin(row.plugin)
+  else if (row.kind === 'instance') uninstallDialog.value?.open([row.resource])
+  else uninstallDialog.value?.open(removableInstances(row.software), rowResource(row)?.id)
 }
 async function instanceAction(row: any, command: string) {
   const r = rowResource(row)
   if (!r) return
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       `对 ${r.name} 执行${{ start: '启动', stop: '停止', restart: '重启' }[command]}？关联业务可能受影响。`,
       '服务操作',
       { confirmButtonText: '执行', cancelButtonText: '取消' },
@@ -295,10 +299,14 @@ function managedInstances(software: string) {
 function canManage(row: any) {
   return row.kind === 'software' ? managedInstances(row.software).length > 0 : isInstalled(row.resource)
 }
+function removableInstances(software: string) {
+  return panel.kind('instance').filter((r) =>
+    r.config.software === software && (isInstalled(r) || r.status === 'uninstalled'),
+  )
+}
 function canRemove(row: any) {
-  return canManage(row) || (row.kind === 'software'
-    ? panel.kind('instance').some((r) => r.config.software === row.software && r.status === 'uninstalled')
-    : row.resource?.status === 'uninstalled')
+  return row.kind === 'software' ? removableInstances(row.software).length > 0
+    : isInstalled(row.resource) || row.resource?.status === 'uninstalled'
 }
 async function refreshMarket() {
   if (refreshing.value) return
@@ -315,7 +323,7 @@ const settingsOpen = ref(false),
   chosenSoftware = ref(''),
   introduction = ref<any>()
 const matchingInstances = computed(() =>
-  panel.kind('instance').filter((r) => r.config.software === chosenSoftware.value && (isInstalled(r) || r.status === 'uninstalled')),
+  managedInstances(chosenSoftware.value),
 )
 function openSettings(software: string) {
   chosenSoftware.value = software
@@ -329,30 +337,6 @@ function chooseInstance(r: Resource) {
   chooseOpen.value = false
   settingsResource.value = r
   settingsOpen.value = true
-}
-async function uninstallSoftware(software: string) {
-  chosenSoftware.value = software
-  chooseOpen.value = true
-}
-
-async function removeInstance(r: Resource) {
-  try {
-    await ElMessageBox.confirm(
-      r.status === 'uninstalled'
-        ? `清理 ${r.name} 的记录以释放版本占用，原业务数据保留。`
-        : `卸载 ${r.name}，保留业务数据。有关联资源时将拒绝卸载。`,
-      '卸载实例',
-      { confirmButtonText: '卸载', cancelButtonText: '取消' },
-    )
-    if (r.status === 'uninstalled')
-      await import('../lib/api').then(({ api }) => api(`/resources/${r.id}`, { method: 'DELETE' }))
-    else await action(r.id, 'uninstall')
-    chooseOpen.value = false
-    await panel.refresh(['resources', 'tasks', 'catalog'])
-    ElMessage.success('卸载任务已提交')
-  } catch (e) {
-    if (e !== 'cancel' && e !== 'close') ElMessage.error(errorText(e))
-  }
 }
 function openImport() {
   importOpen.value = true
@@ -456,8 +440,8 @@ async function importPackage() {
           </el-dropdown-menu>
         </template>
       </el-dropdown>
-      <ToolbarSearch v-if="tab === 'market'" v-model="marketQuery" label="搜索插件市场" :loading="refreshing" @refresh="refreshMarket" />
-      <ToolbarSearch v-else v-model="repositoryQuery" label="搜索插件仓库" :loading="refreshing" @refresh="refreshMarket" />
+      <ToolbarSearch v-if="tab === 'market'" v-model="marketQuery" label="搜索插件市场" :loading="refreshing" :refresh="refreshMarket" />
+      <ToolbarSearch v-else v-model="repositoryQuery" label="搜索插件仓库" :loading="refreshing" :refresh="refreshMarket" />
     </div>
   </div>
   <div v-if="tab === 'market'" class="surface software-list">
@@ -561,7 +545,8 @@ async function importPackage() {
         </el-table-column>
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
-            <el-tag size="small" :type="rowResource(row)?.status === 'ready' || (row.kind === 'engine' && dockerEngine?.status === 'ready') ? 'success' : 'info'" :title="rowTask(row).task?.error || rowTask(row).error || (row.kind === 'engine' ? dockerError || dockerEngine?.reason : '')">
+            <span v-if="lifecycleInProgress(rowTask(row))" class="market-task-status">{{ rowStatus(row) }}</span>
+            <el-tag v-else size="small" :type="rowResource(row)?.status === 'ready' || (row.kind === 'engine' && dockerEngine?.status === 'ready') ? 'success' : 'info'" :title="rowTask(row).task?.error || rowTask(row).error || (row.kind === 'engine' ? dockerError || dockerEngine?.reason : '')">
               {{ rowStatus(row) }}
             </el-tag>
           </template>
@@ -569,14 +554,14 @@ async function importPackage() {
         <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
             <div class="market-actions">
-              <router-link v-if="installationLabel(rowTask(row)) && rowTask(row).task" :to="{ path: '/tasks', query: { task: rowTask(row).task!.id } }">任务详情</router-link>
-              <template v-if="row.kind === 'engine'">
+              <router-link class="market-task-link" v-if="installationLabel(rowTask(row)) && rowTask(row).task" :to="{ path: '/tasks', query: { task: rowTask(row).task!.id } }">任务详情</router-link>
+              <template v-if="!lifecycleInProgress(rowTask(row)) && row.kind === 'engine'">
                 <el-button v-if="dockerEngine?.status === 'not_installed'" type="primary" size="small" :disabled="docker.locked.value" @click="docker.run('install')">安装</el-button>
                 <el-button v-else-if="dockerEngine?.status === 'stopped'" type="primary" size="small" :disabled="docker.locked.value" @click="docker.run('start')">启动</el-button>
                 <router-link v-else-if="dockerEngine?.status === 'ready' && !docker.locked.value" to="/docker">进入 Docker 管理</router-link>
-                <el-button v-else-if="!docker.label.value || !docker.locked.value" size="small" :loading="dockerLoading" @click="docker.load(true)">重新检测</el-button>
+                <RefreshButton v-else-if="!docker.label.value || !docker.locked.value" size="small" label="重新检测" :busy="dockerLoading" :run="() => docker.load(true)" />
               </template>
-              <template v-else>
+              <template v-else-if="!lifecycleInProgress(rowTask(row))">
                 <el-button v-if="canManage(row) && !row.plugin?.unavailable" :disabled="installations.locked(rowKey(row))" link type="primary" @click="editRow(row)">设置</el-button>
                 <el-button v-if="row.kind === 'software' && !isInstalled(rowResource(row)) && rowResource(row)?.status !== 'uninstalled'" :disabled="installations.locked(rowKey(row))" type="primary" size="small" @click="openInstall(row.software)">安装</el-button>
                 <el-button v-if="row.kind === 'plugin' && !row.installed && !row.plugin.unavailable" :disabled="installations.locked(rowKey(row))" type="primary" size="small" @click="editRow(row)">安装</el-button>
@@ -608,6 +593,7 @@ async function importPackage() {
   </div>
   <Resources v-if="tab === 'repositories'" kind="repository" external-search :search-query="repositoryQuery" />
   <PluginMarket ref="pluginMarket" category="all" headless />
+  <UninstallDialog ref="uninstallDialog" />
   <SoftwareSettings v-model="settingsOpen" :resource="settingsResource" />
   <AppDialog size="small" v-model="chooseOpen" title="选择实例" width="600px">
     <DataList
@@ -621,17 +607,7 @@ async function importPackage() {
       </el-table-column>
       <el-table-column label="操作">
         <template #default="{ row }">
-          <el-button
-            link
-            type="primary"
-            v-if="row.status !== 'uninstalled'"
-            @click="chooseInstance(row)"
-          >
-            设置
-          </el-button>
-          <el-button link type="danger" @click="removeInstance(row)">
-            {{ row.status === 'uninstalled' ? '清理记录' : '卸载' }}
-          </el-button>
+          <el-button link type="primary" @click="chooseInstance(row)">设置</el-button>
         </template>
       </el-table-column>
     </DataList>

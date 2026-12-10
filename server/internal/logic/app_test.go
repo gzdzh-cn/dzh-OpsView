@@ -2,6 +2,7 @@ package logic
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"opsview/internal/dao"
 	"opsview/internal/model"
@@ -312,5 +313,70 @@ func TestCountryRefreshUsesTaskCenterAndDeduplicates(t *testing.T) {
 	tasks, err := store.Tasks()
 	if err != nil || len(tasks) != 1 || tasks[0].Operation != "system.firewall-admin-region-update" {
 		t.Fatal(tasks, err)
+	}
+}
+
+func TestInstanceUninstallKeepsFailedRecordAndReleasesSuccessfulVersion(t *testing.T) {
+	store, err := dao.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.DB.Close()
+	worker := &testExecutor{fail: true}
+	app := &App{Store: store, Executor: worker}
+	instance := model.Resource{Kind: "instance", Name: "nginx-test", Config: model.Config{
+		"software": "nginx", "version": "1.30.6", "mode": "native", "port": 80,
+	}}
+	if err := store.Create(&instance); err != nil {
+		t.Fatal(err)
+	}
+	dependent := model.Resource{Kind: "schedule", Name: "backup-test", Config: model.Config{"targetId": instance.ID}}
+	if err := store.Create(&dependent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Queue(instance, "uninstall", nil); err == nil || !strings.Contains(err.Error(), dependent.Name) {
+		t.Fatalf("uninstall accepted with a scheduled dependency: %v", err)
+	}
+	if err := store.Delete(dependent.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	failed, err := app.Queue(instance, "uninstall", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Queue(instance, "uninstall", nil); err == nil {
+		t.Fatal("concurrent uninstall accepted")
+	}
+	app.runNext(context.Background())
+	if task, err := store.Task(failed.ID); err != nil || task.State != "failed" {
+		t.Fatalf("failed uninstall receipt: %#v %v", task, err)
+	}
+	if _, err := store.Resource(instance.ID); err != nil {
+		t.Fatalf("failed uninstall removed the instance: %v", err)
+	}
+
+	worker.fail = false
+	successful, err := app.Queue(instance, "uninstall", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := store.ActiveInstallations(context.Background())
+	if err != nil || len(active) != 1 || active[0].ID != successful.ID || active[0].Software != "nginx" {
+		t.Fatalf("queued uninstall missing from lifecycle: %#v %v", active, err)
+	}
+	app.runNext(context.Background())
+	if task, err := store.Task(successful.ID); err != nil || task.State != "succeeded" {
+		t.Fatalf("successful uninstall receipt: %#v %v", task, err)
+	}
+	if _, err := store.Resource(instance.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("successful uninstall left the instance record: %v", err)
+	}
+	if events, err := store.Events(successful.ID, 0); err != nil || len(events) < 2 {
+		t.Fatalf("uninstall logs missing: %#v %v", events, err)
+	}
+	replacement := model.Resource{Kind: "instance", Name: "replacement", Config: model.Config{"software": "caddy", "version": "2.11.9"}}
+	if err := store.Create(&replacement); err != nil {
+		t.Fatalf("web entrance still occupied: %v", err)
 	}
 }

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RefreshButton from '../components/RefreshButton.vue'
+import { confirmAction } from '../lib/confirm'
 import PageTabs from '../components/PageTabs.vue'
 import LoadingContent from '../components/LoadingContent.vue'
 import AppDialog from '../components/AppDialog.vue'
@@ -9,7 +11,7 @@ import { useDockerEngine } from '../composables/dockerEngine'
 import { usePageState } from '../composables/pageState'
 import { usePageQuery } from '../composables/pageQuery'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Box, RefreshRight, Plus } from '@element-plus/icons-vue'
+import { Box, Plus } from '@element-plus/icons-vue'
 import { post, errorText, size } from '../lib/api'
 import { usePanel } from '../stores/panel'
 import Resources from './Resources.vue'
@@ -56,7 +58,7 @@ const content = ref(''),
 async function run(id: string, action: string) {
   try {
     if (!['logs', 'stats'].includes(action))
-      await ElMessageBox.confirm(
+      await confirmAction(
         action === 'remove'
           ? '删除已停止的容器，保留数据卷。受面板管理的应用请使用对应实例或 Compose 页面卸载。确认删除？'
           : `确认${action === 'stop' ? '停止' : action === 'start' ? '启动' : '重启'}此容器？`,
@@ -147,7 +149,7 @@ function canDelete(row: any) {
     <section v-if="!engine || engine.status !== 'ready'" class="surface engine-message">
       <h3>{{ engineOperation || engineError || engine?.reason || '正在检测 Docker 引擎…' }}</h3>
       <p v-if="engine?.status === 'incompatible'">面板支持 API 1.41–1.47，请手动配置兼容引擎。</p>
-      <el-button :loading="engineBusy" @click="inspect">重新检测</el-button>
+      <RefreshButton label="重新检测" :busy="engineBusy" :run="inspect" />
       <el-button v-if="engine?.status === 'not_installed'" type="primary" :disabled="engineLocked" @click="runEngineTask('install')">
         安装 Docker 引擎
       </el-button>
@@ -173,7 +175,7 @@ function canDelete(row: any) {
           >
             {{ tab === 'images' ? '拉取镜像' : '创建' }}
           </el-button>
-          <el-button :icon="RefreshRight" :loading="busy" aria-label="刷新 Docker 列表" title="刷新" @click="load" />
+          <RefreshButton icon-only label="刷新 Docker 列表" :busy="busy" :run="load" />
         </div>
       </div>
       <div v-if="error" class="notice warn" style="margin: 0 20px 20px">{{ error }}</div>

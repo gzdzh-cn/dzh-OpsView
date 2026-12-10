@@ -98,7 +98,7 @@ func (c *Controller) saasCredential(w http.ResponseWriter, r *http.Request) {
 
 func (c *Controller) saasBoundConnection(w http.ResponseWriter, r *http.Request) {
 	service, ok := c.SaaSSettings.(interface {
-		BoundAction(string, string, string, string, saasintegration.BoundConnectionInput) (string, error)
+		BoundAction(string, string, string, string, saasintegration.BoundConnectionInput, saasintegration.EnvironmentAuthorization) (string, error)
 	})
 	if !ok {
 		fail(w, 503, "新版 SaaS 对接未启用")
@@ -106,6 +106,7 @@ func (c *Controller) saasBoundConnection(w http.ResponseWriter, r *http.Request)
 	}
 	var in struct {
 		saasintegration.BoundConnectionInput
+		saasintegration.EnvironmentAuthorization
 		Action       string `json:"action"`
 		ID           string `json:"id"`
 		Request      string `json:"request"`
@@ -120,7 +121,7 @@ func (c *Controller) saasBoundConnection(w http.ResponseWriter, r *http.Request)
 		fail(w, 403, "身份验证失败")
 		return
 	}
-	credential, err := service.BoundAction(in.Action, in.ID, in.Request, in.Confirmation, in.BoundConnectionInput)
+	credential, err := service.BoundAction(in.Action, in.ID, in.Request, in.Confirmation, in.BoundConnectionInput, in.EnvironmentAuthorization)
 	if err != nil {
 		fail(w, 409, err.Error())
 		return

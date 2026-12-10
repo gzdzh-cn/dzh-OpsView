@@ -1,5 +1,7 @@
 package model
 
+const NativeInstallMinFreeBytes = 6 << 30
+
 // Installed also recognizes successful installations made before installedAt
 // was recorded for every software type.
 func (r Resource) Installed() bool {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RefreshButton from '../components/RefreshButton.vue'
 import PageTabs from '../components/PageTabs.vue'
 import ToolbarSearch from '../components/ToolbarSearch.vue'
 
@@ -71,7 +72,7 @@ async function readLogs() {
       <section class="surface" style="margin-bottom: var(--ops-space)">
         <div class="page-toolbar">
           <h3>监听端口</h3>
-          <ToolbarSearch v-model="portSearch" label="搜索监听端口" :loading="busy" @refresh="load" />
+          <ToolbarSearch v-model="portSearch" label="搜索监听端口" :loading="busy" :refresh="load" />
         </div>
         <DataList
           :key="'System-1' + ':' + tab"
@@ -99,7 +100,7 @@ async function readLogs() {
       <section class="surface">
         <div class="page-toolbar">
           <h3>系统服务</h3>
-          <ToolbarSearch v-model="serviceSearch" label="搜索系统服务" :loading="busy" @refresh="load" />
+          <ToolbarSearch v-model="serviceSearch" label="搜索系统服务" :loading="busy" :refresh="load" />
         </div>
         <DataList
           :key="'System-2' + ':' + tab"
@@ -139,7 +140,7 @@ async function readLogs() {
   <section v-if="tab === 'audit'" class="surface">
     <div class="page-toolbar">
       <h3>操作审计</h3>
-      <el-button @click="audit">刷新</el-button>
+      <RefreshButton :busy="auditBusy" :run="audit" />
     </div>
     <el-alert v-if="auditError" :title="auditError" type="error" :closable="false">
       <el-button link @click="audit">重试</el-button>

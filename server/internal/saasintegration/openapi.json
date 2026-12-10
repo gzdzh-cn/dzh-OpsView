@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "OpsView SaaS integration",
-    "version": "1.56.0",
+    "version": "1.57.0",
     "description": "Node inventory, disabled site preparation, scoped resumable intake, managed candidate verification, and opt-in managed HTTPS activation and rollback. Enabled capabilities are reported per machine identity. The loopback fixture is separate. Installed sites can be enabled, disabled or put in maintenance through an independently versioned, opt-in policy workflow. Opt-in online HTTP-01 renewal and certificate import preserve the installed release. Versioned primary-domain changes use only the current published content and require live HTTPS verification. Scoped database endpoints provide verified connection health and versioned note updates. Opt-in source handoff seals portable SQLite state of an already recycled site for one destination; it does not retire the source. Opt-in destination staging admits the signed private snapshot into a durable hold; only the original first activation can consume it. A separately authorized source retirement records the exact destination activation and removes only the sealed source ingress; a fresh observation is required to verify retirement. Target handoff installation requires an explicit keep_disabled request and confirms that neither desktop nor mobile visitors can access the restored site before a separate enable request. Optional v2 cross-node restore transfers a separately authorized dedicated MySQL database and SQLite companion with one destination-bound signature. Source and target require independent configuration and grants."
   },
   "servers": [
@@ -11626,6 +11626,138 @@
           }
         }
       }
+    },
+    "/environment": {
+      "parameters": [
+        {
+          "in": "header",
+          "name": "SaaS-Node-ID",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "inspectSaaSEnvironment",
+        "description": "Checks the current environment for this bound machine identity. Requires node.read and node.environment advertised by discovery.",
+        "responses": {
+          "200": {
+            "description": "Environment status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentStatus"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "412": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "503": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      }
+    },
+    "/environment/{request}": {
+      "parameters": [
+        {
+          "in": "header",
+          "name": "SaaS-Node-ID",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        },
+        {
+          "in": "path",
+          "name": "request",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "readSaaSEnvironmentRequest",
+        "description": "Reads the original receipt scoped to the current binding and machine identity.",
+        "responses": {
+          "200": {
+            "description": "Original request receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentReceipt"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "404": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "412": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "503": {
+            "$ref": "#/components/responses/Failure"
+          }
+        }
+      },
+      "put": {
+        "operationId": "submitSaaSEnvironmentRequest",
+        "description": "Requires separate environment setup authorization. Reusing the original request ID with the same payload returns the stored receipt.",
+        "responses": {
+          "202": {
+            "description": "Original request receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "403": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "409": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "412": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "422": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "503": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnvironmentInput"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -11974,6 +12106,14 @@
               "null"
             ],
             "minimum": 0
+          },
+          "pairing_binding": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "environment_required": {
+            "type": "boolean",
+            "description": "New-site placement requires a live environment check and the verified MySQL default."
           }
         }
       },
@@ -19060,6 +19200,195 @@
             ]
           }
         }
+      },
+      "EnvironmentCheck": {
+        "type": "object",
+        "required": [
+          "item",
+          "state"
+        ],
+        "properties": {
+          "item": {
+            "type": "string",
+            "enum": [
+              "web",
+              "mysql",
+              "ssl",
+              "ingress",
+              "deployment"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "pending",
+              "blocked",
+              "error"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      },
+      "EnvironmentOption": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "EnvironmentReceipt": {
+        "type": "object",
+        "required": [
+          "request_id",
+          "state",
+          "phase"
+        ],
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "failed",
+              "succeeded"
+            ]
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "web",
+              "mysql",
+              "ssl",
+              "verify"
+            ]
+          },
+          "code": {
+            "type": "string"
+          }
+        }
+      },
+      "EnvironmentStatus": {
+        "type": "object",
+        "required": [
+          "node_id",
+          "binding",
+          "allowed",
+          "ready",
+          "checks",
+          "has_email",
+          "terms_accepted"
+        ],
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "binding": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "allowed": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EnvironmentCheck"
+            }
+          },
+          "web_server": {
+            "type": "string",
+            "enum": [
+              "nginx",
+              "caddy"
+            ]
+          },
+          "web_options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EnvironmentOption"
+            }
+          },
+          "mysql_instance_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "mysql_options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EnvironmentOption"
+            }
+          },
+          "mysql_installable": {
+            "type": "boolean"
+          },
+          "has_email": {
+            "type": "boolean"
+          },
+          "terms_accepted": {
+            "type": "boolean"
+          },
+          "receipt": {
+            "$ref": "#/components/schemas/EnvironmentReceipt"
+          }
+        }
+      },
+      "EnvironmentInput": {
+        "type": "object",
+        "required": [],
+        "properties": {
+          "web_server": {
+            "type": "string",
+            "enum": [
+              "",
+              "nginx",
+              "caddy"
+            ]
+          },
+          "mysql_instance_id": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "const": ""
+              }
+            ]
+          },
+          "email": {
+            "type": "string",
+            "maxLength": 254
+          },
+          "accept_terms": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       }
     }
   }

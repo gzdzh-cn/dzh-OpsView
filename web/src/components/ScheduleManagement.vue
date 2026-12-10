@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmAction } from '../lib/confirm'
 import ToolbarSearch from './ToolbarSearch.vue'
 
 import { computed, ref } from 'vue'
@@ -20,7 +21,7 @@ const { data, busy: reading, error, load, hasData } = usePageQuery<Config>('/sch
 const category = usePageState('schedule-category', 'all')
 const categoryOpen=ref(false),categoryNames=ref<string[]>([]),newCategory=ref('')
 async function manageCategories(){try{categoryNames.value=await api('/schedule-categories');categoryOpen.value=true}catch(e){ElMessage.error(errorText(e))}}
-async function categoryAction(old='',remove=false){try{let name=newCategory.value;if(old&&!remove){name=(await ElMessageBox.prompt('输入新的分类名称','修改分类',{inputValue:old,confirmButtonText:'保存',cancelButtonText:'取消'})).value};if(remove)await ElMessageBox.confirm('删除分类后，任务移入默认分类，任务内容保持。','删除分类',{confirmButtonText:'删除',cancelButtonText:'取消'});await post('/schedule-categories',{old,name,remove});newCategory.value='';categoryNames.value=await api('/schedule-categories');await reload()}catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(errorText(e))}}
+async function categoryAction(old='',remove=false){try{let name=newCategory.value;if(old&&!remove){name=(await ElMessageBox.prompt('输入新的分类名称','修改分类',{inputValue:old,confirmButtonText:'保存',cancelButtonText:'取消'})).value};if(remove)await confirmAction('删除分类后，任务移入默认分类，任务内容保持。','删除分类',{confirmButtonText:'删除',cancelButtonText:'取消'});await post('/schedule-categories',{old,name,remove});newCategory.value='';categoryNames.value=await api('/schedule-categories');await reload()}catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(errorText(e))}}
 const categories = computed(() => [
   ...new Set<string>(data.value.rows.map((r: Config) => r.resource.config.category || '默认分类')),
 ])
@@ -112,7 +113,7 @@ async function toggle(row: Config) {
 }
 async function remove(row: Config) {
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       `删除计划 ${row.resource.name}？已执行的备份保留；运行中的任务请先停止。`,
       '删除计划',
       { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
@@ -224,7 +225,7 @@ async function batch(command: string) {
     return
   }
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       '对明确勾选的 ' +
         selected.value.length +
         ' 条计划执行' +
@@ -313,7 +314,7 @@ function more(command: string) {
       <span class="form-help" :title="data.serverTime">
         服务器时区：{{ data.timezone || '—' }} {{ data.zone }}
       </span>
-      <ToolbarSearch v-model="search" label="搜索计划任务" placeholder="搜索任务、分类或目标" :loading="reading" @refresh="load(true)" />
+      <ToolbarSearch v-model="search" label="搜索计划任务" placeholder="搜索任务、分类或目标" :loading="reading" :refresh="() => load(true)" />
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false">
       <el-button link @click="load(true)">重试</el-button>

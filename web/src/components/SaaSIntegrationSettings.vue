@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import RefreshButton from './RefreshButton.vue'
+import { confirmAction } from '../lib/confirm'
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { api, errorText, post, put } from '../lib/api'
 import AppDialog from './AppDialog.vue'
 import LoadingContent from './LoadingContent.vue'
@@ -48,7 +50,7 @@ async function saveTerms() {
   termsError.value = ''
   const accepted = !termsAccepted.value
   try {
-    await ElMessageBox.confirm(
+    await confirmAction(
       accepted
         ? '同意 Let’s Encrypt 订户协议，并允许受管 SaaS 站点自动申请及续期证书？'
         : '撤销后，受管 SaaS 站点的后续自动申请和续期将暂停，现有证书继续使用。确认撤销？',
@@ -107,7 +109,7 @@ async function copy(){
       <el-alert v-if="state.previous_listen" type="info" :closable="false" show-icon title="入口切换待核对">
         <p>旧入口：{{state.previous_endpoint}}（{{state.previous_listen}}，{{state.previous_listening?'监听中':'未监听'}}）</p>
         <p>新入口：{{state.endpoint}}（{{state.listening?'监听中':'未监听'}}）。请在 SaaS 部署管理中核验新入口，完成后刷新。</p>
-        <el-button @click="load(false)">刷新状态</el-button>
+        <RefreshButton label="刷新状态" :run="() => load(false)" />
         <el-button type="warning" :disabled="!state.listening||!!state.endpoint_pending?.length" @click="show('retire')">关闭旧监听</el-button>
       </el-alert>
       <el-form label-position="top" :disabled="busy" @submit.prevent="show('save')">

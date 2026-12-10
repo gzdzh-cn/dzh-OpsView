@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net"
@@ -16,20 +17,22 @@ import (
 )
 
 type saasSettings struct {
-	mu           sync.Mutex
-	app          *logic.App
-	enrollment   *saasintegration.Enrollment
-	original     saasintegration.Config
-	data         string
-	panelPort    string
-	legacy       bool
-	listener     *saasintegration.Listener
-	initial      string
-	extra        map[string]net.Listener
-	stop         func()
-	boundMode    bool
-	boundIngress []netip.Addr
-	boundSockets map[string]net.Listener
+	mu              sync.Mutex
+	app             *logic.App
+	enrollment      *saasintegration.Enrollment
+	original        saasintegration.Config
+	data            string
+	panelPort       string
+	legacy          bool
+	listener        *saasintegration.Listener
+	initial         string
+	extra           map[string]net.Listener
+	stop            func()
+	boundMode       bool
+	boundIngress    []netip.Addr
+	boundSockets    map[string]net.Listener
+	environment     *logic.SaaSEnvironment
+	environmentStop func()
 }
 
 func openSaaSSettings(app *logic.App, legacy, data, panelAddress string) (*saasSettings, error) {
@@ -60,6 +63,9 @@ func openSaaSSettings(app *logic.App, legacy, data, panelAddress string) (*saasS
 			return nil, err
 		}
 	}
+	if out.boundMode {
+		out.environment = &logic.SaaSEnvironment{App: app, Enrollment: e, Data: data}
+	}
 	state, err := e.View()
 	if err != nil {
 		return nil, err
@@ -78,6 +84,11 @@ func openSaaSSettings(app *logic.App, legacy, data, panelAddress string) (*saasS
 		}
 	}
 	if out.boundMode {
+		app.SetSaaSEnvironment(out.environment)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); out.environment.Run(ctx) }()
+		out.environmentStop = func() { cancel(); <-done }
 		if err := out.restoreBoundListeners(); err != nil {
 			log.Printf("SaaS 对接恢复监听失败: %v", err)
 		}
@@ -112,7 +123,7 @@ func (m *saasSettings) start(state saasintegration.EnrollmentSettings) error {
 	if err != nil {
 		return err
 	}
-	if m.boundMode && len(m.boundIngress) != 0 {
+	if m.boundMode {
 		cfg = m.boundRuntime(cfg)
 	}
 	cfg.Address = state.Listen
@@ -355,6 +366,9 @@ func (m *saasSettings) Retire(version uint64) (saasintegration.EnrollmentView, e
 	return m.view()
 }
 func (m *saasSettings) Close() {
+	if m.environmentStop != nil {
+		m.environmentStop()
+	}
 	if m.stop != nil {
 		m.stop()
 	}
