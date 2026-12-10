@@ -220,8 +220,11 @@ func (e *SaaSEnvironment) EnvironmentRequest(ctx context.Context, id saasintegra
 	if err != nil {
 		return receipt, err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	// Receipt polling reads the stored snapshot while the worker probes instances.
+	if in != nil {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+	}
 	job := environmentJob{EnvironmentReceipt: saasintegration.EnvironmentReceipt{Request: request, State: "queued", Phase: "web"}, Identity: id}
 	var existing environmentJob
 	err = e.App.Store.Setting(job.key(), &existing)
