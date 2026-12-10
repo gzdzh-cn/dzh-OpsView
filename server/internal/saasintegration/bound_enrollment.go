@@ -43,6 +43,7 @@ type BoundConnectionView struct {
 	ID          string           `json:"id"`
 	State       string           `json:"state"`
 	Fingerprint string           `json:"fingerprint,omitempty"`
+	Principal   string           `json:"principal,omitempty"`
 	Expires     int64            `json:"expires,omitempty"`
 	Candidates  []BoundCandidate `json:"candidates,omitempty"`
 	Listening   bool             `json:"listening"`
@@ -96,7 +97,7 @@ func (e *Enrollment) BoundConnections() ([]BoundConnectionView, error) {
 		case c.Revoked:
 			row.State = "revoked"
 		case c.Fingerprint != "":
-			row.State = "bound"
+			row.State, row.Principal = "bound", c.Principal
 		case now >= c.Expires:
 			row.State = "expired"
 		case len(c.Claims) > 0:
@@ -255,8 +256,8 @@ func (e *Enrollment) ConfirmBoundEnvironment(id, request, code string, environme
 		grant = original
 		grant.Binding = id
 	}
-	if environment.Enabled && environment.MySQL != "" && !slices.Contains(grant.Scopes, "site.provision") {
-		return errors.New("原机器身份未获建站权限，不能授权专属 MySQL")
+	if environment.MySQL != "" {
+		return ErrEnvironmentBlocked
 	}
 	c.Fingerprint, c.Request, c.CSRHash = claim.Fingerprint, request, digest([]byte(claim.CSR))
 	cert, fp, err := e.sign(claim.CSR, c.Principal, time.Now())
@@ -265,13 +266,7 @@ func (e *Enrollment) ConfirmBoundEnvironment(id, request, code string, environme
 	}
 	c.Certificate, c.Claims = cert, nil
 	c.Environment = environment.Enabled
-	if c.Environment {
-		c.EnvironmentMySQL = environment.MySQL
-	}
 	p.Clients[fp] = grant
-	if c.Environment {
-		allowBoundMySQL(&p, c, environment.MySQL)
-	}
 	p.Enrollment.Identities[c.Principal] = true
 	p.Enrollment.Connections[id] = c
 	return e.save(p)
@@ -301,17 +296,11 @@ func (e *Enrollment) AuthorizeBoundEnvironment(id string, environment Environmen
 	if !e.boundPairing || c.Revoked || c.Fingerprint == "" {
 		return ErrEnvironmentDenied
 	}
+	if environment.MySQL != "" {
+		return ErrEnvironmentBlocked
+	}
 	c.Environment = environment.Enabled
-	if c.Environment && environment.MySQL != "" {
-		if !boundCanProvision(p, c) {
-			return errors.New("该机器身份未获建站权限，不能授权专属 MySQL")
-		}
-		c.EnvironmentMySQL = environment.MySQL
-	}
 	p.Enrollment.Connections[id] = c
-	if c.Environment {
-		allowBoundMySQL(&p, c, environment.MySQL)
-	}
 	return e.save(p)
 }
 

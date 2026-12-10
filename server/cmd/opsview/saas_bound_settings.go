@@ -171,13 +171,6 @@ func (m *saasSettings) BoundAction(action, id, request, confirmation string, in 
 	if !m.boundMode {
 		return "", errors.New("新版 SaaS 对接未启用")
 	}
-	if (action == "authorize-environment" || action == "confirm") && environment.Enabled && environment.MySQL != "" {
-		instance, err := m.app.Store.Resource(environment.MySQL)
-		if err != nil || instance.Kind != "instance" || instance.Config.String("software") != "mysql" ||
-			instance.Config.String("mode") != "native" || !instance.Installed() {
-			return "", errors.New("请选择已安装的原生 MySQL 实例")
-		}
-	}
 	switch action {
 	case "confirm":
 		return "", m.enrollment.ConfirmBoundEnvironment(id, request, confirmation, environment)

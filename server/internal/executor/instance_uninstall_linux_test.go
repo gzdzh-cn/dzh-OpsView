@@ -38,7 +38,12 @@ func TestLinuxInstanceUninstallPreservesData(t *testing.T) {
 	if err := store.Create(&instance); err != nil {
 		t.Fatal(err)
 	}
-	root := t.TempDir()
+	// GitHub's systemd container can give the service a separate /tmp mount.
+	root, err := os.MkdirTemp("/var/lib", "opsview-uninstall-smoke-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	vault, err := security.OpenVault(filepath.Join(root, "executor.key"))
 	if err != nil {
 		t.Fatal(err)

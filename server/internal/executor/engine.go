@@ -260,8 +260,10 @@ func (e *Engine) Execute(ctx context.Context, op model.Operation, log func(strin
 		return e.saasNginxPreflight(ctx, op.Resource, op.Params.String("domain"), op.Params.Bool("requireNativeHTTPS"))
 	case op.Name == "instance.saas-nginx-runtime" || op.Name == "instance.saas-web-server-runtime":
 		return e.saasWebServerRuntime(ctx, op.Resource)
+	case op.Name == "system.saas-public-relay":
+		return e.saasPlatformRelayPreflight(ctx, op)
 	case op.Name == "system.saas-environment":
-		return e.saasEnvironmentProbe(ctx, op.Resource, op.Params)
+		return e.saasEnvironmentProbe(ctx, op.Resource)
 	case op.Name == "instance.saas-mysql-preflight" || op.Name == "instance.saas-mysql-environment":
 		return e.saasMySQLPreflight(ctx, op)
 	case op.Name == "site.saas-prepare-observe":

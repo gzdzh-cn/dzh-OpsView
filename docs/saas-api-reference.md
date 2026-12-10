@@ -2,7 +2,7 @@
 
 本文面向 **SaaS 后端和子服务器运维人员**。覆盖 SaaS 专用机器 API；浏览器面板、网站访客接口及 SaaS 自身接口不在此列。
 
-- **契约版本：** OpenAPI `1.57.0`，机器可读契约含 132 条路径、178 个 HTTP 操作。
+- **契约版本：** OpenAPI `1.58.0`，机器可读契约含 132 条路径、178 个 HTTP 操作。
 - **API 前缀：** `/api/v1/integrations/saas`。接口表中的路径均相对此前缀。
 - **机器可读契约：** [openapi.json](../server/internal/saasintegration/openapi.json)。字段类型、长度、枚举、完整响应和各接口的错误状态以该文件和目标节点实际提供的契约为准。
 - **节点配置与核对：** [运维接入说明](saas-integration.md)。接口列入契约不代表已在任意节点启用或已接入 SaaS 发布队列。

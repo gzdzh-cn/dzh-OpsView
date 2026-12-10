@@ -14,7 +14,7 @@ import (
 
 var listenerPID = regexp.MustCompile(`pid=([1-9][0-9]*)`)
 
-func (e *Engine) saasEnvironmentProbe(ctx context.Context, ref model.Resource, params model.Config) (model.Config, error) {
+func (e *Engine) saasEnvironmentProbe(ctx context.Context, ref model.Resource) (model.Config, error) {
 	if runtime.GOOS != "linux" {
 		return model.Config{"runtime": false}, nil
 	}
@@ -29,15 +29,8 @@ func (e *Engine) saasEnvironmentProbe(ctx context.Context, ref model.Resource, p
 			unit = serviceName(inst)
 		}
 	}
-	for _, port := range []int{80, 443, 3306} {
-		if port == 3306 && !params.Bool("checkMySQLPort") {
-			continue
-		}
-		owner := unit
-		if port == 3306 {
-			owner = ""
-		}
-		state, err := saasEnvironmentPort(ctx, port, owner)
+	for _, port := range []int{80, 443} {
+		state, err := saasEnvironmentPort(ctx, port, unit)
 		if err != nil {
 			return nil, err
 		}

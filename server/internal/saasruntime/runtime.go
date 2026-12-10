@@ -32,6 +32,7 @@ type Runtime struct {
 	policy             AccessPolicy
 	hosts              map[string]bool
 	forms              *Forms
+	platform           *platformPublic
 	counters           *Counters
 	search             *Search
 	static             http.Handler
@@ -122,6 +123,12 @@ func (s *Runtime) Serve(w http.ResponseWriter, r *http.Request, clientIP string)
 	}
 	if isRead && s.search != nil {
 		device := requestDevice(r)
+		if s.platform != nil {
+			if catalog, _ := s.search.lookup(r.URL); catalog != nil {
+				s.platform.serve(w, r, clientIP)
+				return
+			}
+		}
 		if s.search.serve(w, r, device, clientIP) {
 			return
 		}
@@ -138,10 +145,18 @@ func (s *Runtime) Serve(w http.ResponseWriter, r *http.Request, clientIP string)
 			writeForm(w, 403, "FORM_WITHDRAWN", "表单暂不可用", nil)
 			return
 		}
+		if s.platform != nil {
+			s.platform.serve(w, r, clientIP)
+			return
+		}
 		s.forms.Serve(w, r, clientIP)
 	case isCounter:
 		if s.counters == nil {
 			http.NotFound(w, r)
+			return
+		}
+		if s.platform != nil && isRead {
+			s.platform.serve(w, r, clientIP)
 			return
 		}
 		s.counters.serve(w, r)

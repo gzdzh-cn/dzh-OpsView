@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "OpsView SaaS integration",
-    "version": "1.57.0",
+    "version": "1.58.0",
     "description": "Node inventory, disabled site preparation, scoped resumable intake, managed candidate verification, and opt-in managed HTTPS activation and rollback. Enabled capabilities are reported per machine identity. The loopback fixture is separate. Installed sites can be enabled, disabled or put in maintenance through an independently versioned, opt-in policy workflow. Opt-in online HTTP-01 renewal and certificate import preserve the installed release. Versioned primary-domain changes use only the current published content and require live HTTPS verification. Scoped database endpoints provide verified connection health and versioned note updates. Opt-in source handoff seals portable SQLite state of an already recycled site for one destination; it does not retire the source. Opt-in destination staging admits the signed private snapshot into a durable hold; only the original first activation can consume it. A separately authorized source retirement records the exact destination activation and removes only the sealed source ingress; a fresh observation is required to verify retirement. Target handoff installation requires an explicit keep_disabled request and confirms that neither desktop nor mobile visitors can access the restored site before a separate enable request. Optional v2 cross-node restore transfers a separately authorized dedicated MySQL database and SQLite companion with one destination-bound signature. Source and target require independent configuration and grants."
   },
   "servers": [
@@ -11641,7 +11641,7 @@
       ],
       "get": {
         "operationId": "inspectSaaSEnvironment",
-        "description": "Checks the current environment for this bound machine identity. Requires node.read and node.environment advertised by discovery.",
+        "description": "Checks the current environment for this bound machine identity. Requires node.read and node.environment.static advertised by discovery.",
         "responses": {
           "200": {
             "description": "Environment status",
@@ -13467,6 +13467,10 @@
           "restore_mysql": {
             "$ref": "#/components/schemas/MySQLHandoffPreparation",
             "description": "Prepare an empty reserved database for a MySQL handoff; requires the target option and site.handoff.mysql.prepare. Message tables are restored from the signed archive."
+          },
+          "platform_public": {
+            "type": "boolean",
+            "description": "Platform-hosted dynamic data for a new static deployment. Requires a bound identity, environment preflight and an authenticated site relay. Cannot be combined with a node MySQL instance or message store."
           }
         },
         "dependentRequired": {
@@ -19253,7 +19257,10 @@
           },
           "install_method": {
             "type": "string",
-            "enum": ["binary", "source"],
+            "enum": [
+              "binary",
+              "source"
+            ],
             "description": "Install method for a new web server option."
           }
         }
@@ -19338,19 +19345,6 @@
               "$ref": "#/components/schemas/EnvironmentOption"
             }
           },
-          "mysql_instance_id": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{32}$"
-          },
-          "mysql_options": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/EnvironmentOption"
-            }
-          },
-          "mysql_installable": {
-            "type": "boolean"
-          },
           "has_email": {
             "type": "boolean"
           },
@@ -19372,17 +19366,6 @@
               "",
               "nginx",
               "caddy"
-            ]
-          },
-          "mysql_instance_id": {
-            "oneOf": [
-              {
-                "type": "string",
-                "pattern": "^[a-f0-9]{32}$"
-              },
-              {
-                "const": ""
-              }
             ]
           },
           "email": {

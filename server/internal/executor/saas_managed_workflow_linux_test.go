@@ -401,7 +401,7 @@ func TestSaaSManagedWorkflowSystemd(t *testing.T) {
 	}
 
 	if fixtureNode == "" && !publicFixture {
-		env, err := e.saasEnvironmentProbe(ctx, inst, model.Config{"checkMySQLPort": mysql.ID != ""})
+		env, err := e.saasEnvironmentProbe(ctx, inst)
 		wantPort := "occupied" // The Nginx fixture runs outside a managed systemd unit.
 		if inst.Config.String("software") == "caddy" {
 			wantPort = "managed"

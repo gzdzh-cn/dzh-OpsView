@@ -13,12 +13,13 @@ import (
 // Definition is the credential-free dynamic portion of one sealed release.
 // Site operations and access policy are registered separately by the node.
 type Definition struct {
-	Schema   int                       `json:"schema"`
-	Site     string                    `json:"site_id"`
-	Release  string                    `json:"release_id"`
-	Forms    map[string]FormDefinition `json:"forms,omitempty"`
-	Counters map[string]CounterBinding `json:"counters,omitempty"`
-	Search   *SearchDefinition         `json:"search,omitempty"`
+	PlatformPublic bool                      `json:"platform_public,omitempty"`
+	Schema         int                       `json:"schema"`
+	Site           string                    `json:"site_id"`
+	Release        string                    `json:"release_id"`
+	Forms          map[string]FormDefinition `json:"forms,omitempty"`
+	Counters       map[string]CounterBinding `json:"counters,omitempty"`
+	Search         *SearchDefinition         `json:"search,omitempty"`
 }
 
 type CounterBinding struct {

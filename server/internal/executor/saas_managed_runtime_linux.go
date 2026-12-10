@@ -56,6 +56,16 @@ func (s saasService) config(binary string) ([]byte, error) {
 		families, flag = "AF_UNIX AF_INET AF_INET6", " --mysql-messages-config "+s.MessageCredential
 		extra = "IPAddressDeny=any\nIPAddressAllow=localhost\n"
 	}
+	platform, err := s.platformPublic()
+	if err != nil {
+		return nil, err
+	}
+	if platform {
+		if s.MessageCredential != "" {
+			return nil, errors.New("platform site cannot use a local MySQL message store")
+		}
+		families = "AF_UNIX AF_INET AF_INET6"
+	}
 	return fmt.Appendf(nil, `[Unit]
 Description=OpsView managed website %s
 After=local-fs.target
@@ -84,6 +94,38 @@ RestrictAddressFamilies=%s
 [Install]
 WantedBy=multi-user.target
 `, s.Resource, s.UID, s.GID, binary, s.Directory, s.Manifest, s.SockDir, s.NginxGID, flag, families, extra, s.Directory, s.SockDir), nil
+}
+
+// The executor-owned registration binds the mode to the installed bytes,
+// including when an old unit is later stopped, rolled back or reclaimed.
+func (s saasService) platformPublic() (bool, error) {
+	root, err := os.OpenRoot(s.Directory)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	var registration saasruntime.LocalRegistration
+	err = saasLoad(root, "registrations/"+s.Manifest+".json", &registration)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	raw, err := saasRead(root, "versions/"+s.Manifest+"/runtime.json", 8<<20)
+	if err != nil || saasHash(raw) != registration.Definition {
+		return false, errors.New("managed site runtime definition did not match its registration")
+	}
+	var mode struct {
+		PlatformPublic bool `json:"platform_public"`
+	}
+	if err := json.Unmarshal(raw, &mode); err != nil {
+		return false, err
+	}
+	return mode.PlatformPublic, nil
 }
 
 func saasSafeAbs(p string) bool {

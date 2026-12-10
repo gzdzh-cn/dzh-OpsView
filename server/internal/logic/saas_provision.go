@@ -85,6 +85,20 @@ func (b *SaaSProvision) Check(ctx context.Context, key saasintegration.Provision
 	if instance == "" || revision <= 0 {
 		return out, errors.New("local preflight did not bind an ingress revision")
 	}
+	if in.PlatformPublic {
+		if b.Executor == nil {
+			out.Blocker = "PLATFORM_RELAY_NOT_READY"
+			return out, nil
+		}
+		reply, probeErr := b.Executor.Execute(ctx, model.Operation{
+			Name:   "system.saas-public-relay",
+			Params: model.Config{"saasNode": key.Node, "saasPrincipal": key.Principal, "saasSite": key.Site},
+		}, func(string) {})
+		if probeErr != nil || reply.String("blocker") != "" {
+			out.Blocker = "PLATFORM_RELAY_NOT_READY"
+			return out, nil
+		}
+	}
 	mysqlRevision, blocker, err := b.checkProvisionMySQL(ctx, key.Site, in)
 	out.Blocker = blocker
 	if err != nil || blocker != "" {

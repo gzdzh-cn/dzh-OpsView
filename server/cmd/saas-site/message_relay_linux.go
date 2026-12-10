@@ -29,20 +29,10 @@ func runMessageRelay(directory string, localCredentials bool, open saasruntime.M
 	defer stop()
 	credentials := os.Getenv("CREDENTIALS_DIRECTORY")
 	if localCredentials {
-		const base = "/etc/opsview/saas-relays"
-		resource := filepath.Base(directory)
-		if !regexp.MustCompile(`^[a-f0-9]{32}$`).MatchString(resource) {
-			return errors.New("站点留言同步凭据目录无效")
-		}
-		credentials = filepath.Join(base, resource)
-		for _, parent := range []string{"/etc", "/etc/opsview", base, credentials} {
-			st, err := os.Lstat(parent)
-			if err != nil || !st.IsDir() || st.Sys().(*syscall.Stat_t).Uid != 0 || st.Mode().Perm()&0022 != 0 {
-				return errors.New("站点留言同步凭据目录未受保护")
-			}
-			if parent == credentials && (st.Mode().Perm() != 0750 || st.Sys().(*syscall.Stat_t).Gid != uint32(os.Getegid())) {
-				return errors.New("站点留言同步凭据目录权限无效")
-			}
+		var err error
+		credentials, err = localRelayDirectory(directory)
+		if err != nil {
+			return err
 		}
 	}
 	cfg, err := readRelayCredentials(credentials, localCredentials)
@@ -81,6 +71,25 @@ func runMessageRelay(directory string, localCredentials bool, open saasruntime.M
 			timer.Reset(interval)
 		}
 	}
+}
+
+func localRelayDirectory(directory string) (string, error) {
+	const base = "/etc/opsview/saas-relays"
+	resource := filepath.Base(directory)
+	if !regexp.MustCompile(`^[a-f0-9]{32}$`).MatchString(resource) {
+		return "", errors.New("站点留言同步凭据目录无效")
+	}
+	credentials := filepath.Join(base, resource)
+	for _, parent := range []string{"/etc", "/etc/opsview", base, credentials} {
+		st, err := os.Lstat(parent)
+		if err != nil || !st.IsDir() || st.Sys().(*syscall.Stat_t).Uid != 0 || st.Mode().Perm()&0022 != 0 {
+			return "", errors.New("站点留言同步凭据目录未受保护")
+		}
+		if parent == credentials && (st.Mode().Perm() != 0750 || st.Sys().(*syscall.Stat_t).Gid != uint32(os.Getegid())) {
+			return "", errors.New("站点留言同步凭据目录权限无效")
+		}
+	}
+	return credentials, nil
 }
 
 func readRelayCredentials(directory string, local bool) (saasruntime.MessageRelayConfig, error) {

@@ -412,6 +412,14 @@ func (e *Engine) installTargetDomainRuntime(ctx context.Context, key api.Activat
 	if err != nil {
 		return nil, fmt.Errorf("install restored site state: %w", err)
 	}
+	if definition.PlatformPublic {
+		if q.IsMySQL() {
+			return nil, errSaaSConflict
+		}
+		if err := ensureSaaSPlatformRelay(ctx, plan.Active.Owner, service.GID); err != nil {
+			return nil, err
+		}
+	}
 	if err := service.start(ctx, definition, registry.Registry.Primary); err != nil {
 		return nil, fmt.Errorf("start disabled site runtime: %w", err)
 	}

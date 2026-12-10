@@ -5,7 +5,6 @@ import { ElMessage } from 'element-plus'
 import { api, errorText, post } from '../lib/api'
 import AppDialog from './AppDialog.vue'
 import DataList from './DataList.vue'
-import { usePanel } from '../stores/panel'
 
 type Candidate = { request: string; code: string; fingerprint: string }
 type Connection = {
@@ -16,6 +15,7 @@ type Connection = {
   ingress_addresses?: string[]
   state: 'waiting' | 'pending' | 'expired' | 'bound' | 'revoked'
   fingerprint?: string
+  principal?: string
   environment_allowed?: boolean
   listening: boolean
   adopt_principal?: string
@@ -47,13 +47,7 @@ const sources = ref('')
 const endpoint = ref('')
 const ingress = ref('')
 const adoptPrincipal = ref('')
-const panel = usePanel()
 const environmentAllowed = ref(false)
-const environmentMySQL = ref('')
-const mysqlInstances = computed(() => panel.resources.filter(item =>
-  item.kind === 'instance' && item.config.software === 'mysql' && item.config.mode === 'native' &&
-  !item.config.installationIncomplete && ['ready', 'running', 'stopped'].includes(item.status),
-))
 const suggestedPort = ref(19447)
 const advanced = ref(false)
 const defaultEndpoint = computed(() => 'https://' + window.location.hostname + ':' + port.value)
@@ -103,8 +97,6 @@ function show(kind: Action, item?: Connection, candidate?: Candidate) {
   password.value = ''
   code.value = ''
   environmentAllowed.value = kind === 'authorize-environment' || !!item?.environment_allowed
-  environmentMySQL.value = ''
-  if (kind === 'confirm' || kind === 'authorize-environment') void panel.refresh(['resources'])
   if (kind === 'add') {
     const occupied = new Set(rows.value.map((item) => Number(item.listen.split(':').at(-1))))
     let available = suggestedPort.value
@@ -135,7 +127,6 @@ async function submit() {
       password: password.value,
       code: code.value,
       environment_allowed: environmentAllowed.value,
-      environment_mysql: environmentAllowed.value ? environmentMySQL.value : undefined,
       ...(action.value === 'add' ? {
         listen: (host.includes(':') ? '[' + host + ']' : host) + ':' + port.value,
         endpoint: address.value,
@@ -231,6 +222,7 @@ async function copy() {
         </template>
       </template>
       <template v-if="action === 'update-ingress'">
+        <el-form-item v-if="row?.principal" label="机器身份 ID"><el-input :model-value="row.principal" readonly /></el-form-item>
         <p class="form-help">网站入口 IP 由本节点所有 SaaS 对接共用。保存将短暂重启机器监听。</p>
         <el-form-item label="网站入口 IP" required>
           <el-input v-model="ingress" type="textarea" :rows="3" placeholder="每行填写一个公网 IP" />
@@ -239,13 +231,7 @@ async function copy() {
       <p v-if="claim">请确认 SaaS 正在显示校验码 <strong>{{ claim.code }}</strong>。</p>
       <template v-if="action === 'confirm' || action === 'authorize-environment'">
         <el-checkbox v-model="environmentAllowed">允许此 SaaS 一键配置环境</el-checkbox>
-        <p class="form-help">允许安装或启动网站入口及 MySQL，补全证书申请设置。</p>
-        <el-form-item v-if="environmentAllowed && mysqlInstances.length" label="授权复用的 MySQL">
-          <el-select v-model="environmentMySQL" clearable placeholder="选择实例（可留空）">
-            <el-option v-for="item in mysqlInstances" :key="item.id" :label="item.name" :value="item.id" />
-          </el-select>
-          <p class="form-help">获准的 SaaS 仅能在该实例上管理归属自己的站点库。</p>
-        </el-form-item>
+        <p class="form-help">允许安装或启动网站入口，补全证书申请设置。</p>
       </template>
       <p v-if="action === 'revoke'">撤销后，该 SaaS 将失去管理连接。已部署的网站继续运行。</p>
       <el-form-item label="管理员密码" required><el-input v-model="password" type="password" autocomplete="current-password" /></el-form-item>

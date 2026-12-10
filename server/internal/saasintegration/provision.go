@@ -47,6 +47,7 @@ func (r MySQLHandoffPreparation) Valid(messages bool) bool {
 }
 
 type ProvisionSpec struct {
+	PlatformPublic bool                     `json:"platform_public,omitempty"`
 	Domain         string                   `json:"domain"`
 	Name           string                   `json:"name"`
 	Bytes          int64                    `json:"estimated_bytes"`
@@ -109,6 +110,7 @@ func validProvisionSpec(in ProvisionSpec) bool {
 		strings.TrimSpace(in.Name) == in.Name && strings.IndexFunc(in.Name, unicode.IsControl) < 0 &&
 		in.Bytes > 0 && in.Bytes <= maxPackageBytes && (in.MySQL == "" || idPattern.MatchString(in.MySQL)) &&
 		(in.MessageStorage == "" || in.MessageStorage == "mysql" && idPattern.MatchString(in.MySQL)) &&
+		(!in.PlatformPublic || in.MySQL == "" && in.MessageStorage == "" && in.RestoreMySQL == nil) &&
 		(in.RestoreMySQL == nil || idPattern.MatchString(in.MySQL) && in.RestoreMySQL.Valid(in.MessageStorage == "mysql"))
 }
 
@@ -200,6 +202,7 @@ func serveProvision(cfg Config, node string, w http.ResponseWriter, r *http.Requ
 		now := p.Clients[grant.Fingerprint]
 		return now.Principal == key.Principal && provisionAllowed(p, now, site, in) &&
 			(!abandon || slices.Contains(now.Scopes, ProvisionAbandonScope)) &&
+			(in == nil || !in.PlatformPublic || now.ProvisionAutoEnroll && now.Binding != "" && cfg.Environment != nil) &&
 			(in == nil || in.MessageStorage != "mysql" || cfg.EnableMySQLMessages) &&
 			(in == nil || in.RestoreMySQL == nil || cfg.EnableSiteMySQLTargetHandoff) &&
 			(!deployment || deploymentPreflightAllowed(cfg, now))
@@ -260,7 +263,11 @@ func serveProvision(cfg Config, node string, w http.ResponseWriter, r *http.Requ
 				provisionError(w, ErrProvisionBusy)
 				return
 			}
-			if in.RestoreMySQL == nil && client.ProvisionAutoEnroll && client.Binding != "" && cfg.Environment != nil {
+			if in.PlatformPublic {
+				if !deployment || !client.ProvisionAutoEnroll || client.Binding == "" || cfg.Environment == nil {
+					writeReleaseError(w, errRevoked)
+					return
+				}
 				id, ok := cfg.Enrollment.environmentIdentity(client)
 				if !ok {
 					writeReleaseError(w, errRevoked)
@@ -277,8 +284,6 @@ func serveProvision(cfg Config, node string, w http.ResponseWriter, r *http.Requ
 					blocker = "DEPLOYMENT_ACME_TERMS_REQUIRED"
 				case !environment.Ready:
 					blocker = "ENVIRONMENT_NOT_READY"
-				case in.MySQL != environment.MySQL || in.MessageStorage != "mysql":
-					blocker = "MYSQL_MESSAGE_STORAGE_NOT_READY"
 				}
 				if blocker != "" {
 					result = ProvisionCheck{Node: node, Site: site, Domain: in.Domain, Blocker: blocker}

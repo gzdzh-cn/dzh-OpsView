@@ -72,7 +72,13 @@ func main() {
 func run(directory, manifest, socketDir string, socketGroup int, open saasruntime.MessageStoreOpener) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	app, err := saasruntime.OpenLocalReleaseWithMessages(ctx, directory, manifest, open)
+	app, err := saasruntime.OpenLocalReleaseWithPlatform(ctx, directory, manifest, open, func() (saasruntime.MessageRelayConfig, error) {
+		credentials, err := localRelayDirectory(directory)
+		if err != nil {
+			return saasruntime.MessageRelayConfig{}, err
+		}
+		return readRelayCredentials(credentials, true)
+	})
 	if err != nil {
 		return err
 	}

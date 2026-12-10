@@ -2,7 +2,6 @@ package logic
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -36,15 +35,11 @@ type environmentJob struct {
 	Input         saasintegration.EnvironmentInput
 	Digest        string
 	Child         string
-	MySQL         string
 	ProbeAttempts int
 }
 
 type environmentInventory struct {
-	web           model.Resource
-	mysql         map[string]model.Resource
-	pendingMySQL  model.Resource
-	mysqlPortBusy bool
+	web model.Resource
 }
 
 func environmentKey(identity saasintegration.EnvironmentIdentity) string {
@@ -58,8 +53,8 @@ func (e *SaaSEnvironment) inspect(ctx context.Context, id saasintegration.Enviro
 	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
 	out := saasintegration.EnvironmentStatus{Checks: []saasintegration.EnvironmentCheck{}}
-	found := environmentInventory{mysql: map[string]model.Resource{}}
-	allowed, approved, ingress, err := e.Enrollment.EnvironmentAccess(id)
+	found := environmentInventory{}
+	allowed, ingress, node, err := e.Enrollment.EnvironmentAccess(id)
 	if err != nil {
 		return out, found, err
 	}
@@ -78,15 +73,6 @@ func (e *SaaSEnvironment) inspect(ctx context.Context, id saasintegration.Enviro
 		case "nginx", "caddy":
 			webCount++
 			found.web = r
-		case "mysql":
-			if r.Config.String("mode") != "native" || r.Status == "uninstalled" || r.Config.Bool("retainedData") {
-				continue
-			}
-			if slices.Contains(approved, r.ID) {
-				found.mysql[r.ID] = r
-			} else if r.Config.String("saasEnvironmentOwner") == environmentKey(id) {
-				found.pendingMySQL = r
-			}
 		}
 	}
 
@@ -138,26 +124,6 @@ func (e *SaaSEnvironment) inspect(ctx context.Context, id saasintegration.Enviro
 		}
 	}
 
-	for _, mid := range approved {
-		if r, ok := found.mysql[mid]; ok {
-			ready := e.mysqlReady(ctx, r)
-			if ready && out.MySQL == "" {
-				out.MySQL = mid
-			}
-			if ready || r.Installed() && r.Status == "stopped" {
-				out.MySQLOptions = append(out.MySQLOptions, saasintegration.EnvironmentOption{ID: mid, Name: r.Name, Version: r.Config.String("version")})
-			}
-		}
-	}
-	_, out.MySQLInstallable = environmentEntry("mysql")
-	if r := found.pendingMySQL; r.ID != "" {
-		entry, ok := catalog.Find(r.Config.String("catalogId"))
-		out.MySQLInstallable = r.Installed() || ok && environmentMethod(entry) != ""
-	}
-	if out.MySQL != "" {
-		out.MySQLInstallable = false
-	}
-
 	var panel model.Config
 	err = e.App.Store.Setting("panel", &panel)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -188,25 +154,13 @@ func (e *SaaSEnvironment) inspect(ctx context.Context, id saasintegration.Enviro
 		}
 	}
 
-	mysqlInstallDiskLow := false
 	if runtime.GOOS != "linux" {
 		check("deployment", "blocked", "LINUX_REQUIRED", "")
 	} else {
 		available := saasintegration.AvailableDisk(e.App.Root)
 		staging := saasintegration.AvailableDisk(e.Data)
-		probe, probeErr := e.App.Executor.Execute(ctx, model.Operation{
-			Name: "system.saas-environment", Resource: found.web,
-			Params: model.Config{"checkMySQLPort": out.MySQLInstallable && !found.pendingMySQL.Installed()},
-		}, func(string) {})
-		found.mysqlPortBusy = probe.String("3306") == "occupied"
-		if found.mysqlPortBusy {
-			out.MySQLInstallable = false
-		}
+		probe, probeErr := e.App.Executor.Execute(ctx, model.Operation{Name: "system.saas-environment", Resource: found.web}, func(string) {})
 		installDiskLow := available != nil && *available < model.NativeInstallMinFreeBytes
-		if installDiskLow && out.MySQLInstallable && !found.pendingMySQL.Installed() {
-			mysqlInstallDiskLow = true
-			out.MySQLInstallable = false
-		}
 		webNeedsInstall := slices.ContainsFunc(out.Checks, func(c saasintegration.EnvironmentCheck) bool {
 			return c.Item == "web" && c.Code == "WEB_SERVER_INSTALL_REQUIRED"
 		})
@@ -230,25 +184,17 @@ func (e *SaaSEnvironment) inspect(ctx context.Context, id saasintegration.Enviro
 		}
 	}
 
-	switch {
-	case out.MySQL != "":
-		check("mysql", "ready", "", found.mysql[out.MySQL].Name)
-	case found.mysqlPortBusy && len(out.MySQLOptions) == 0:
-		check("mysql", "blocked", "MYSQL_PORT_OCCUPIED", "")
-	case found.mysqlPortBusy:
-		check("mysql", "pending", "MYSQL_PORT_OCCUPIED", "")
-	case mysqlInstallDiskLow && len(out.MySQLOptions) == 0:
-		check("mysql", "blocked", "NATIVE_INSTALL_DISK_INSUFFICIENT", "")
-	case mysqlInstallDiskLow:
-		check("mysql", "pending", "NATIVE_INSTALL_DISK_INSUFFICIENT", "")
-	case out.MySQLInstallable || len(out.MySQLOptions) != 0:
-		check("mysql", "pending", "MYSQL_CONFIGURATION_REQUIRED", found.pendingMySQL.Name)
-	case len(found.mysql) != 0 || found.pendingMySQL.ID != "":
-		check("mysql", "blocked", "MYSQL_INSTANCE_NOT_READY", "")
-	default:
-		check("mysql", "blocked", "MYSQL_RECIPE_MISSING", "")
+	if runtime.GOOS == "linux" {
+		result, probeErr := e.App.Executor.Execute(ctx, model.Operation{
+			Name:   "system.saas-public-relay",
+			Params: model.Config{"saasNode": node, "saasPrincipal": id.Principal, "saasSite": id.Principal},
+		}, func(string) {})
+		if probeErr != nil || result.String("blocker") != "" {
+			check("relay", "pending", "PLATFORM_RELAY_NOT_READY", "")
+		} else {
+			check("relay", "ready", "", "")
+		}
 	}
-
 	out.Ready = !slices.ContainsFunc(out.Checks, func(c saasintegration.EnvironmentCheck) bool { return c.State != "ready" })
 	var latest string
 	if e.App.Store.Setting(environmentKey(id)+":latest", &latest) == nil {
@@ -266,14 +212,6 @@ func (e *SaaSEnvironment) inspect(ctx context.Context, id saasintegration.Enviro
 func (e *SaaSEnvironment) EnvironmentStatus(ctx context.Context, id saasintegration.EnvironmentIdentity) (saasintegration.EnvironmentStatus, error) {
 	status, _, err := e.inspect(ctx, id)
 	return status, err
-}
-
-func (e *SaaSEnvironment) mysqlReady(ctx context.Context, r model.Resource) bool {
-	if !r.Installed() || r.Status == "stopped" {
-		return false
-	}
-	result, err := e.App.Executor.Execute(ctx, model.Operation{Name: "instance.saas-mysql-environment", Resource: r}, func(string) {})
-	return err == nil && result.String("blocker") == ""
 }
 
 func (e *SaaSEnvironment) EnvironmentRequest(ctx context.Context, id saasintegration.EnvironmentIdentity, request string, in *saasintegration.EnvironmentInput) (saasintegration.EnvironmentReceipt, error) {
@@ -349,10 +287,7 @@ func validEnvironmentInput(status saasintegration.EnvironmentStatus, in saasinte
 		status.WebServer == "" && in.WebServer == "" {
 		return false
 	}
-	if in.MySQL != "" {
-		return slices.ContainsFunc(status.MySQLOptions, func(o saasintegration.EnvironmentOption) bool { return o.ID == in.MySQL })
-	}
-	return status.MySQL != "" || status.MySQLInstallable
+	return in.LegacyMySQL == ""
 }
 
 func (e *SaaSEnvironment) Run(ctx context.Context) {
@@ -404,9 +339,6 @@ func (e *SaaSEnvironment) advance(ctx context.Context) error {
 		if task.State != "succeeded" {
 			return save("ENVIRONMENT_TASK_" + strings.ToUpper(task.State))
 		}
-		if job.Phase == "mysql" {
-			job.MySQL = task.ResourceID
-		}
 	}
 	allowed, _, _, err := e.Enrollment.EnvironmentAccess(job.Identity)
 	if err != nil || !allowed {
@@ -438,36 +370,14 @@ func (e *SaaSEnvironment) advance(ctx context.Context) error {
 			return save("WEB_SERVER_CHANGED")
 		}
 		if hasEnvironmentCheck(status, "web") {
-			job.Phase = "mysql"
+			job.Phase = "ssl"
 			return save("")
 		}
-		err = e.queueComponent(&job, inventory.web, job.Input.WebServer, 80)
+		err = e.queueComponent(&job, inventory.web, job.Input.WebServer)
 	case "mysql":
-		selected := status.MySQL
-		if job.Input.MySQL != "" {
-			selected = job.Input.MySQL
-		}
-		if job.MySQL == "" {
-			job.MySQL = selected
-		}
-		resource := inventory.mysql[job.MySQL]
-		if resource.ID == "" && (job.MySQL == "" || job.MySQL == inventory.pendingMySQL.ID) {
-			resource = inventory.pendingMySQL
-		}
-		if job.MySQL != "" && resource.ID == "" {
-			return save("MYSQL_INSTANCE_CHANGED")
-		}
-		if resource.ID != "" && e.mysqlReady(ctx, resource) {
-			if err = e.Enrollment.AllowEnvironmentMySQL(job.Identity, resource.ID); err != nil {
-				return save("MYSQL_AUTHORIZATION_FAILED")
-			}
-			job.MySQL, job.Phase = resource.ID, "ssl"
-			return save("")
-		}
-		if inventory.mysqlPortBusy && !resource.Installed() {
-			return save("MYSQL_PORT_OCCUPIED")
-		}
-		err = e.queueComponent(&job, resource, "mysql", 3306)
+		// Older jobs may resume here after their last recorded component.
+		job.Phase = "ssl"
+		return save("")
 	case "ssl":
 		if !status.HasEmail && !validEnvironmentEmail(job.Input.Email) || !status.TermsAccepted && !job.Input.AcceptTerms {
 			return save("ACME_CONFIGURATION_REQUIRED")
@@ -481,7 +391,7 @@ func (e *SaaSEnvironment) advance(ctx context.Context) error {
 		job.Phase = "verify"
 		return save("")
 	case "verify":
-		if status.MySQL == job.MySQL && job.MySQL != "" && !slices.ContainsFunc(status.Checks, func(c saasintegration.EnvironmentCheck) bool { return c.State != "ready" }) {
+		if !slices.ContainsFunc(status.Checks, func(c saasintegration.EnvironmentCheck) bool { return c.State != "ready" }) {
 			job.State = "succeeded"
 			return save("")
 		}
@@ -497,7 +407,7 @@ func hasEnvironmentCheck(status saasintegration.EnvironmentStatus, item string) 
 	return slices.ContainsFunc(status.Checks, func(c saasintegration.EnvironmentCheck) bool { return c.Item == item && c.State == "ready" })
 }
 
-func (e *SaaSEnvironment) queueComponent(job *environmentJob, r model.Resource, software string, port int) error {
+func (e *SaaSEnvironment) queueComponent(job *environmentJob, r model.Resource, software string) error {
 	attach := func(task model.Task) any {
 		job.Child = task.ID
 		return job
@@ -531,18 +441,8 @@ func (e *SaaSEnvironment) queueComponent(job *environmentJob, r model.Resource, 
 		delete(r.Config, key)
 	}
 	r.Config["catalogId"], r.Config["software"], r.Config["version"] = entry.ID, entry.Software, entry.Version
-	r.Config["mode"], r.Config["port"], r.Config["installMethod"] = "native", port, environmentMethod(entry)
-	if entry.Software == "mysql" && retry == "" {
-		var password [24]byte
-		if _, err := rand.Read(password[:]); err != nil {
-			return err
-		}
-		r.Config["password"], r.Config["saasEnvironmentOwner"] = hex.EncodeToString(password[:]), environmentKey(job.Identity)
-	}
+	r.Config["mode"], r.Config["port"], r.Config["installMethod"] = "native", 80, environmentMethod(entry)
 	r.Kind = "instance"
-	if err := ValidateInstancePassword(r.Config); err != nil {
-		return err
-	}
 	if err := Validate(r); err != nil {
 		return err
 	}
@@ -597,7 +497,7 @@ func (a *App) SetSaaSEnvironment(env *SaaSEnvironment) { a.saasEnvironment.Store
 
 func (e *SaaSEnvironment) childAuthorized(key, task string) bool {
 	var job environmentJob
-	if err := e.App.Store.Setting(key, &job); err != nil || key != job.key() || job.Child != task || job.State != "running" {
+	if err := e.App.Store.Setting(key, &job); err != nil || key != job.key() || job.Child != task || job.State != "running" || job.Phase == "mysql" {
 		return false
 	}
 	allowed, _, _, err := e.Enrollment.EnvironmentAccess(job.Identity)

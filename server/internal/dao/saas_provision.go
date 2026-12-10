@@ -211,6 +211,9 @@ func (s *Store) insertSaaSProvisionTx(ctx context.Context, tx *sql.Tx, key saasi
 	resource := model.Resource{ID: security.ID(), Kind: "site", Name: spec.Domain, Config: model.Config{
 		"type": "static", "domains": spec.Domain, "instanceId": nginx, "category": "默认分类", "note": spec.Name, "disabled": true,
 	}}
+	if spec.PlatformPublic {
+		resource.Config["saasPlatformPublic"] = true
+	}
 	if spec.MessageStorage == "mysql" {
 		resource.Config["saasMySQLMessages"] = true
 	}
@@ -484,7 +487,7 @@ func (s *Store) CompleteSaaSPrepare(task string, site model.Resource) error {
 
 // Reconstruct the same request for both worker authorization and continuation.
 func SaaSProvisionSpecFor(op model.Operation) saasintegration.ProvisionSpec {
-	spec := saasintegration.ProvisionSpec{Domain: op.Resource.Config.String("domains"), Name: op.Params.String("saasName"), Bytes: int64(op.Params.Int("saasBytes")), MySQL: op.Params.String("saasMySQL"), MessageStorage: op.Params.String("saasMessageStorage")}
+	spec := saasintegration.ProvisionSpec{Domain: op.Resource.Config.String("domains"), Name: op.Params.String("saasName"), Bytes: int64(op.Params.Int("saasBytes")), MySQL: op.Params.String("saasMySQL"), MessageStorage: op.Params.String("saasMessageStorage"), PlatformPublic: op.Resource.Config.Bool("saasPlatformPublic")}
 	r := saasintegration.MySQLHandoffPreparation{Charset: op.Params.String("saasRestoreCharset"), Collation: op.Params.String("saasRestoreCollation"), Privilege: op.Params.String("saasRestorePrivilege")}
 	if r != (saasintegration.MySQLHandoffPreparation{}) {
 		spec.RestoreMySQL = &r

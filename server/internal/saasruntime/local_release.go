@@ -26,6 +26,7 @@ type LocalRelease struct {
 	root                  *os.Root
 	store                 *MessageStore
 	messages              *MessageStore
+	platform              *platformPublic
 	base                  string
 	manifest              string
 	scheme                string
@@ -134,6 +135,10 @@ func OpenLocalRelease(ctx context.Context, siteDirectory, manifest string) (*Loc
 // OpenLocalReleaseWithMessages keeps counters, search limits and access
 // state local even when the operator has selected a dedicated message store.
 func OpenLocalReleaseWithMessages(ctx context.Context, siteDirectory, manifest string, open MessageStoreOpener) (*LocalRelease, error) {
+	return OpenLocalReleaseWithPlatform(ctx, siteDirectory, manifest, open, nil)
+}
+
+func OpenLocalReleaseWithPlatform(ctx context.Context, siteDirectory, manifest string, open MessageStoreOpener, relay func() (MessageRelayConfig, error)) (*LocalRelease, error) {
 	if !filepath.IsAbs(siteDirectory) || filepath.Clean(siteDirectory) != siteDirectory || !hashPattern.MatchString(manifest) {
 		return nil, errors.New("invalid local release directory or digest")
 	}
@@ -197,6 +202,19 @@ func OpenLocalReleaseWithMessages(ctx context.Context, siteDirectory, manifest s
 	r.definition, err = DecodeDefinition(body, registration.Site, registration.Release, hasPage)
 	if err != nil {
 		return fail(err)
+	}
+	if r.definition.PlatformPublic {
+		if relay == nil || open != nil || r.scheme != "https" {
+			return fail(errors.New("missing dedicated platform site relay configuration"))
+		}
+		config, err := relay()
+		if err != nil {
+			return fail(err)
+		}
+		r.platform, err = newPlatformPublic(config, registration.Site, registration.Release)
+		if err != nil {
+			return fail(err)
+		}
 	}
 	r.store, err = OpenMessages(ctx, filepath.Join(root.Name(), "state"), registration.Site)
 	if err != nil {
@@ -280,6 +298,7 @@ func (r *LocalRelease) ReloadPolicy() error {
 	if err != nil {
 		return err
 	}
+	runtime.platform = r.platform
 	runtime.localPolicyVersion, runtime.localPolicyDigest, runtime.localAliasDigest = version, digest, aliasDigest
 	r.active.Store(runtime)
 	r.policyVersion, r.policyDigest, r.aliasDigest, r.primaryPolicy = version, digest, aliasDigest, primary
@@ -288,6 +307,9 @@ func (r *LocalRelease) ReloadPolicy() error {
 
 func (r *LocalRelease) Close() error {
 	var e error
+	if r.platform != nil {
+		r.platform.client.CloseIdleConnections()
+	}
 	if r.store != nil {
 		e = r.store.Close()
 	}

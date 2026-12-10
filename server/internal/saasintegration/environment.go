@@ -8,7 +8,7 @@ import (
 	"slices"
 )
 
-const EnvironmentCapability = "node.environment"
+const EnvironmentCapability = "node.environment.static"
 
 type EnvironmentAuthorization struct {
 	Enabled bool   `json:"environment_allowed"`
@@ -21,7 +21,7 @@ type EnvironmentIdentity struct {
 
 type EnvironmentInput struct {
 	WebServer   string `json:"web_server,omitempty"`
-	MySQL       string `json:"mysql_instance_id,omitempty"`
+	LegacyMySQL string `json:"mysql_instance_id,omitempty"`
 	Email       string `json:"email,omitempty"`
 	AcceptTerms bool   `json:"accept_terms,omitempty"`
 }
@@ -48,19 +48,16 @@ type EnvironmentReceipt struct {
 }
 
 type EnvironmentStatus struct {
-	Node             string              `json:"node_id"`
-	Binding          string              `json:"binding"`
-	Allowed          bool                `json:"allowed"`
-	Ready            bool                `json:"ready"`
-	Checks           []EnvironmentCheck  `json:"checks"`
-	WebServer        string              `json:"web_server,omitempty"`
-	WebOptions       []EnvironmentOption `json:"web_options,omitempty"`
-	MySQL            string              `json:"mysql_instance_id,omitempty"`
-	MySQLOptions     []EnvironmentOption `json:"mysql_options,omitempty"`
-	MySQLInstallable bool                `json:"mysql_installable,omitempty"`
-	HasEmail         bool                `json:"has_email"`
-	TermsAccepted    bool                `json:"terms_accepted"`
-	Receipt          *EnvironmentReceipt `json:"receipt,omitempty"`
+	Node          string              `json:"node_id"`
+	Binding       string              `json:"binding"`
+	Allowed       bool                `json:"allowed"`
+	Ready         bool                `json:"ready"`
+	Checks        []EnvironmentCheck  `json:"checks"`
+	WebServer     string              `json:"web_server,omitempty"`
+	WebOptions    []EnvironmentOption `json:"web_options,omitempty"`
+	HasEmail      bool                `json:"has_email"`
+	TermsAccepted bool                `json:"terms_accepted"`
+	Receipt       *EnvironmentReceipt `json:"receipt,omitempty"`
 }
 
 type EnvironmentBackend interface {
@@ -104,86 +101,16 @@ func (e *Enrollment) WithEnvironmentAuthorization(id EnvironmentIdentity, apply 
 	return apply()
 }
 
-func (e *Enrollment) EnvironmentAccess(id EnvironmentIdentity) (bool, []string, []string, error) {
+func (e *Enrollment) EnvironmentAccess(id EnvironmentIdentity) (bool, []string, string, error) {
 	p, err := e.policy()
 	if err != nil {
-		return false, nil, nil, err
+		return false, nil, "", err
 	}
 	c := p.Enrollment.Connections[id.Binding]
 	if c.Revoked || c.ID != id.Binding || c.Principal == "" || c.Principal != id.Principal || c.Fingerprint == "" || c.Fingerprint != id.Fingerprint {
-		return false, nil, nil, ErrEnvironmentDenied
+		return false, nil, "", ErrEnvironmentDenied
 	}
-	var mysql []string
-	for _, grant := range p.Clients {
-		if grant.Binding == id.Binding && grant.Principal == id.Principal {
-			for _, instance := range grant.MySQL {
-				if !slices.Contains(mysql, instance) {
-					mysql = append(mysql, instance)
-				}
-			}
-		}
-	}
-	if index := slices.Index(mysql, c.EnvironmentMySQL); index > 0 {
-		mysql[0], mysql[index] = mysql[index], mysql[0]
-	}
-	return c.Environment, mysql, c.Ingress, nil
-}
-
-// Update only the current binding. Rotation copies the existing machine grant.
-func (e *Enrollment) AllowEnvironmentMySQL(id EnvironmentIdentity, instance string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	p, err := e.policy()
-	if err != nil {
-		return err
-	}
-	c := p.Enrollment.Connections[id.Binding]
-	if c.Revoked || c.ID != id.Binding || !c.Environment || c.Principal == "" || c.Principal != id.Principal || c.Fingerprint == "" || c.Fingerprint != id.Fingerprint || !idPattern.MatchString(instance) {
-		return ErrEnvironmentDenied
-	}
-	if !boundCanProvision(p, c) {
-		return ErrEnvironmentDenied
-	}
-	changed := allowBoundMySQL(&p, c, instance)
-	if c.EnvironmentMySQL != instance {
-		c.EnvironmentMySQL = instance
-		p.Enrollment.Connections[c.ID] = c
-		changed = true
-	}
-	if !changed {
-		return nil
-	}
-	return e.save(p)
-}
-
-func boundCanProvision(p allowlist, c boundConnection) bool {
-	for _, grant := range p.Clients {
-		if grant.Binding == c.ID && grant.Principal == c.Principal && slices.Contains(grant.Scopes, "site.provision") {
-			return true
-		}
-	}
-	return false
-}
-
-func allowBoundMySQL(p *allowlist, c boundConnection, instance string) bool {
-	if instance == "" {
-		return false
-	}
-	changed := false
-	for key, grant := range p.Clients {
-		if grant.Binding == c.ID && grant.Principal == c.Principal && slices.Contains(grant.Scopes, "site.provision") {
-			if !slices.Contains(grant.MySQL, instance) {
-				grant.MySQL = append(grant.MySQL, instance)
-				changed = true
-			}
-			if !slices.Contains(grant.Scopes, MySQLMessagesCapability) {
-				grant.Scopes = append(grant.Scopes, MySQLMessagesCapability)
-				changed = true
-			}
-			p.Clients[key] = grant
-		}
-	}
-	return changed
+	return c.Environment, c.Ingress, p.NodeID, nil
 }
 
 func serveEnvironment(cfg Config, node string, w http.ResponseWriter, r *http.Request) {
@@ -207,7 +134,7 @@ func serveEnvironment(cfg Config, node string, w http.ResponseWriter, r *http.Re
 		var status EnvironmentStatus
 		status, err = cfg.Environment.EnvironmentStatus(r.Context(), id)
 		status.Node, status.Binding = node, id.Binding
-		if !deploymentPreflightAllowed(cfg, client) || !cfg.EnableMySQLMessages {
+		if !deploymentPreflightAllowed(cfg, client) {
 			code := "DEPLOYMENT_CAPABILITIES_REQUIRED"
 			for _, check := range status.Checks {
 				if check.Code == "INGRESS_ADDRESS_REQUIRED" {
@@ -225,7 +152,7 @@ func serveEnvironment(cfg Config, node string, w http.ResponseWriter, r *http.Re
 		}
 		var in *EnvironmentInput
 		if r.Method == http.MethodPut {
-			if !deploymentPreflightAllowed(cfg, client) || !cfg.EnableMySQLMessages {
+			if !deploymentPreflightAllowed(cfg, client) {
 				failure(w, http.StatusUnprocessableEntity, ErrEnvironmentBlocked.Error())
 				return
 			}

@@ -209,6 +209,27 @@ func (e *Engine) saasActivateManagedRelease(ctx context.Context, ref model.Resou
 			return nil, fmt.Errorf("managed activation companion restore: %w", err)
 		}
 	}
+	platformPublic := ref.Config.Bool("saasPlatformPublic")
+	if active.Version.Manifest != "" {
+		prior := service
+		prior.Manifest = active.Version.Manifest
+		platformPublic, err = prior.platformPublic()
+		if err != nil {
+			return nil, err
+		}
+	} else if targetControl != nil && !restore.IsMySQL() {
+		// The signed handoff fixes the original package, including the
+		// runtime mode. An ordinary first release uses the provision record.
+		platformPublic = definition.PlatformPublic
+	}
+	if definition.PlatformPublic != platformPublic {
+		return nil, errSaaSConflict
+	}
+	if definition.PlatformPublic {
+		if err := ensureSaaSPlatformRelay(ctx, owner, service.GID); err != nil {
+			return nil, err
+		}
+	}
 	if err := service.start(ctx, definition, target.Domain); err != nil {
 		return nil, err
 	}

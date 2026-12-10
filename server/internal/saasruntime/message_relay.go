@@ -57,25 +57,36 @@ type MessageRelay struct {
 }
 
 func NewMessageRelay(store *MessageStore, cfg MessageRelayConfig) (*MessageRelay, error) {
+	if store == nil || cfg.Site != store.site {
+		return nil, errors.New("invalid site message relay identity")
+	}
+	origin, client, err := siteRelayClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	origin.Path = messageSyncPath + cfg.Site + "/messages/"
+	return &MessageRelay{store: store, node: cfg.Node, endpoint: origin.String(), client: client}, nil
+}
+
+func siteRelayClient(cfg MessageRelayConfig) (*url.URL, *http.Client, error) {
 	const invalid = "invalid site message relay identity"
-	if store == nil || cfg.Site != store.site || !idPattern.MatchString(cfg.Node) || cfg.Roots == nil ||
+	if !idPattern.MatchString(cfg.Site) || !idPattern.MatchString(cfg.Node) || cfg.Roots == nil ||
 		len(cfg.ClientCertificate.Certificate) == 0 || cfg.ClientCertificate.PrivateKey == nil ||
 		len(cfg.ServerPins) < 1 || len(cfg.ServerPins) > 2 {
-		return nil, errors.New(invalid)
+		return nil, nil, errors.New(invalid)
 	}
 	origin, err := url.Parse(cfg.Origin)
 	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil ||
 		origin.Fragment != "" || origin.RawPath != "" || origin.RawQuery != "" || origin.ForceQuery || origin.Opaque != "" ||
 		(origin.Path != "" && origin.Path != "/") || strings.HasSuffix(cfg.Origin, "#") {
-		return nil, errors.New("invalid site message relay destination")
+		return nil, nil, errors.New("invalid site message relay destination")
 	}
 	pins := slices.Clone(cfg.ServerPins)
 	for _, p := range pins {
 		if !hashPattern.MatchString(p) {
-			return nil, errors.New(invalid)
+			return nil, nil, errors.New(invalid)
 		}
 	}
-	origin.Path = messageSyncPath + cfg.Site + "/messages/"
 	transport := &http.Transport{
 		MaxConnsPerHost: 1, IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: 10 * time.Second,
 		TLSHandshakeTimeout: 5 * time.Second, MaxResponseHeaderBytes: 16 << 10, DisableCompression: true,
@@ -97,10 +108,10 @@ func NewMessageRelay(store *MessageStore, cfg MessageRelayConfig) (*MessageRelay
 			},
 		},
 	}
-	return &MessageRelay{store: store, node: cfg.Node, endpoint: origin.String(), client: &http.Client{
+	return origin, &http.Client{
 		Transport: transport, Timeout: 15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}, nil
+	}, nil
 }
 
 func (r *MessageRelay) Close() { r.client.CloseIdleConnections() }
