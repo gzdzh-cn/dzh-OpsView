@@ -199,6 +199,7 @@ def confirm_access(output, scheme='https'):
     raise AssertionError('new listener could not confirm access change')
 
 def ssl_off_menu(answer):
+    import errno
     import pty
     import select
     master, slave = pty.openpty()
@@ -224,11 +225,26 @@ def ssl_off_menu(answer):
         assert '关闭 SSL 后将使用 HTTP' in terminal.decode()
         terminal = b''
         os.write(master, (answer + '\n').encode())
-        read_until('请输入编号：')
-        assert '用法：ov ssl' not in terminal.decode()
-        os.write(master, b'0\n')
-        assert proc.wait(timeout=15) == 0
-        return terminal.decode()
+        deadline = time.monotonic() + 15
+        while True:
+            assert time.monotonic() < deadline, 'SSL menu did not exit after one action'
+            ready, _, _ = select.select([master], [], [], 1)
+            if not ready:
+                continue
+            try:
+                chunk = os.read(master, 4096)
+            except OSError as exc:
+                if exc.errno != errno.EIO:
+                    raise
+                break
+            if not chunk:
+                break
+            terminal += chunk
+        assert proc.wait(timeout=2) == 0
+        output = terminal.decode()
+        assert '用法：ov ssl' not in output
+        assert '请输入编号：' not in output
+        return output
     finally:
         if proc.poll() is None:
             proc.kill()
