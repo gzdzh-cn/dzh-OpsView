@@ -46,7 +46,7 @@ jobs:
     env:
       RELEASE_TAG: ${{ needs.target.outputs.tag }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
