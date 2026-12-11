@@ -10,9 +10,9 @@ import { ElMessage } from 'element-plus'
 import { api, action, post, errorText, type Config, type Resource } from '../lib/api'
 import { usePanel } from '../stores/panel'
 import CodeEditor from './CodeEditor.vue'
+import CaddyJournal from './CaddyJournal.vue'
 import { waitForTask } from '../lib/taskProgress'
 import { copyText } from '../lib/browser'
-import ToolbarSearch from './ToolbarSearch.vue'
 const props = defineProps<{ modelValue: boolean; resource?: Resource }>()
 const emit = defineEmits(['update:modelValue'])
 const panel = usePanel(),
@@ -262,15 +262,14 @@ async function readDocument() {
   text.value = document.value.content
   values.value = { ...document.value.values }
 }
-async function loadCaddy(query = search.value) {
+async function loadCaddy() {
   caddyRequest?.abort()
   if (!visible.value || !props.resource) return
   const request = (caddyRequest = new AbortController())
   const view = page.value
   const route =
     view === 'status' ? 'settings' :
-    view === 'config' ? 'configuration?file=main' :
-    view === 'logs' ? 'logs?' + new URLSearchParams({ kind: 'service', search: query }) : ''
+    view === 'config' ? 'configuration?file=main' : ''
   error.value = ''
   loading.value = !!route
   if (!route) return
@@ -279,10 +278,6 @@ async function loadCaddy(query = search.value) {
     if (request.signal.aborted) return
     if (view === 'status') info.value = result
     if (view === 'config') document.value = result
-    if (view === 'logs') {
-      logResult.value = result
-      logText.value = result.content || result.notice || '暂无匹配日志'
-    }
   } catch (e) {
     if (!request.signal.aborted) error.value = errorText(e)
   } finally {
@@ -675,22 +670,20 @@ const documentGlobal = window.document
           <p v-if="info.state && !info.associated?.length" class="form-help">暂无关联资源</p>
           <pre v-if="info.detail">{{ info.detail }}</pre>
         </div>
-        <template v-else-if="sw === 'caddy' && page === 'config'">
+        <div v-else-if="sw === 'caddy' && page === 'config'" class="caddy-config">
           <div class="settings-toolbar">
             <strong>Caddyfile</strong>
             <span v-if="document.revision" class="form-help">修订号 {{ document.revision.slice(0, 12) }}</span>
             <el-button :disabled="!document.revision" @click="copyCaddyConfiguration">复制配置</el-button>
             <RefreshButton text :busy="loading" :run="load" />
           </div>
-          <pre v-if="document.revision" class="service-log">{{ document.content }}</pre>
-        </template>
-        <template v-else-if="sw === 'caddy' && page === 'logs'">
-          <div class="page-toolbar">
-            <el-button :disabled="!logResult.content || loading" @click="download">下载当前结果</el-button>
-            <ToolbarSearch v-model="search" label="搜索 Caddy 日志" :loading="loading" @search="loadCaddy" :refresh="loadCaddy" />
-          </div>
-          <pre class="service-log">{{ logText }}</pre>
-        </template>
+          <CodeEditor v-if="document.revision" :model-value="document.content" label="Caddyfile" readonly scroll-x />
+        </div>
+        <CaddyJournal
+          v-else-if="sw === 'caddy' && page === 'logs' && visible && resource"
+          :key="resource.id"
+          :instance-id="resource.id"
+        />
         <div v-else-if="page === 'service'">
           <h3>
             当前状态：
@@ -1269,6 +1262,17 @@ const documentGlobal = window.document
   </AppDialog>
 </template>
 <style scoped>
+.caddy-config {
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+}
+.caddy-config :deep(.code-editor) {
+  --ops-code-editor-max-height: min(480px, 52vh);
+  min-width: 0;
+  border: 1px solid var(--el-border-color);
+  border-radius: var(--el-border-radius-base);
+}
 .software-context {
   display: flex;
   gap: 8px;

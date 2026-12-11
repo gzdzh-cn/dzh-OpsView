@@ -54,6 +54,9 @@ func (e *Engine) archiveCaddySite(ctx context.Context, site model.Resource) erro
 		return err
 	}
 	for _, name := range logic.SiteDomainNames(site.Config) {
+		if !caddyTLSForHost(site.Config, name) {
+			continue
+		}
 		id := caddyCertificateID(site.ID, []string{name})
 		for _, ca := range cas {
 			if !ca.IsDir() {
@@ -87,6 +90,9 @@ func (e *Engine) archiveCaddySite(ctx context.Context, site model.Resource) erro
 			if err != nil {
 				continue
 			}
+			if err := e.keepCertificateName(&record); err != nil {
+				return err
+			}
 			if err := e.saveLibraryVersion(record); err != nil {
 				return err
 			}
@@ -112,7 +118,7 @@ func (e *Engine) reconcileCaddyRenewal() error {
 		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		if err == nil && site.Config.String("tlsMode") == "caddy-auto" && slices.Contains(logic.SiteDomainNames(site.Config), record.Domains[0]) {
+		if err == nil && site.Config.String("tlsMode") == "caddy-auto" && caddyTLSForHost(site.Config, record.Domains[0]) && slices.Contains(logic.SiteDomainNames(site.Config), record.Domains[0]) {
 			continue
 		}
 		record.RenewalSource = ""

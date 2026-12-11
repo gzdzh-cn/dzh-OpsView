@@ -237,8 +237,9 @@ func (a *App) Queue(r model.Resource, action string, p model.Config) (model.Task
 		p = model.Config{}
 	}
 	if r.Kind == "site" && action == "renew" && r.Config.String("saasPrepareProof") == "" && r.Config.String("saasManagedRevision") == "" {
+		acceptTerms := p.Bool("acceptTerms") || r.Config.Bool("acceptACMETerms")
 		if id := r.Config.String("certificateId"); id != "" && r.Config.String("certificateProvider") == "acme" {
-			return a.QueueLibraryCertificate("ssl.renew", id, model.Config{"acceptTerms": r.Config.Bool("acceptACMETerms")})
+			return a.QueueLibraryCertificate("ssl.renew", id, model.Config{"acceptTerms": acceptTerms})
 		}
 		settings := model.Config{}
 		_ = a.Store.Setting("panel", &settings)
@@ -247,6 +248,7 @@ func (a *App) Queue(r model.Resource, action string, p model.Config) (model.Task
 			return model.Task{}, errors.New("请先在面板设置 → 常用设置填写证书申请邮箱")
 		}
 		r.Config["email"] = email
+		r.Config["acceptACMETerms"] = acceptTerms
 	}
 	if r.Kind == "database" {
 		if r.Status == "recycled" {
@@ -356,6 +358,12 @@ func (a *App) runNext(ctx context.Context) {
 			return
 		}
 	}
+	if op.Name == "ssl.delete" {
+		if op.Params == nil {
+			op.Params = model.Config{}
+		}
+		op.Params["taskId"] = t.ID
+	}
 	a.Store.Event(t.ID, "任务开始："+op.Name)
 	logBytes := 0
 	truncated := false
@@ -464,28 +472,47 @@ func (a *App) runNext(ctx context.Context) {
 	}
 
 	var data model.Config
-	if op.Name == "sites.delete" {
-		op.Params["resultKey"] = t.ID
-		data, e = a.deleteSites(ctx, op, emit)
-	} else if op.Name == "site.provision" {
-		data, e = a.provisionSite(ctx, op, emit)
-	} else if op.Name == "schedule.execute" {
-		data, e = a.executeSchedule(ctx, op, emit)
-		if data != nil {
-			_ = a.Store.SaveTaskResult(t.ID, data)
+	if op.Name == "ssl.issue" && op.Params.String("siteId") != "" {
+		_, e = a.CertificateIssueSite(ctx, op.Params.String("siteId"), op.Params.Int("siteRevision"), op.Params.String("domains"))
+	}
+	if e == nil {
+		switch op.Name {
+		case "sites.delete":
+			op.Params["resultKey"] = t.ID
+			data, e = a.deleteSites(ctx, op, emit)
+		case "site.provision":
+			data, e = a.provisionSite(ctx, op, emit)
+		case "schedule.execute":
+			data, e = a.executeSchedule(ctx, op, emit)
+			if data != nil {
+				_ = a.Store.SaveTaskResult(t.ID, data)
+			}
+		case "panel.backup":
+			data, e = a.BackupPanel(ctx)
+		default:
+			if strings.HasPrefix(op.Name, "panel.archive-") {
+				data, e = a.PanelArchive(ctx, op.Params, strings.TrimPrefix(op.Name, "panel.archive-"))
+			} else {
+				data, e = a.Executor.Execute(ctx, op, emit)
+			}
 		}
-	} else if strings.HasPrefix(op.Name, "panel.archive-") {
-		data, e = a.PanelArchive(ctx, op.Params, strings.TrimPrefix(op.Name, "panel.archive-"))
-	} else if op.Name == "panel.backup" {
-		data, e = a.BackupPanel(ctx)
-	} else {
-		data, e = a.Executor.Execute(ctx, op, emit)
 	}
 	if e == nil && op.Name == "ssl.scan" {
 		a.syncLibraryBindings(ctx, data)
+		a.syncCertificateDeletionReceipts(ctx, data)
+		delete(data, "deletedCertificates")
 		delete(data, "panelCertificateEmail")
 		delete(data, "panelCertificateEmailKnown")
 		delete(data, "bindings")
+	}
+	if e == nil && op.Name == "ssl.delete" {
+		if data.String("taskId") != t.ID || data["sites"] == nil {
+			e = errors.New("证书删除仍待核对，缺少原任务回执")
+		} else if e = a.SyncCertificateDeletion(ctx, data); e == nil {
+			a.Store.Event(t.ID, "任务完成")
+			return
+		}
+		data = nil
 	}
 	if data != nil {
 		if saveErr := a.Store.SaveTaskResult(t.ID, data); saveErr != nil && op.Name == "sites.delete" {
@@ -511,9 +538,22 @@ func (a *App) runNext(ctx context.Context) {
 		}
 		return
 	}
-	if (op.Name == "ssl.renew" || op.Name == "ssl.dns-continue" && data.Bool("renewed")) && data.String("certificateId") != "" {
+	replacedCertificate := op.Name == "ssl.edit" && data.Bool("replaced")
+	if (replacedCertificate || op.Name == "ssl.renew" || op.Name == "ssl.dns-continue" && data.Bool("renewed")) && data.String("certificateId") != "" {
 		result := a.redeployLibraryCertificate(ctx, data.String("certificateId"), emit)
 		_ = a.Store.SaveTaskResult(t.ID, result)
+		if replacedCertificate {
+			failures, _ := result["deploymentFailures"].([]model.Config)
+			if len(failures) != 0 || result.String("deploymentError") != "" {
+				message := "新证书已保存，部分站点换证未确认。请在证书列表重试部署。"
+				_ = a.Store.Finish(t.ID, "failed", message)
+				emit(message)
+				return
+			}
+			_ = a.Store.Finish(t.ID, "succeeded", "")
+			emit("证书更换完成")
+			return
+		}
 		_ = a.Store.Finish(t.ID, "succeeded", "")
 		emit("证书续期完成，请查看各站点部署结果")
 		return

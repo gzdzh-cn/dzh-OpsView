@@ -11,12 +11,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"opsview/internal/catalog"
 	"opsview/internal/model"
+	"opsview/internal/runtimeconfig"
 	"opsview/internal/security"
 )
 
@@ -40,7 +42,12 @@ func TestLibraryCertificateAcrossWebServers(t *testing.T) {
 	defer cancel()
 	log := func(line string) { t.Log(line) }
 	const domain, secondDomain = "portable-cert.example.test", "second-portable-cert.example.test"
-	chain, key, _, _, _ := saasTLSFixture(t, t.TempDir(), domain)
+	deleteFixture := os.Getenv("OPSVIEW_TEST_LIBRARY_DELETE") == "1"
+	certDomains := []string{domain}
+	if deleteFixture {
+		certDomains = append(certDomains, secondDomain)
+	}
+	chain, key, ca, _, _ := saasTLSFixture(t, t.TempDir(), certDomains...)
 	certPEM, err := os.ReadFile(chain)
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +93,11 @@ func TestLibraryCertificateAcrossWebServers(t *testing.T) {
 		defer func() { http.DefaultTransport = old }()
 		e.testACMEDirectory = directory
 	}
-	for index, engine := range []string{"nginx", "caddy", "nginx"} {
+	engines := []string{"nginx", "caddy", "nginx"}
+	if deleteFixture {
+		engines = engines[:2]
+	}
+	for index, engine := range engines {
 		instance := model.Resource{ID: security.ID(), Kind: "instance", Name: engine, Status: "ready",
 			Config: model.Config{"software": engine, "port": 80, "mode": "native", "catalogId": engine + "-fixture"}}
 		t.Cleanup(func() {
@@ -146,6 +157,68 @@ func TestLibraryCertificateAcrossWebServers(t *testing.T) {
 		}
 		if err := probeLibraryCertificate(ctx, []string{domain}, fingerprint); err != nil {
 			t.Fatal(err)
+		}
+		if deleteFixture {
+			clientCA, err := os.ReadFile(ca)
+			if err != nil {
+				t.Fatal(err)
+			}
+			second := model.Resource{ID: security.ID(), Kind: "site", Name: secondDomain,
+				Config: model.Config{"domains": secondDomain, "instanceId": instance.ID, "type": "static"}}
+			// Use a unique fixture root because intentional site deletion preserves its files.
+			second.Config["rootDirectory"] = filepath.Join("/www/wwwroot", second.ID)
+			if _, err := e.Execute(ctx, model.Operation{Name: "site.apply", Resource: second}, log); err != nil {
+				t.Fatal(err)
+			}
+			second, err = e.load(second.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			duplicate, err := e.Execute(ctx, model.Operation{Name: "ssl.import", Params: model.Config{
+				"certificate": string(certPEM), "privateKey": string(keyPEM),
+			}}, log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.Execute(ctx, model.Operation{Name: "site.certificate", Resource: second, Params: duplicate}, log); err != nil {
+				t.Fatal(err)
+			}
+			second, err = e.load(second.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			second.Config["clientAuthEnabled"], second.Config["clientCA"] = true, string(clientCA)
+			if _, err := e.Execute(ctx, model.Operation{Name: "site.apply", Resource: second}, log); err != nil {
+				t.Fatal(err)
+			}
+			verifyLiveCertificateDeletion(t, ctx, e, certificateID, fingerprint, []model.Resource{site, second}, log)
+			if _, err := os.Stat(e.certificatePath("library", duplicate.String("certificateId"))); !os.IsNotExist(err) {
+				t.Fatal("duplicate library certificate was not removed", err)
+			}
+			response, err := http.Get("http://" + secondDomain + "/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = response.Body.Close()
+			if response.StatusCode != http.StatusForbidden {
+				t.Fatalf("client-authenticated site allowed HTTP after deletion: %d", response.StatusCode)
+			}
+			if engine == "nginx" {
+				verifyPanelSharedCertificateDeletion(t, ctx, e, site, certPEM, keyPEM, fingerprint, log)
+			}
+			certificateID = ""
+			if engine == "caddy" && useACME {
+				verifyCaddyAutoCertificateDeletion(t, ctx, e, site, dir, caBundle, log)
+			}
+			for _, target := range []model.Resource{site, second} {
+				if _, err := e.Execute(ctx, model.Operation{Name: "site.delete", Resource: target, Params: model.Config{"deleteLogs": true}}, log); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := e.Execute(ctx, model.Operation{Name: "instance.uninstall", Resource: instance}, log); err != nil {
+				t.Fatal(err)
+			}
+			continue
 		}
 		if index == 0 {
 			verifyLegacyCertificateInventory(t, ctx, e, site.ID, certificateID, fingerprint, log)
@@ -421,6 +494,193 @@ func TestLibraryCertificateAcrossWebServers(t *testing.T) {
 				t.Fatalf("Caddy archive was lost or the renewal scope was retained after uninstall: %v", err)
 			}
 		}
+	}
+}
+
+func verifyPanelSharedCertificateDeletion(t *testing.T, ctx context.Context, e *Engine, site model.Resource, cert, key []byte, fingerprint string, log func(string)) {
+	t.Helper()
+	var err error
+	site, err = e.load(site.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := e.Execute(ctx, model.Operation{Name: "site.certificate", Resource: site, Params: model.Config{
+		"certificate": string(cert), "privateKey": string(key),
+	}}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldConfigPath := e.PanelConfigPath
+	e.PanelConfigPath = filepath.Join(e.Root, "web-tls-fixture-panel.json")
+	defer func() { e.PanelConfigPath = oldConfigPath }()
+	old := runtimeconfig.Default()
+	old.Protocol, old.PublicHost = "https", site.Name
+	if err := runtimeconfig.Save(e.PanelConfigPath, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.panelCertificatePath(), append(slices.Clone(cert), key...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.refreshPanelCertificateInventory(); err != nil {
+		t.Fatal(err)
+	}
+	requestID := result.String("certificateId")
+	plan, preview, err := e.planCertificateDeletion(requestID, false)
+	if err != nil || preview.String("blocker") != "" || plan.PanelID == "" || len(plan.Sites) != 1 {
+		t.Fatal("the preview must include both HTTPS targets", preview, err)
+	}
+	next := old
+	next.Protocol = "http"
+	if err := runtimeconfig.Save(e.PanelConfigPath, next); err != nil {
+		t.Fatal(err)
+	}
+	pending := pendingPanel{Old: old, Next: next, DeleteRequestID: requestID, DeleteRevision: plan.Revision,
+		DeleteCertificateID: plan.PanelID, DeleteCertificateSHA: plan.Fingerprint}
+	if err := e.savePending(pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.confirmPanelCertificateDeletion(ctx, pending, log); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.recoverCertificateDeletions(ctx); err != nil {
+		t.Fatal("restart must recover the committed website deletion", err)
+	}
+	if err := e.finishPanelCertificateDeletion(ctx, pending, log); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(e.pendingPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.refreshPanelCertificateInventory(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(e.panelCertificatePath()); !os.IsNotExist(err) {
+		t.Fatal("panel certificate still exists", err)
+	}
+	if err := verifyRetiredCertificate(ctx, []string{site.Name}, fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	var receipt model.Config
+	receiptID := certificateDeletionResultID(requestID, "", plan.Revision)
+	if err := e.readCertificateRecord(certificateDeletionResults, receiptID, &receipt); err != nil || receipt["sites"] == nil {
+		t.Fatal("missing completed website deletion receipt", err)
+	}
+}
+
+func verifyCaddyAutoCertificateDeletion(t *testing.T, ctx context.Context, e *Engine, site model.Resource, instanceDir string, caBundle []byte, log func(string)) {
+	t.Helper()
+	caPath := filepath.Join(instanceDir, "conf", "pebble-ca.pem")
+	if err := os.WriteFile(caPath, caBundle, 0644); err != nil {
+		t.Fatal(err)
+	}
+	caddyfile := filepath.Join(instanceDir, "conf", "Caddyfile")
+	initial, err := os.ReadFile(caddyfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := " acme_ca " + e.testACMEDirectory + "\n acme_ca_root " + caPath + "\n"
+	config := strings.Replace(string(initial), "{\n", "{\n"+options, 1)
+	if err := security.WriteAtomic(caddyfile, []byte(config), 0644); err != nil {
+		t.Fatal(err)
+	}
+	site, err = e.load(site.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	site.Config["tlsMode"], site.Config["email"], site.Config["acceptACMETerms"] = "caddy-auto", "opsview@example.test", true
+	if _, err := e.Execute(ctx, model.Operation{Name: "site.apply", Resource: site}, log); err != nil {
+		t.Fatal(err)
+	}
+	id := caddyCertificateID(site.ID, []string{site.Name})
+	var row libraryCertificate
+	scanCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	for {
+		if _, err := e.Execute(scanCtx, model.Operation{Name: "ssl.scan"}, log); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.readCertificateRecord("library", id, &row); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		select {
+		case <-scanCtx.Done():
+			t.Fatal("Caddy automatic certificate was not archived")
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	var material libraryCertificate
+	if err := e.readCertificateRecord("versions/"+id, row.Fingerprint, &material); err != nil {
+		t.Fatal(err)
+	}
+	duplicate, err := e.Execute(ctx, model.Operation{Name: "ssl.import", Params: model.Config{
+		"certificate": string(material.Certificate), "privateKey": string(material.PrivateKey),
+	}}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Selecting the imported copy must discover the automatic Caddy binding.
+	verifyLiveCertificateDeletion(t, ctx, e, duplicate.String("certificateId"), row.Fingerprint, []model.Resource{site}, log)
+	if err := e.readCertificateRecord("library", id, &row); !os.IsNotExist(err) {
+		t.Fatal("the automatic record was not removed with the duplicate", err)
+	}
+	current, err := e.load(site.ID)
+	if err != nil || caddyTLSForHost(current.Config, site.Name) || current.Config.String("certificateDisabledDomains") != site.Name {
+		t.Fatal("Caddy automatic HTTPS was not disabled for the deleted authority", err)
+	}
+}
+
+func verifyLiveCertificateDeletion(t *testing.T, ctx context.Context, e *Engine, certificateID, fingerprint string, sites []model.Resource, log func(string)) {
+	t.Helper()
+	resource := model.Resource{ID: certificateID, Kind: "certificate"}
+	preview, err := e.Execute(ctx, model.Operation{Name: "ssl.delete-preview", Resource: resource}, log)
+	if err != nil || preview.String("blocker") != "" {
+		t.Fatal("certificate deletion preview", preview, err)
+	}
+	targets, _ := preview["targets"].([]model.Config)
+	if len(targets) != len(sites) {
+		t.Fatalf("certificate deletion omitted shared references: %v", targets)
+	}
+	remove := model.Operation{Name: "ssl.delete", Resource: resource, Params: model.Config{"revision": "stale"}}
+	if _, err := e.Execute(ctx, remove, log); err == nil {
+		t.Fatal("stale deletion preview was accepted")
+	}
+	var domains []string
+	for _, site := range sites {
+		domains = append(domains, site.Name)
+	}
+	if err := probeLibraryCertificate(ctx, domains, fingerprint); err != nil {
+		t.Fatal("stale deletion changed the live ingress", err)
+	}
+	remove.Params["revision"] = preview.String("revision")
+	result, err := e.Execute(ctx, remove, log)
+	if err != nil || result.String("certificateId") != certificateID {
+		t.Fatal("certificate deletion did not record the completed operation", err)
+	}
+	if _, err := e.Execute(ctx, remove, log); err != nil {
+		t.Fatal("same deletion could not recover its original receipt", err)
+	}
+	if err := verifyRetiredCertificate(ctx, domains, fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	for _, site := range sites {
+		current, err := e.load(site.ID)
+		if err != nil || current.Config.Bool("tls") || current.Config.Bool("redirectHTTPS") {
+			t.Fatal("certificate deletion did not update the site configuration", err)
+		}
+		for _, name := range []string{"fullchain.pem", "key.pem"} {
+			if _, err := os.Stat(filepath.Join(e.Root, "sites", site.ID, "cert", name)); !os.IsNotExist(err) {
+				t.Fatal("site certificate material was not removed", err)
+			}
+		}
+	}
+	if _, err := e.Execute(ctx, model.Operation{Name: "ssl.scan"}, log); err != nil {
+		t.Fatal(err)
+	}
+	var row libraryCertificate
+	if err := e.readCertificateRecord("library", certificateID, &row); !os.IsNotExist(err) {
+		t.Fatal("a scan registered the deleted certificate again", err)
 	}
 }
 

@@ -484,7 +484,8 @@ else
         [[ $choice == 0 ]] && exit 0
         if [[ $choice =~ ^[1-9][0-9]?$ ]] && (( choice < ${#commands[@]} )); then
             read -r -a selected <<< "${commands[choice]}"
-            (run "${selected[@]}") || :
+            run "${selected[@]}"
+            exit $?
         else
             printf '无效编号。\n'
         fi

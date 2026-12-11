@@ -140,8 +140,11 @@ func (s *Store) taskKeys(tx *sql.Tx, op model.Operation) []string {
 	}
 	if strings.HasPrefix(op.Name, "ssl.") && op.Name != "ssl.list" {
 		add("ssl-library")
-		if op.Name == "ssl.scan" || op.Name == "ssl.renew" || op.Name == "ssl.dns-continue" || op.Name == "ssl.issue" && op.Params.String("method") == "http" {
+		if op.Name == "ssl.delete" || op.Name == "ssl.scan" || op.Name == "ssl.renew" || op.Name == "ssl.dns-continue" || op.Name == "ssl.issue" && op.Params.String("method") == "http" || op.Name == "ssl.edit" && op.Params.String("fingerprint") != "" {
 			add("nginx-entry")
+		}
+		if op.Name == "ssl.issue" {
+			add(op.Params.String("siteId"))
 		}
 	}
 	if op.Name == "site.certificate" {

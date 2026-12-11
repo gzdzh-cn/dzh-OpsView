@@ -42,6 +42,14 @@ func caddyFiles(builder *strings.Builder, directory string, documents []string) 
 	fmt.Fprintln(builder, "}")
 }
 
+func caddyCertificateDisabledDomains(config model.Config) []string {
+	return strings.Fields(config.String("certificateDisabledDomains"))
+}
+
+func caddyTLSForHost(config model.Config, host string) bool {
+	return config.Bool("tls") && !slices.Contains(caddyCertificateDisabledDomains(config), host)
+}
+
 func writeCaddySite(r, inst model.Resource, base string) string {
 	c := r.Config
 	bindings, _ := logic.SiteBindings(c, inst.Config.Int("port"))
@@ -49,7 +57,7 @@ func writeCaddySite(r, inst model.Resource, base string) string {
 	tlsHosts := map[string]bool{}
 	for _, binding := range bindings {
 		writeCaddyListener(&out, r, binding, base, false)
-		if c.Bool("tls") && !tlsHosts[binding.Host] {
+		if caddyTLSForHost(c, binding.Host) && !tlsHosts[binding.Host] {
 			tlsHosts[binding.Host] = true
 			writeCaddyListener(&out, r, binding, base, true)
 		}
@@ -98,7 +106,7 @@ func writeCaddyListener(out *strings.Builder, r model.Resource, binding logic.Si
 	switch {
 	case siteUnavailable(r):
 		fmt.Fprintln(out, "  respond 403")
-	case !https && c.Bool("tls") && c.Bool("redirectHTTPS"):
+	case !https && caddyTLSForHost(c, binding.Host) && c.Bool("redirectHTTPS"):
 		fmt.Fprintf(out, "  redir %s 301\n", strconv.Quote("https://"+net.JoinHostPort(binding.Host, "443")+"{uri}"))
 	default:
 		writeCaddyPolicies(out, r, https)
@@ -361,7 +369,7 @@ func probeCaddySite(ctx context.Context, r, inst model.Resource) error {
 	defer cancel()
 	for _, binding := range bindings {
 		protocol, port := "http", binding.Port
-		if r.Config.Bool("tls") && r.Config.String("tlsMode") != "caddy-auto" {
+		if caddyTLSForHost(r.Config, binding.Host) && r.Config.String("tlsMode") != "caddy-auto" {
 			protocol, port = "https", 443
 		}
 		host := strings.Replace(binding.Host, "*.", "opsview-health.", 1)

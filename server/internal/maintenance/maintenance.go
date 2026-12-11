@@ -100,6 +100,9 @@ func (r *Runner) line(prompt string) (string, error) {
 	}
 	return strings.TrimSpace(v), nil
 }
+
+var errCanceled = errors.New("已取消")
+
 func (r *Runner) confirm(prompt string, yes bool) error {
 	if yes {
 		return nil
@@ -112,7 +115,7 @@ func (r *Runner) confirm(prompt string, yes bool) error {
 		return e
 	}
 	if s != "y" && s != "Y" {
-		return errors.New("已取消")
+		return errCanceled
 	}
 	return nil
 }
@@ -143,17 +146,16 @@ func (r *Runner) menu() error {
 			e = r.command(strings.Fields(command))
 		}
 		if e != nil {
-			if errors.Is(e, errUninstalled) {
+			if errors.Is(e, errCanceled) {
+				fmt.Fprintln(r.Out, errCanceled)
 				return nil
 			}
-			if Commands[n-1] == "uninstall" {
-				return e
-			}
-			if errors.Is(e, io.EOF) {
+			if errors.Is(e, errUninstalled) || errors.Is(e, io.EOF) {
 				return nil
 			}
-			fmt.Fprintln(r.Err, "操作失败：", e)
+			return e
 		}
+		return nil
 	}
 }
 func (r *Runner) exec(name string, args ...string) error {
@@ -275,6 +277,9 @@ func (r *Runner) command(args []string) error {
 			v, e := r.line("新用户名（留空取消）：")
 			if e != nil {
 				return e
+			}
+			if v == "" {
+				return errCanceled
 			}
 			name = v
 		} else {

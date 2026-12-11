@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "OpsView API",
-    "version": "0.1.15"
+    "version": "0.1.18"
   },
   "paths": {
     "/api/v1/health": {
@@ -1302,6 +1302,12 @@
                   },
                   "acceptTerms": {
                     "type": "boolean"
+                  },
+                  "siteId": {
+                    "type": "string"
+                  },
+                  "siteRevision": {
+                    "type": "integer"
                   }
                 },
                 "required": [
@@ -1318,7 +1324,7 @@
     "/api/v1/ssl/{id}/renew": {
       "post": {
         "operationId": "post_ssl_id_renew",
-        "summary": "续期并重新部署证书",
+        "summary": "续期并重新部署证书。SaaS 受管主域证书须提供当前站点修订和证书指纹",
         "security": [
           {
             "session": []
@@ -1382,10 +1388,22 @@
                 "properties": {
                   "acceptTerms": {
                     "type": "boolean"
+                  },
+                  "siteId": {
+                    "type": "string"
+                  },
+                  "siteRevision": {
+                    "type": "integer"
+                  },
+                  "fingerprint": {
+                    "type": "string"
                   }
                 },
                 "required": [
-                  "acceptTerms"
+                  "acceptTerms",
+                  "siteId",
+                  "siteRevision",
+                  "fingerprint"
                 ]
               }
             }
@@ -1547,9 +1565,9 @@
       }
     },
     "/api/v1/ssl/{id}": {
-      "delete": {
-        "operationId": "delete_ssl_id",
-        "summary": "删除未引用的证书",
+      "patch": {
+        "operationId": "patch_ssl_id",
+        "summary": "修改证书显示名称或更换已导入的 PEM 证书",
         "security": [
           {
             "session": []
@@ -1603,7 +1621,239 @@
               "type": "string"
             }
           }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "fingerprint": {
+                    "type": "string"
+                  },
+                  "certificate": {
+                    "type": "string"
+                  },
+                  "privateKey": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "delete_ssl_id",
+        "summary": "按预检修订停用站点 HTTPS 并删除证书",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "httpSession": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "校验失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "409": {
+            "description": "资源冲突"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
         ]
+      }
+    },
+    "/api/v1/ssl/{id}/delete-preview": {
+      "get": {
+        "operationId": "get_ssl_id_delete_preview",
+        "summary": "核对删除影响与当前修订",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "httpSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "校验失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "409": {
+            "description": "资源冲突"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/ssl/{id}/panel-delete": {
+      "post": {
+        "operationId": "post_ssl_id_panel_delete",
+        "summary": "暂存面板证书删除及 HTTP 入口切换，重新连接确认后清除证书",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "httpSession": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "校验失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "409": {
+            "description": "资源冲突"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "revision",
+                  "password"
+                ]
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/ssl/{id}/dns-order": {
@@ -3801,6 +4051,20 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           }
         ]
       }
@@ -4122,6 +4386,95 @@
             }
           }
         ]
+      }
+    },
+    "/api/v1/instances/{id}/logs/clear": {
+      "post": {
+        "operationId": "post_instances_id_logs_clear",
+        "summary": "推进 Caddy 面板运行日志的清除位置",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "httpSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "cleared": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "cleared"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "校验失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "409": {
+            "description": "资源冲突"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirmed": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ]
+                  }
+                },
+                "required": [
+                  "confirmed"
+                ]
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/resources/{id}/actions/session": {
@@ -5675,7 +6028,7 @@
     "/api/v1/settings/saas/connections": {
       "post": {
         "operationId": "post_settings_saas_connections",
-        "summary": "生成、重新生成、确认或删除 SaaS 对接，需要重新验证管理员身份",
+        "summary": "管理 SaaS 对接，删除需要输入确认文字，其他操作需要重新验证管理员身份",
         "security": [
           {
             "session": []
@@ -5782,7 +6135,8 @@
                     "type": "string"
                   },
                   "confirmation": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "删除对接时填写「确认删除」，核对绑定时填写校验码。"
                   },
                   "ingress_addresses": {
                     "type": "array",
@@ -15263,6 +15617,36 @@
                 "createdAt"
               ]
             }
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "cursor": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "cursor",
+                "text"
+              ]
+            }
+          },
+          "before": {
+            "type": "string"
+          },
+          "after": {
+            "type": "string"
+          },
+          "hasNewer": {
+            "type": "boolean"
+          },
+          "reset": {
+            "type": "boolean"
           }
         },
         "required": [

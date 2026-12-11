@@ -2,6 +2,8 @@
 import RefreshButton from '../components/RefreshButton.vue'
 import { confirmAction } from '../lib/confirm'
 import PageTabs from '../components/PageTabs.vue'
+import Certificates from './Certificates.vue'
+import CertificateTerms from '../components/CertificateTerms.vue'
 import PemFields from '../components/PemFields.vue'
 import { isInstalled } from '../lib/installation'
 import ToolbarSearch from '../components/ToolbarSearch.vue'
@@ -11,7 +13,7 @@ import AppDialog from '../components/AppDialog.vue'
 import { queries, isAbort } from '../lib/query'
 import { usePageState } from '../composables/pageState'
 import DataList from '../components/DataList.vue'
-import { computed, ref, watch, onBeforeUnmount } from 'vue'
+import { computed, nextTick, ref, watch, onBeforeUnmount, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { usePanel } from '../stores/panel'
@@ -24,7 +26,6 @@ import {
   date,
   type Resource,
   type Config,
-  type Task,
 } from '../lib/api'
 import SiteCreate from '../components/SiteCreate.vue'
 import SiteRuntimeFields from '../components/SiteRuntimeFields.vue'
@@ -38,7 +39,7 @@ import SiteConfigViewer from '../components/SiteConfigViewer.vue'
 import SiteAlerts from '../components/SiteAlerts.vue'
 import SiteSafety from '../components/SiteSafety.vue'
 import { observeSiteTask } from '../lib/siteTask'
-import { certificateCoversSite, type CertificateLibrary } from '../lib/certificates'
+import { certificateLifetime, certificateSources, siteCertificateDomains, type CertificateLibrary, type LibraryCertificate } from '../lib/certificates'
 const route = useRoute()
 const reads = new AbortController()
 onBeforeUnmount(() => reads.abort())
@@ -66,14 +67,38 @@ const panel = usePanel(),
   directories = ref<string[]>([]),
   cert = ref({ certificate: '', privateKey: '' })
 if (route.query.tab) tab.value = String(route.query.tab)
-const availableCertificates = ref<CertificateLibrary['rows']>([])
+const sslTab = ref('current')
+const library = ref<CertificateLibrary>()
+const libraryError = ref('')
+let inventoryRead: Promise<void> | undefined
+function updateLibrary(result: CertificateLibrary) {
+  library.value = result
+  libraryError.value = ''
+}
+function loadLibrary() {
+  if (inventoryRead) return inventoryRead
+  inventoryRead = api<CertificateLibrary>('/ssl', { signal: reads.signal })
+    .then(updateLibrary)
+    .catch((cause) => {
+      if (!isAbort(cause)) libraryError.value = errorText(cause)
+    })
+    .finally(() => { inventoryRead = undefined })
+  return inventoryRead
+}
+onMounted(() => void loadLibrary())
+watch(sslTab, () => clearCertificateUpload())
+watch([settingsOpen, page, () => selected.value?.id], () => {
+  certUpload.value = false
+  cert.value = { certificate: '', privateKey: '' }
+  sslTab.value = 'current'
+  if (settingsOpen.value && page.value === 'ssl') void loadLibrary()
+})
 const certUpload = ref(false)
 const certBusy = ref(false)
 function clearCertificateUpload() {
   certUpload.value = false
   cert.value = { certificate: '', privateKey: '' }
 }
-watch([settingsOpen, page, () => selected.value?.id], clearCertificateUpload)
 async function uploadCertificate() {
   const site = selected.value
   if (!site || certBusy.value || !cert.value.certificate.trim() || !cert.value.privateKey.trim()) return
@@ -84,44 +109,70 @@ async function uploadCertificate() {
     certBusy.value = false
   }
 }
-const chosenCertificate = ref('')
-const compatibleCertificates = computed(() => {
-  const site = selected.value
-  if (!site || site.config.saasManagedRevision || site.config.saasPrepareProof) return []
-  return availableCertificates.value.filter((item) => certificateCoversSite(item, site.config))
-})
-watch([page, () => selected.value?.id], async ([tab, id]) => {
-  availableCertificates.value = []
-  chosenCertificate.value = ''
-  if (tab !== 'ssl' || !id) return
-  try {
-    const result = await api<CertificateLibrary>('/ssl', { signal: reads.signal })
-    if (selected.value?.id === id && page.value === 'ssl') availableCertificates.value = result.rows
-  } catch (err) {
-    if (!isAbort(err) && selected.value?.id === id) error.value = errorText(err)
-  }
-})
-async function deployCertificate() {
-  const site = selected.value
-  if (!site || !chosenCertificate.value) return
-  saving.value = true
-  error.value = ''
-  try {
-    const task = await post<Task>('/ssl/' + chosenCertificate.value + '/deploy', {
-      siteId: site.id,
-      revision: site.revision,
-    })
-    const result = await observeSiteTask(task.id, reads.signal)
-    if (result.state !== 'succeeded') throw new Error(result.error || '证书部署未完成')
-    await panel.refresh(['resources', 'tasks'], true)
-    if (selected.value?.id === site.id) {
-      selected.value = panel.kind('site').find((item) => item.id === site.id) || site
+function domainCertificates(site: Resource) {
+  const config = site.config
+  const rows = library.value?.rows || []
+  const main = rows.find((row) =>
+    (row.id === config.certificateId || (row.owner === site.id && !row.saasAlias)) &&
+    row.fingerprint === (config.saasTLSFingerprint || config.certificateFingerprint),
+  )
+  const disabledDomains = String(config.certificateDisabledDomains || '').split(/\s+/)
+  const result = siteCertificateDomains(config).map((domain) => {
+    const record = config.tlsMode === 'caddy-auto'
+      ? rows.find((row) => row.caddySite === site.id && row.renewalSource === 'caddy' && row.domains.includes(domain))
+      : main
+    return {
+      domain, record, disabled: disabledDomains.includes(domain),
+      expires: record?.expires || (config.tlsMode !== 'caddy-auto' ? config.certificateExpires as string : undefined),
     }
-    ElMessage.success('证书已部署并通过 HTTPS 检查')
-  } catch (err) {
-    if (!isAbort(err)) error.value = errorText(err)
-  } finally {
-    saving.value = false
+  })
+  for (const row of rows) {
+    if (row.owner === site.id && row.saasAlias && !result.some((item) => item.domain === row.saasAlias)) {
+      result.push({ domain: row.saasAlias, record: row, expires: row.expires, disabled: false })
+    }
+  }
+  return result
+}
+function siteSSLLabel(site: Resource) {
+  if (!site.config.tls) return '未部署'
+  const entries = domainCertificates(site)
+  const expiry = entries.map((item) => item.expires)
+    .filter((value): value is string => Number.isFinite(Date.parse(value || '')))
+    .sort((a, b) => Date.parse(a) - Date.parse(b))[0]
+  return certificateLifetime(expiry)
+}
+const currentCertificates = computed(() => selected.value ? domainCertificates(selected.value) : [])
+const currentSSLState = computed(() => {
+  if (!selected.value?.config.tls) return '未部署 SSL'
+  const label = siteSSLLabel(selected.value)
+  if (label === '待核验' || currentCertificates.value.some((item) => !item.disabled && !item.expires)) return '待核验'
+  return label === '已过期' ? '证书已过期' : '已部署 SSL'
+})
+const ownsCertificateSettings = computed(() => !(
+  selected.value?.config.saasPrepareProof || selected.value?.config.saasManagedRevision ||
+  selected.value?.config.saasPrepareOwner || selected.value?.config.saasPrepareDomainGroup
+))
+const canRenewCurrentCertificate = computed(() => !!(
+  selected.value?.config.tls && selected.value.config.tlsMode !== 'caddy-auto' &&
+  selected.value.config.certificateProvider === 'acme'
+))
+function siteCertificateSource(row?: LibraryCertificate) {
+  if (row) return certificateSources[row.source]
+  const provider = selected.value?.config.certificateProvider
+  if (provider === 'acme') return certificateSources.letsencrypt
+  if (provider === 'caddy') return certificateSources.caddy
+  return provider === 'uploaded' ? certificateSources.uploaded : '待核验'
+}
+async function onCertificateLibraryUpdated(result: CertificateLibrary) {
+  updateLibrary(result)
+  const current = selected.value
+  if (!current || dirty.value) return
+  const fresh = panel.kind('site').find((item) => item.id === current.id)
+  if (fresh && current.id === selected.value?.id) {
+    selected.value = fresh
+    draft.value = JSON.parse(JSON.stringify(fresh.config))
+    draftName.value = fresh.name
+    baseline.value = JSON.stringify([draftName.value, draft.value])
   }
 }
 const webServers = computed(() =>
@@ -163,7 +214,7 @@ async function refreshSites() {
   refreshing.value = true
   try {
     await panel.refresh(['resources', 'tasks'])
-    await Promise.all(rows.value.map(loadTraffic))
+    await Promise.all([loadLibrary(), ...rows.value.map(loadTraffic)])
     if (panel.errors.resources) error.value = panel.errors.resources
   } finally {
     refreshing.value = false
@@ -249,25 +300,28 @@ const runtime = computed({
   },
 })
 const dirty = computed(() => JSON.stringify([draftName.value, draft.value]) !== baseline.value)
-async function confirmLeave() {
-  if (!dirty.value) return true
-  try {
-    await confirmAction('当前修改尚未保存，是否放弃？', '未保存的修改', {
-      confirmButtonText: '放弃修改',
-      cancelButtonText: '继续编辑',
-    })
-    return true
-  } catch {
-    return false
+const discardOpen = ref(false)
+const discardActions = ref<HTMLElement>()
+let discardAction: (() => void) | undefined
+function requestSettingsLeave(proceed: () => void) {
+  if (saving.value || discardOpen.value) return
+  if (!settingsOpen.value || !dirty.value) {
+    proceed()
+    return
   }
+  discardAction = proceed
+  discardOpen.value = true
 }
-async function closeSettings(done: () => void) {
-  if (saving.value) return
-  if (await confirmLeave()) done()
+function focusContinueEditing() {
+  void nextTick(() => discardActions.value?.querySelector('button')?.focus({ preventScroll: true }))
 }
-async function switchPage(key: string) {
-  if (key === page.value) return
-  if (dirty.value && !(await confirmLeave())) return
+function closeSettings(done: () => void) {
+  requestSettingsLeave(done)
+}
+function switchPage(key: string) {
+  if (key !== page.value) requestSettingsLeave(() => void showSettingsPage(key))
+}
+async function showSettingsPage(key: string) {
   if (dirty.value && selected.value) {
     draft.value = JSON.parse(JSON.stringify(selected.value.config))
     draftName.value = selected.value.name
@@ -277,6 +331,12 @@ async function switchPage(key: string) {
   if (['logs', 'process'].includes(key)) await loadLogs()
   if (key === 'subdirectories') await loadDirectories()
 }
+function closeDiscard(discard: boolean) {
+  const proceed = discardAction
+  discardAction = undefined
+  discardOpen.value = false
+  if (discard) proceed?.()
+}
 function phpLabel(row: Resource) {
   if (row.config.type === 'static') return '静态'
   return (
@@ -284,17 +344,27 @@ function phpLabel(row: Resource) {
     '关联异常'
   )
 }
-async function open(row: Resource) {
+async function open(row: Resource, tab = 'general') {
   selected.value = row
   draft.value = JSON.parse(JSON.stringify(row.config))
   draftName.value = row.name
   baseline.value = JSON.stringify([draftName.value, draft.value])
   directories.value = []
   settingsOpen.value = true
-  page.value = 'general'
+  page.value = tab
   error.value = ''
-  await loadTraffic(row)
+  if (tab === 'general') await loadTraffic(row)
 }
+const linkedSSLSite = computed(() => panel.kind('site').find((row) => row.id === route.query.sslSite)?.id)
+watch(linkedSSLSite, (id) => {
+  const site = id && panel.kind('site').find((row) => row.id === id)
+  if (!site) return
+  requestSettingsLeave(() => {
+    tab.value = ['app', 'managed'].includes(site.config.type) ? 'other' :
+      site.config.type === 'static' ? 'php' : site.config.type
+    void open(site, 'ssl')
+  })
+}, { immediate: true })
 async function loadTraffic(row: Resource) {
   try {
     traffic.value[row.id] = await queries.read(
@@ -384,16 +454,31 @@ async function loadDirectories() {
     if (!isAbort(e) && selected.value?.id === id) error.value = errorText(e)
   }
 }
+function saveSSLSettings() {
+  if (draft.value.tlsMode === 'caddy-auto') draft.value.acceptACMETerms = true
+  return save()
+}
 async function run(row: Resource, op: string, params: Config = {}) {
   try {
     await confirmAction(
-      `确认对 ${row.name} 执行${op === 'stop' ? '停止访问' : op === 'resume' ? '恢复访问' : op === 'renew' ? '申请 / 续期证书' : '操作'}？`,
+      `确认对 ${row.name} 执行${op === 'stop' ? '停止访问' : op === 'resume' ? '恢复访问' : op === 'renew' ? '申请 / 续期证书' : '操作'}？${op === 'renew' ? '\n确认即同意 Let’s Encrypt 订户协议。' : ''}`,
       op === 'certificate' ? '验证并上传站点证书' : '网站管理',
       { confirmButtonText: '确认', cancelButtonText: '取消' },
     )
-    await action(row.id, op, params)
-    await panel.refresh()
-    ElMessage.success('任务已提交')
+    const queued = await action(row.id, op, op === 'renew' ? { ...params, acceptTerms: true } : params)
+    if (op === 'certificate' || op === 'renew') {
+      const result = await observeSiteTask(queued.id, reads.signal)
+      if (result.state !== 'succeeded') throw new Error(result.error || '证书任务未完成')
+      await panel.refresh(['resources', 'tasks'], true)
+      if (selected.value?.id === row.id) {
+        const library = await api<CertificateLibrary>('/ssl', { signal: reads.signal })
+        await onCertificateLibraryUpdated(library)
+      }
+      ElMessage.success('证书任务已完成')
+    } else {
+      await panel.refresh()
+      ElMessage.success('任务已提交')
+    }
     return true
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') error.value = errorText(e)
@@ -617,20 +702,13 @@ async function loadLogs() {
               </el-button>
             </template>
           </el-table-column>
-          <el-table-column label="SSL证书" width="150">
+          <el-table-column label="SSL" width="126">
             <template #default="{ row }">
               <el-button
                 link
-                :type="row.config.tls ? 'success' : 'info'"
-                @click="
-                  () => {
-                    open(row)
-                    page = 'ssl'
-                  }
-                "
-              >
-                {{ row.config.certificateExpires ? date(row.config.certificateExpires) : '未部署' }}
-              </el-button>
+                :type="siteSSLLabel(row) === '已过期' ? 'danger' : row.config.tls ? 'primary' : 'info'"
+                @click="open(row, 'ssl')"
+              >{{ siteSSLLabel(row) }}</el-button>
             </template>
           </el-table-column>
           <el-table-column label="操作" width="170" fixed="right">
@@ -868,80 +946,67 @@ async function loadLogs() {
         <template v-else-if="page === 'security' && selected">
           <SiteSafety :key="selected.id" :site-id="selected.id" />
         </template>
-        <template v-else-if="page === 'ssl'">
-          <p>当前证书：{{ date(selected?.config.certificateExpires) }}</p>
-          <el-form
-            label-position="top"
-            v-if="!selected?.config.saasPrepareProof && !selected?.config.saasManagedRevision"
-          >
-            <el-form-item label="从证书库部署">
-              <el-select
-                v-model="chosenCertificate"
-                filterable
-                placeholder="选择覆盖本站域名的证书"
-                no-data-text="没有可部署的证书"
+        <template v-else-if="page === 'ssl' && selected">
+          <PageTabs
+            v-model="sslTab"
+            label="站点 SSL"
+            :items="[
+              { name: 'current', label: '当前证书 · ' + currentSSLState },
+              { name: 'free', label: '免费证书' },
+            ]"
+          />
+          <section v-if="sslTab === 'current'" role="tabpanel" aria-label="当前证书">
+            <el-alert v-if="libraryError" :title="libraryError" type="error" :closable="false" />
+            <DataList v-if="selected.config.tls" :rows="currentCertificates" state-key="site-current-ssl" empty-text="暂无已核验的证书">
+              <el-table-column prop="domain" label="域名" min-width="145" />
+              <el-table-column label="签发者" min-width="125">
+                <template #default="{ row }">{{ row.record?.issuer || '待核验' }}</template>
+              </el-table-column>
+              <el-table-column label="来源" min-width="118">
+                <template #default="{ row }">{{ siteCertificateSource(row.record) }}</template>
+              </el-table-column>
+              <el-table-column label="到期时间" min-width="145">
+                <template #default="{ row }">
+                  <span :title="row.expires && !row.disabled ? date(row.expires) : undefined">
+                    {{ row.disabled ? '未部署' : certificateLifetime(row.expires) }}
+                  </span>
+                  <div v-if="row.expires && !row.disabled" class="form-help">{{ date(row.expires) }}</div>
+                </template>
+              </el-table-column>
+            </DataList>
+            <p v-else>此站尚未部署证书。可在「免费证书」申请或选择证书。</p>
+            <el-form v-if="ownsCertificateSettings" label-position="top" class="site-ssl-form">
+              <el-form-item
+                v-if="webServers.find((item) => item.id === selected?.config.instanceId)?.config.software === 'caddy'"
+                label="HTTPS 证书来源"
               >
-                <el-option
-                  v-for="item in compatibleCertificates"
-                  :key="item.id"
-                  :value="item.id"
-                  :label="item.domains.join('、') + ' · ' + date(item.expires)"
-                />
-              </el-select>
-            </el-form-item>
-            <DialogActions>
-              <router-link to="/ssl">SSL 管理</router-link>
-              <el-button
-                type="primary"
-                :loading="saving"
-                :disabled="!chosenCertificate"
-                @click="deployCertificate"
-              >
-                部署证书
-              </el-button>
-            </DialogActions>
-          </el-form>
-          <el-form label-position="top">
-            <router-link to="/settings?tab=common">在常用设置中管理证书申请邮箱</router-link>
-            <el-form-item
-              v-if="
-                webServers.find((item) => item.id === selected?.config.instanceId)?.config
-                  .software === 'caddy'
-              "
-              label="HTTPS 证书来源"
-            >
-              <el-select v-model="draft.tlsMode" placeholder="面板管理">
-                <el-option value="managed" label="面板管理" />
-                <el-option value="caddy-auto" label="Caddy 自动 HTTPS" />
-              </el-select>
-            </el-form-item>
-            <el-checkbox v-model="draft.acceptACMETerms">同意所选 ACME 服务条款</el-checkbox>
-            <el-form-item label="HTTPS 跳转">
-              <el-switch v-model="draft.redirectHTTPS" />
-            </el-form-item>
-          </el-form>
-          <DialogActions><el-button @click="save">保存申请设置</el-button></DialogActions>
-          <DialogActions>
-            <el-button
-              v-if="selected && draft.tlsMode !== 'caddy-auto'"
-              type="primary"
-              @click="run(selected, 'renew')"
-            >
-              免费申请 / 续期
-            </el-button>
-          </DialogActions>
-          <DialogActions v-if="!certUpload">
-            <el-button @click="certUpload = true">上传 PEM 证书</el-button>
-          </DialogActions>
-          <el-form v-else label-position="top" :disabled="certBusy">
-            <PemFields v-model="cert" />
-            <DialogActions>
-              <el-button @click="clearCertificateUpload">取消上传</el-button>
-              <el-button type="primary" :loading="certBusy" :disabled="!cert.certificate.trim() || !cert.privateKey.trim()" @click="uploadCertificate">
-                验证并上传证书
-              </el-button>
-            </DialogActions>
-          </el-form>
+                <el-select v-model="draft.tlsMode" placeholder="面板管理">
+                  <el-option value="managed" label="面板管理" />
+                  <el-option value="caddy-auto" label="Caddy 自动 HTTPS" />
+                </el-select>
+              </el-form-item>
+              <el-form-item v-if="selected.config.tls || draft.tlsMode === 'caddy-auto'" label="HTTPS 跳转">
+                <el-switch v-model="draft.redirectHTTPS" />
+              </el-form-item>
+              <CertificateTerms v-if="draft.tlsMode === 'caddy-auto' || canRenewCurrentCertificate && !certUpload" />
+              <PemFields v-if="certUpload" v-model="cert" />
+              <DialogActions>
+                <template v-if="certUpload">
+                  <el-button @click="clearCertificateUpload">取消上传</el-button>
+                  <el-button type="primary" :loading="certBusy" :disabled="!cert.certificate.trim() || !cert.privateKey.trim()" @click="uploadCertificate">验证并上传证书</el-button>
+                </template>
+                <template v-else>
+                  <el-button @click="certUpload = true">上传 PEM 证书</el-button>
+                  <el-button v-if="canRenewCurrentCertificate" @click="run(selected, 'renew')">续期证书</el-button>
+                  <el-button v-if="dirty" type="primary" @click="saveSSLSettings">保存 SSL 设置</el-button>
+                </template>
+              </DialogActions>
+            </el-form>
+            <p v-else class="form-help">此站的 HTTPS 由原 SaaS 部署管理。</p>
+          </section>
+          <section v-else role="tabpanel" aria-label="免费证书">
+            <Certificates :key="selected.id" :site="selected" @updated="onCertificateLibraryUpdated" />
+          </section>
         </template>
         <template v-else-if="page === 'traffic'">
           <h3>今日流量 {{ size(traffic[selected?.id || '']?.todayBytes) }}</h3>
@@ -1092,6 +1157,22 @@ async function loadLogs() {
       </el-button>
     </template>
   </AppDialog>
+  <AppDialog
+    v-model="discardOpen"
+    size="confirm"
+    title="未保存的修改"
+    :close-on-click-modal="false"
+    :before-close="(done: () => void) => { discardAction = undefined; done() }"
+    @opened="focusContinueEditing"
+  >
+    <p class="discard-description">当前设置尚未保存，确定要放弃修改吗？</p>
+    <template #footer>
+      <div ref="discardActions" class="discard-actions">
+        <el-button @click="closeDiscard(false)">继续编辑</el-button>
+        <el-button type="danger" @click="closeDiscard(true)">放弃修改</el-button>
+      </div>
+    </template>
+  </AppDialog>
   <AppDialog v-model="categoryOpen" title="网站分类" size="small" width="520px">
     <div class="page-toolbar">
       <el-input v-model="categoryName" placeholder="分类名称" />
@@ -1134,6 +1215,18 @@ async function loadLogs() {
   </AppDialog>
 </template>
 <style scoped>
+.discard-description {
+  margin: 0;
+  line-height: 1.6;
+}
+.discard-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.discard-actions :deep(.el-button) {
+  margin: 0;
+}
 .site-toolbar {
   display: flex;
   align-items: center;

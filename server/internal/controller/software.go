@@ -25,8 +25,11 @@ func (c *Controller) softwareRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	params := model.Config{}
-	for _, key := range []string{"file", "revision", "kind", "search", "siteId", "budgetMB", "since", "until", "level", "archive", "limit"} {
+	for _, key := range []string{"file", "revision", "kind", "search", "siteId", "budgetMB", "since", "until", "level", "archive", "limit", "before", "after"} {
 		params[key] = r.URL.Query().Get(key)
+	}
+	if operation == "logs" {
+		w.Header().Set("Cache-Control", "no-store")
 	}
 	if operation == "memory-budget" {
 		if budget := r.URL.Query().Get("budgetMB"); budget != "" {
@@ -53,6 +56,33 @@ func (c *Controller) softwareRead(w http.ResponseWriter, r *http.Request) {
 		fail(w, 422, err.Error())
 		return
 	}
+	send(w, 200, data)
+}
+
+func (c *Controller) clearCaddyLogs(w http.ResponseWriter, r *http.Request) {
+	resource, err := c.App.Store.Resource(r.PathValue("id"))
+	if err != nil || resource.Kind != "instance" || resource.Config.String("software") != "caddy" {
+		fail(w, 404, "Caddy 实例不存在")
+		return
+	}
+	var input struct {
+		Confirmed bool `json:"confirmed"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if !input.Confirmed {
+		fail(w, 400, "请先确认清除范围")
+		return
+	}
+	data, err := c.App.Executor.Execute(r.Context(), model.Operation{
+		Name: "instance.clear-service-log", Resource: resource, Params: model.Config{"confirmed": true},
+	}, func(string) {})
+	if err != nil {
+		fail(w, 409, err.Error())
+		return
+	}
+	c.App.Store.Audit("instance.clear-service-log", resource.ID, clientIP(r))
 	send(w, 200, data)
 }
 func (c *Controller) softwareValidate(w http.ResponseWriter, r *http.Request) {

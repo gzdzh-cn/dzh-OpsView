@@ -44,11 +44,15 @@ add('/ssl','get','证书库与部署元数据')
 add('/ssl/dns','get','DNS 密钥配置与授权域名')
 add('/ssl/dns','post','创建加密 DNS 密钥配置',body=obj({"name":string,"provider":string,"zones":string,"accessKey":string,"secretKey":string}),status='201')
 add('/ssl/import','post','导入 PEM 证书',ref('Task'),obj({"certificate":string,"privateKey":string}),status='202')
-add('/ssl/issue','post','通过文件、手动 DNS 或云 DNS 申请证书',ref('Task'),obj({"domains":string,"method":string,"profileId":string,"acceptTerms":{"type":"boolean"}},["domains","method","acceptTerms"]),status='202')
-add('/ssl/{id}/renew','post','续期并重新部署证书',ref('Task'),obj({"acceptTerms":{"type":"boolean"}}),status='202')
+add('/ssl/issue','post','通过文件、手动 DNS 或云 DNS 申请证书',ref('Task'),obj({"domains":string,"method":string,"profileId":string,"acceptTerms":{"type":"boolean"},"siteId":string,"siteRevision":{"type":"integer"}},["domains","method","acceptTerms"]),status='202')
+add('/ssl/{id}/renew','post','续期并重新部署证书。SaaS 受管主域证书须提供当前站点修订和证书指纹',ref('Task'),obj({"acceptTerms":{"type":"boolean"},"siteId":{"type":"string"},"siteRevision":{"type":"integer"},"fingerprint":{"type":"string"}}),status='202')
 add('/ssl/{id}/renewal','post','设置面板管理的续期验证方式',ref('Task'),config,status='202')
 add('/ssl/{id}/deploy','post','向指定站点修订部署证书',ref('Task'),obj({"siteId":string,"revision":{"type":"integer"}}),status='202')
-add('/ssl/{id}','delete','删除未引用的证书',ref('Task'),status='202')
+add('/ssl/{id}','patch','修改证书显示名称或更换已导入的 PEM 证书',ref('Task'),obj({"name":string,"fingerprint":string,"certificate":string,"privateKey":string},["name"]),status='202')
+add('/ssl/{id}/delete-preview','get','核对删除影响与当前修订')
+add('/ssl/{id}','delete','按预检修订停用站点 HTTPS 并删除证书',ref('Task'),status='202')
+paths['/api/v1/ssl/{id}']['delete'].setdefault('parameters', []).append({"name":"revision","in":"query","required":True,"schema":string})
+add('/ssl/{id}/panel-delete','post','暂存面板证书删除及 HTTP 入口切换，重新连接确认后清除证书',body=obj({"revision":string,"password":string,"code":string},["revision","password"]),status='202')
 add('/ssl/{id}/dns-order','post','继续原手动 DNS 订单',ref('Task'),status='202')
 add('/ssl/{id}/dns-order','delete','放弃手动 DNS 订单',ref('Task'),status='202')
 add('/ssl/scan','post','同步在用面板和站点证书',ref('Task'),status='202')
@@ -102,10 +106,15 @@ for name in ['budgetMB','values']: paths['/api/v1/instances/{id}/memory-budget']
 add('/instances/{id}/configuration','get','读取配置、字段、加密历史及当前修订',ref('ConfigurationDocument'))
 for name in ['file','revision','kind','search','siteId']:
  for view in ['configuration','logs']:paths['/api/v1/instances/{id}/'+view]['get'].setdefault('parameters',[]).append({'name':name,'in':'query','schema':string})
-for name in ['since','until','level','archive','limit']:
+for name in ['since','until','level','archive','limit','before','after']:
  paths['/api/v1/instances/{id}/logs']['get']['parameters'].append({'name':name,'in':'query','schema':string})
 schemas['SoftwareLogs']=obj({'content':string,'notice':string,'revision':string,'size':{'type':'integer'},'count':{'type':'integer'},'archive':string,'canRotate':{'type':'boolean'},'rotationNotice':string,'windowTruncated':{'type':'boolean'},'limited':{'type':'boolean'},'unknownTimeRecords':{'type':'integer'},'timezone':string,'windowBytes':{'type':'integer'},'archives':{'type':'array','items':obj({'name':string,'size':{'type':'integer'},'createdAt':string})}},['content'])
 paths['/api/v1/instances/{id}/logs']['get']['responses']['200']['content']['application/json']['schema']=ref('SoftwareLogs')
+schemas['SoftwareLogs']['properties'].update({
+ 'entries':{'type':'array','items':obj({'cursor':string,'text':string})},
+ 'before':string,'after':string,'hasNewer':{'type':'boolean'},'reset':{'type':'boolean'},
+})
+add('/instances/{id}/logs/clear','post','推进 Caddy 面板运行日志的清除位置',obj({'cleared':{'type':'boolean'}}),obj({'confirmed':{'type':'boolean','enum':[True]}}))
 paths['/api/v1/instances/{id}/session']['get'].setdefault('parameters',[]).append({'name':'siteId','in':'query','schema':string})
 schemas['PHPSession']=obj({'handler':{'type':'string','enum':['files','redis','memcached']},'revision':string,'expiredFiles':{'type':'integer'},'directory':string,'instanceId':string,'namespace':string,'isolated':{'type':'boolean','description':'当前目录或前缀是否为该范围独立值，旧配置不会自动替换'},'memcached':obj({'port':{'type':'integer','minimum':1,'maximum':65535},'saslEnabled':{'type':'boolean'},'saslUsername':string,'saslPassword':{'type':'string','description':'已有密码仅返回遮盖占位符，保存时原样提交可保留凭据'}})})
 schemas['PHPSessionSave']=obj({'operation':{'type':'string','enum':['save']},'siteId':string,'handler':{'type':'string','enum':['files','redis','memcached']},'baseRevision':string,'confirmed':{'type':'boolean','enum':[True]},'instanceId':string,'memcachedPort':{'type':'integer','minimum':1,'maximum':65535,'description':'仅连接本机 127.0.0.1，需已安装对应服务'},'saslEnabled':{'type':'boolean'},'saslUsername':string,'saslPassword':{'type':'string','writeOnly':True}},['operation','handler','baseRevision','confirmed'])
@@ -140,10 +149,10 @@ saas_connection = obj({
     'action':{'type':'string','enum':['generate','regenerate','confirm','delete','add','revoke','authorize-environment','update-ingress']},
     'id':string, 'listen':string, 'endpoint':string, 'sources':{'type':'array','items':string},
     'environment_allowed':{'type':'boolean'}, 'password':string, 'code':string,
-    'request':string, 'confirmation':string, 'ingress_addresses':{'type':'array','items':string},
+    'request':string, 'confirmation':{'type':'string','description':'删除对接时填写「确认删除」，核对绑定时填写校验码。'}, 'ingress_addresses':{'type':'array','items':string},
     'adopt_principal':string,
 })
-add('/settings/saas/connections','post','生成、重新生成、确认或删除 SaaS 对接，需要重新验证管理员身份',
+add('/settings/saas/connections','post','管理 SaaS 对接，删除需要输入确认文字，其他操作需要重新验证管理员身份',
     obj({'credential':string,'endpoint':string}), body=saas_connection)
 certificate_authorization = obj({"accepted":{"type":"boolean"}})
 add('/settings/saas/certificate-authorization','get','读取 SaaS 证书申请授权',certificate_authorization)

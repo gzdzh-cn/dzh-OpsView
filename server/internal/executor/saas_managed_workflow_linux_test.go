@@ -4080,7 +4080,32 @@ func TestSaaSManagedWorkflowSystemd(t *testing.T) {
 		if auto.Request != scheduled.Request || auto.Task != scheduled.Task || auto.LeafSHA == spec.PreviousSHA || auto.Version != rolled.ResourceVersion {
 			t.Fatalf("unexpected scheduled renewal: %+v", auto)
 		}
-		spec.PreviousSHA = auto.LeafSHA
+		libraryID := security.Hash("saas:" + res)[:32]
+		if _, err := app.QueueLibrarySaaSRenewal(ctx, libraryID, res, currentSite.Revision, spec.PreviousSHA); err == nil {
+			t.Fatal("library renewal accepted the superseded leaf")
+		}
+		select {
+		case <-time.After(time.Second):
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		manual, err := app.QueueLibrarySaaSRenewal(ctx, libraryID, res, currentSite.Revision, auto.LeafSHA)
+		if err != nil || manual.ID == "" {
+			t.Fatalf("library renewal did not queue: %+v %v", manual, err)
+		}
+		var libraryRenewal saasintegration.CertificateReceipt
+		poll(func() bool {
+			decode(send("GET", base+"certificate-renewals", nil, 200), &libraryRenewal)
+			if libraryRenewal.State == "interrupted" || libraryRenewal.State == "failed" || libraryRenewal.State == "reconcile" {
+				events, _ := store.Events(manual.ID, 0)
+				t.Fatalf("library renewal failed: %+v %+v", libraryRenewal, events)
+			}
+			return libraryRenewal.State == "ready"
+		})
+		if libraryRenewal.Task != manual.ID || libraryRenewal.LeafSHA == auto.LeafSHA || libraryRenewal.Version != rolled.ResourceVersion {
+			t.Fatalf("unexpected library renewal: %+v", libraryRenewal)
+		}
+		spec.PreviousSHA = libraryRenewal.LeafSHA
 		// Pebble timestamps are second-granular, so the immediate manual
 		// issuance must start in a later second to extend the expiry.
 		select {
@@ -4121,7 +4146,7 @@ func TestSaaSManagedWorkflowSystemd(t *testing.T) {
 			t.Fatal("renewal switched a published page")
 		}
 		beforeResume, err := store.ResourceContext(ctx, res)
-		if err != nil || beforeResume.Config.String("saasTLSFingerprint") != auto.LeafSHA || beforeResume.Revision != rolled.ResourceVersion {
+		if err != nil || beforeResume.Config.String("saasTLSFingerprint") != spec.PreviousSHA || beforeResume.Revision != rolled.ResourceVersion {
 			t.Fatalf("interrupted renewal published the receipt early: %+v %v", beforeResume, err)
 		}
 		// The CA really goes away; the original new certificate must still
@@ -4334,6 +4359,10 @@ func TestSaaSManagedWorkflowSystemd(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err = store.DB.Exec("UPDATE resources SET config=? WHERE id=? AND revision=?", store.Vault.Encrypt(siteCfg), res, currentSite.Revision); err != nil {
+			t.Fatal(err)
+		}
+		// Caddy loads the service-group copy prepared during validation.
+		if err := e.webConfig(ctx, inst, func(line string) { t.Log(line) }, false); err != nil {
 			t.Fatal(err)
 		}
 		if err := e.webConfig(ctx, inst, func(line string) { t.Log(line) }, true); err != nil {

@@ -39,6 +39,9 @@ func (e *Engine) panelRenewalMetadata() (model.Config, error) {
 func (e *Engine) panelCertificate(ctx context.Context, p model.Config, log func(string)) (model.Config, error) {
 	e.siteMu.Lock()
 	defer e.siteMu.Unlock()
+	if pending, err := e.loadPending(); err == nil && pending.DeleteCertificateID != "" {
+		return nil, errors.New("面板证书删除待确认")
+	}
 	if p.Bool("renew") {
 		saved, err := e.panelRenewalMetadata()
 		if err != nil {
@@ -218,6 +221,9 @@ func (e *Engine) panelCertificateInfo() model.Config {
 func (e *Engine) uploadPanelCertificate(p model.Config) (model.Config, error) {
 	e.siteMu.Lock()
 	defer e.siteMu.Unlock()
+	if pending, err := e.loadPending(); err == nil && pending.DeleteCertificateID != "" {
+		return nil, errors.New("面板证书删除待确认")
+	}
 	cert, key := []byte(p.String("certificate")), []byte(p.String("privateKey"))
 	pair, err := tls.X509KeyPair(cert, key)
 	if err != nil {

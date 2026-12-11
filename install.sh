@@ -32,6 +32,12 @@ validate_version() {
   [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+([.-][a-zA-Z0-9]+)*)?$ ]]
 }
 
+older_release() {
+  local target=${1%%-*} installed=${2%%-*}
+  [ "$target" != "$installed" ] &&
+    [ "$(printf '%s\n' "$target" "$installed" | LC_ALL=C sort -V | head -n 1)" = "$target" ]
+}
+
 check_host() {
   [ "$(uname -s)" = Linux ] || die '仅支持 Linux。'
   [ "$(id -u)" -eq 0 ] || die '请使用 root 或 sudo bash install.sh 执行。'
@@ -168,7 +174,15 @@ bootstrap_main() {
   directory=$(mktemp -d /tmp/opsview-install.XXXXXXXX)
   # shellcheck disable=SC2064 # Freeze the local temp path before this function returns.
   trap "rm -rf -- $(printf '%q' "$directory")" EXIT
-  [ -n "$version" ] || version=$(resolve_version "$directory")
+  if [ -z "$version" ]; then
+    version=$(resolve_version "$directory")
+    if [ "$mode" = update ] && installed=$("/opt/opsview/bin/opsview" version 2>/dev/null) &&
+      validate_version "v$installed" && older_release "$version" "v$installed"; then
+      stage_done
+      printf '当前版本 v%s 高于公开版 %s，无需升级。\n' "$installed" "$version"
+      return
+    fi
+  fi
   if [ "$mode" = update ] && [ -f /etc/opsview/panel.json ] && [[ "$version" =~ ^v0\.(0\.[0-9]+|1\.0)(-|$) ]]; then
     die '目标旧版本不支持运行配置及 ov，请使用 v0.1.1 或更新版本。'
   fi

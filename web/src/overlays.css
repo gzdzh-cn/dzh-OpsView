@@ -266,6 +266,26 @@
   overscroll-behavior: contain;
 }
 
+.ops-confirm-overlay .el-overlay-message-box {
+  display: grid;
+  place-items: center;
+  padding: var(--ops-overlay-gap);
+  overflow: hidden;
+}
+.ops-confirm-overlay .el-overlay-message-box::after {
+  display: none;
+}
+.ops-confirm-overlay .ops-confirm {
+  margin: 0;
+  translate: var(--ops-confirm-offset-x, 0) var(--ops-confirm-offset-y, 0);
+  white-space: pre-line;
+}
+@media (max-width: 700px) {
+  .ops-confirm-overlay .ops-confirm {
+    translate: none;
+  }
+}
+
 .ops-dialog.ops-dialog--confirm,
 .el-message-box {
   width: min(440px, calc(100vw - var(--ops-overlay-gap) * 2));

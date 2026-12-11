@@ -112,10 +112,11 @@ test('SSL library and website settings deploy only a covering certificate', asyn
     domains: [site.name], expires: '2099-01-01T00:00:00Z', notBefore: '2020-01-01T00:00:00Z',
     fingerprint: 'test-fingerprint',
   }
-  const unrelated = { ...certificate, id: 'unrelated', domains: ['other.example.test'] }
+  const unrelated = { ...certificate, id: 'unrelated', domains: ['other.example.test', '192.0.2.5'] }
+  const panelIP = { ...certificate, id: 'panel-ip', owner: 'panel', domains: ['192.0.2.6'] }
   await page.route('**/api/v1/resources', (route) => route.fulfill({ json: [nginxFixture, site] }))
   await page.route('**/api/v1/ssl', (route) =>
-    route.fulfill({ json: { rows: [certificate, unrelated], deployments: {} } }))
+    route.fulfill({ json: { rows: [certificate, unrelated, panelIP], deployments: {} } }))
   await page.route('**/api/v1/tasks', (route) =>
     route.fulfill({ json: [{ id: 'failed-renewal', resourceId: certificate.id, operation: 'ssl.renew', state: 'failed' }] }))
   await page.route('**/api/v1/settings/groups/panel', (route) =>
@@ -140,16 +141,182 @@ test('SSL library and website settings deploy only a covering certificate', asyn
   await page.getByRole('dialog').getByRole('button', { name: '关闭此对话框' }).click()
   await expect(page).toHaveTitle('opsview 运维面板')
   await page.goto('/sites?tab=php')
-  await page.getByRole('button', { name: site.name, exact: true }).click()
+  await page.getByRole('button', { name: '未部署', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: site.name + ' · 网站设置' })
-  await dialog.getByRole('button', { name: 'SSL 证书', exact: true }).click()
-  await dialog.getByRole('combobox', { name: '从证书库部署' }).press('Enter')
-  await expect(page.getByRole('option', { name: /other\.example\.test/ })).toHaveCount(0)
-  await page.getByRole('option', { name: /ssl\.example\.test/ }).click()
-  await dialog.getByRole('button', { name: '部署证书', exact: true }).click()
-  await expect(page.getByText('证书已部署并通过 HTTPS 检查')).toBeVisible()
+  await expect(dialog.getByRole('tab', { name: '当前证书 · 未部署 SSL' })).toBeVisible()
+  await dialog.getByRole('tab', { name: '免费证书', exact: true }).click()
+  const unrelatedRow = dialog.getByRole('row').filter({ hasText: 'other.example.test' })
+  await expect(unrelatedRow.getByRole('button', { name: '部署到本站' })).toBeDisabled()
+  await expect(dialog.getByRole('cell', { name: /192\.0\.2\.[56]/ })).toHaveCount(0)
+  await dialog.getByRole('row').filter({ hasText: site.name })
+    .getByRole('button', { name: '部署到本站' }).click()
+  await page.getByRole('dialog', { name: '部署证书', exact: true })
+    .getByRole('button', { name: '提交任务', exact: true }).click()
+  await expect(page.getByText('证书任务已完成')).toBeVisible()
   expect(deployed).toEqual({ siteId: site.id, revision: site.revision })
 })
+
+for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+  test(`SSL library only displays DNS names at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    const certificate = {
+      source: 'self-signed', notBefore: '2020-01-01T00:00:00Z',
+      expires: '2099-01-01T00:00:00Z', fingerprint: 'test-fingerprint',
+    }
+    const ipCertificates = [
+      { ...certificate, id: 'panel-ipv4', owner: 'panel', domains: ['192.0.2.10'] },
+      { ...certificate, id: 'panel-ipv6', owner: 'panel', source: 'letsencrypt', domains: ['2001:db8::10'] },
+    ]
+    const domainCertificates = [
+      { ...certificate, id: 'mixed', owner: 'panel', domains: ['panel.example.test', '192.0.2.11', '2001:db8::11'] },
+      { ...certificate, id: 'wildcard', source: 'uploaded', domains: ['*.example.test'] },
+    ]
+    let rows = [...ipCertificates, ...domainCertificates]
+    await page.route('**/api/v1/ssl', (route) => route.fulfill({ json: { rows, deployments: {} } }))
+    await page.route('**/api/v1/ssl/scan', (route) => {
+      rows = [...ipCertificates, ...domainCertificates]
+      return route.fulfill({ status: 202, json: { id: 'ssl-scan', state: 'queued' } })
+    })
+    await page.route('**/api/v1/tasks/ssl-scan', (route) =>
+      route.fulfill({ json: { id: 'ssl-scan', state: 'succeeded' } }))
+    await page.goto('/ssl')
+    const main = page.getByRole('main', { name: 'SSL 管理' })
+    await expect(main.getByRole('cell', { name: 'panel.example.test', exact: true })).toBeVisible()
+    await expect(main.getByRole('cell', { name: '*.example.test', exact: true })).toBeVisible()
+    await expect(main.getByRole('cell', { name: /192\.0\.2\.|2001:db8:/ })).toHaveCount(0)
+    rows = ipCertificates
+    await main.getByRole('button', { name: '刷新', exact: true }).click()
+    await expect(main.getByText('暂无证书', { exact: true })).toBeVisible()
+    await main.getByRole('button', { name: '同步现有证书' }).click()
+    await expect(main.getByRole('cell', { name: 'panel.example.test', exact: true })).toBeVisible()
+    await expect(main.getByRole('cell', { name: /192\.0\.2\.|2001:db8:/ })).toHaveCount(0)
+  })
+}
+
+test('editing an imported SSL certificate keeps replacement material out of the rename request', async ({ page }) => {
+  const certificate = {
+    id: '0123456789abcdef0123456789abcdef', source: 'uploaded',
+    domains: ['pem.example.test'], notBefore: '2020-01-01T00:00:00Z',
+    expires: '2099-01-01T00:00:00Z', fingerprint: 'a'.repeat(64),
+  }
+  await page.route('**/api/v1/ssl', (route) =>
+    route.fulfill({ json: { rows: [certificate], deployments: {} } }))
+  const edits: unknown[] = []
+  await page.route(`**/api/v1/ssl/${certificate.id}`, (route) => {
+    edits.push(route.request().postDataJSON())
+    return route.fulfill({ status: 202, json: { id: 'edit-certificate', state: 'queued' } })
+  })
+  await page.route('**/api/v1/tasks/edit-certificate', (route) =>
+    route.fulfill({ json: { id: 'edit-certificate', state: 'succeeded' } }))
+  await page.goto('/ssl')
+  const edit = page.getByRole('row').filter({ hasText: 'pem.example.test' }).getByRole('button', { name: '编辑' })
+  const dialog = page.getByRole('dialog', { name: '编辑证书' })
+  await edit.click()
+  await dialog.getByRole('button', { name: '更换 PEM 证书' }).click()
+  await dialog.getByRole('textbox', { name: 'PEM 私钥' }).fill('discarded-key')
+  await dialog.getByRole('button', { name: '取消更换' }).click()
+  await expect(dialog.getByRole('textbox', { name: 'PEM 私钥' })).toHaveCount(0)
+  await dialog.getByRole('textbox', { name: '显示名称' }).fill('站点 PEM')
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  expect(edits[0]).toEqual({ name: '站点 PEM' })
+  await edit.click()
+  await dialog.getByRole('button', { name: '更换 PEM 证书' }).click()
+  await expect(dialog.getByRole('textbox', { name: 'PEM 私钥' })).toHaveValue('')
+  await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
+  await dialog.getByRole('textbox', { name: 'PEM 证书链' }).fill('fixture-chain')
+  await dialog.getByRole('textbox', { name: 'PEM 私钥' }).fill('fixture-key')
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  expect(edits[1]).toEqual({ name: '', certificate: 'fixture-chain', privateKey: 'fixture-key', fingerprint: certificate.fingerprint })
+})
+
+test('editing a Caddy certificate opens the matching site SSL settings', async ({ page }) => {
+  const instance = { ...nginxFixture, config: { ...nginxFixture.config, software: 'caddy' } }
+  const site = {
+    id: 'caddy-ssl-site', kind: 'site', name: 'caddy.example.test', status: 'ready', revision: 1,
+    config: { instanceId: instance.id, type: 'static', domains: 'caddy.example.test', tls: true, tlsMode: 'caddy-auto' },
+  }
+  const certificate = {
+    id: '0123456789abcdef0123456789abcdef', source: 'caddy', renewalSource: 'caddy', caddySite: site.id,
+    domains: [site.name], notBefore: '2020-01-01T00:00:00Z', expires: '2099-01-01T00:00:00Z',
+    fingerprint: 'a'.repeat(64),
+  }
+  await page.route('**/api/v1/resources', (route) => route.fulfill({ json: [instance, site] }))
+  await page.route('**/api/v1/sites/caddy-ssl-site/traffic', (route) =>
+    route.fulfill({ json: { todayBytes: 0, hours: {} } }))
+  await page.route('**/api/v1/ssl', (route) =>
+    route.fulfill({ json: { rows: [certificate], deployments: {} } }))
+  await page.goto('/ssl')
+  await page.getByRole('row').filter({ hasText: site.name }).getByRole('button', { name: '编辑' }).click()
+  await page.getByRole('dialog', { name: '编辑证书' }).getByRole('link', { name: '打开站点 SSL 设置' }).click()
+  const dialog = page.getByRole('dialog', { name: site.name + ' · 网站设置' })
+  await expect(dialog.getByRole('tab', { name: /当前证书/ })).toHaveAttribute('aria-selected', 'true')
+  await expect(dialog.getByRole('button', { name: '上传 PEM 证书' })).toBeVisible()
+})
+
+for (const viewport of [{ width: 1320, height: 880 }, { width: 390, height: 740 }]) {
+  test(`SSL confirmation stays centered and preserves the site dialog at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    const notBefore = '2020-01-01T00:00:00Z'
+    const expires = new Date(Date.now() + 15.5 * 86400_000).toISOString()
+    const certificate = {
+      id: '0123456789abcdef0123456789abcdef', source: 'letsencrypt', method: 'http',
+      domains: ['ssl.example.test'], expires, notBefore, fingerprint: 'ssl-fingerprint',
+    }
+    const site = {
+      id: 'ssl-site', kind: 'site', name: certificate.domains[0], status: 'ready', revision: 4,
+      config: {
+        instanceId: nginxFixture.id, domains: 'ssl.example.test', type: 'static', tls: true,
+        certificateId: certificate.id, certificateFingerprint: certificate.fingerprint, certificateProvider: 'acme',
+      },
+    }
+    await page.route('**/api/v1/resources', (route) => route.fulfill({ json: [nginxFixture, site] }))
+    await page.route('**/api/v1/sites/ssl-site/traffic', (route) => route.fulfill({ json: { todayBytes: 0, hours: {} } }))
+    await page.route('**/api/v1/ssl', (route) => route.fulfill({ json: { rows: [certificate], deployments: {} } }))
+    await page.route('**/api/v1/ssl/*/delete-preview', (route) => route.fulfill({
+      json: {
+        revision: 'ssl-revision',
+        targets: Array.from({ length: 18 }, (_, index) => ({ name: '网站 ' + index, domains: ['site-' + index + '.example.test'] })),
+      },
+    }))
+    let deleteRequests = 0
+    await page.route('**/api/v1/ssl/*?revision=*', (route) => {
+      deleteRequests++
+      return route.fulfill({ json: {}, status: 202 })
+    })
+    await page.goto('/sites?tab=php')
+    await page.getByRole('button', { name: '剩余 15 天', exact: true }).click()
+    const siteDialog = page.getByRole('dialog', { name: site.name + ' · 网站设置' })
+    const renew = siteDialog.getByRole('button', { name: '续期证书', exact: true })
+    await renew.click()
+    const nested = page.getByRole('dialog', { name: '网站管理' }).locator('.el-message-box')
+    await expect(nested).toBeVisible()
+    const parent = await overlayGeometry(siteDialog)
+    const child = await overlayGeometry(nested)
+    expect(Math.abs((parent.outer.top + parent.outer.bottom - child.outer.top - child.outer.bottom) / 2)).toBeLessThan(2)
+    await page.keyboard.press('Escape')
+    await expect(nested).toBeHidden()
+    await expect(siteDialog).toBeVisible()
+    await expect(renew).toBeFocused()
+    await page.goto('/ssl')
+    const remove = page.getByRole('row').filter({ hasText: site.name }).getByRole('button', { name: '删除', exact: true })
+    await remove.click()
+    const confirm = page.getByRole('dialog', { name: '删除证书' }).locator('.el-message-box')
+    await expect(confirm.getByRole('button', { name: '取消', exact: true })).toBeFocused()
+    const before = await overlayGeometry(confirm)
+    expect(before.outer.height).toBeCloseTo(192, 0)
+    await confirm.locator('.el-message-box__content').evaluate((el) => {
+      el.scrollTop = el.scrollHeight
+      if (!el.scrollTop) throw new Error('确认说明应在内容区滚动')
+    })
+    expectFixedOverlay(before, await overlayGeometry(confirm))
+    await page.keyboard.press('Escape')
+    await expect(confirm).toBeHidden()
+    await expect(remove).toBeFocused()
+    expect(deleteRequests).toBe(0)
+  })
+}
 
 test('SSL management can continue a saved manual DNS order', async ({ page }) => {
   const order = {
@@ -417,14 +584,14 @@ test('websites offer both Web engines and expose exact tab columns', async ({ pa
         '到期时间',
         '备注',
         'PHP',
-        'SSL证书',
+        'SSL',
         '操作',
       ],
     ],
-    ['反向代理', ['', '域名', '状态', '代理地址', '日流量', '备注', 'SSL证书', '操作']],
+    ['反向代理', ['', '域名', '状态', '代理地址', '日流量', '备注', 'SSL', '操作']],
     [
       '其他项目',
-      ['', '项目名称', '状态', '运行端口', '根目录', '到期时间', '备注', 'SSL证书', '操作'],
+      ['', '项目名称', '状态', '运行端口', '根目录', '到期时间', '备注', 'SSL', '操作'],
     ],
   ] as const) {
     await page.getByRole('tab', { name: tab, exact: true }).click()
@@ -600,7 +767,7 @@ test('Caddy settings load each section on demand and track controls', async ({ p
     }
     const query = url.searchParams.get('search') || ''
     queries.push(query)
-    return route.fulfill({ json: { content: query ? 'log: ' + query : 'server started' } })
+    return route.fulfill({ json: { entries: [{ cursor: query || 'initial', text: query ? 'log: ' + query : 'server started' }], before: '', after: 'tail' } })
   })
   await page.route('**/api/v1/resources/caddy-settings/actions/*', (route) => {
     const action = new URL(route.request().url()).pathname.split('/').at(-1)!
@@ -631,6 +798,7 @@ test('Caddy settings load each section on demand and track controls', async ({ p
 
   await button('运行日志').click()
   await expect(dialog.getByText('server started')).toBeVisible()
+  await dialog.getByText('自动刷新（3 秒）', { exact: true }).click()
   const search = dialog.getByLabel('搜索 Caddy 日志')
   await search.fill('启动')
   await search.dispatchEvent('compositionstart')
@@ -651,6 +819,104 @@ test('Caddy settings load each section on demand and track controls', async ({ p
   await expect(dialog.getByText(':80 { respond "hello" }')).toBeVisible()
   await expect(button('复制配置')).toBeEnabled()
 })
+
+for (const width of [1280, 390]) {
+  test(`Caddy log pagination and clearing at viewport width ${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    const caddy = {
+      id: 'caddy-journal', kind: 'instance', name: 'caddy-journal', status: 'ready', revision: 1,
+      config: { software: 'caddy', version: '2.11.9', mode: 'native' },
+    }
+    const rows = (first: number, size: number) => Array.from({ length: size }, (_, index) => {
+      const n = first + index
+      return { cursor: String(n), text: `Caddy 日志记录 ${n}` }
+    })
+    let cleared = false, latest = 240, incremental = 0
+    await page.route('**/api/v1/resources', (r) => r.fulfill({ json: [caddy] }))
+    await page.route('**/api/v1/instances/caddy-journal/**', (r) => {
+      const url = new URL(r.request().url())
+      if (url.pathname.endsWith('/settings')) return r.fulfill({ json: { state: 'active' } })
+      if (url.pathname.endsWith('/configuration')) {
+        return r.fulfill({ json: { revision: 'abcdef1234567890', content: ('# ' + 'x'.repeat(400) + '\n').repeat(80) } })
+      }
+      if (url.pathname.endsWith('/clear')) {
+        expect(r.request().postDataJSON()).toEqual({ confirmed: true })
+        cleared = true
+        return r.fulfill({ json: { cleared: true } })
+      }
+      if (url.searchParams.has('before')) {
+        return r.fulfill({ json: { entries: rows(1, 40), before: '', after: '40' } })
+      }
+      const after = url.searchParams.get('after')
+      if (after) {
+        incremental++
+        const base = Number(after)
+        return r.fulfill({ json: { entries: rows(base + 1, latest - base), before: '', after: String(latest) } })
+      }
+      return r.fulfill({ json: { entries: cleared ? [] : rows(41, 200), before: cleared ? '' : '41', after: String(latest) } })
+    })
+    await page.goto('/software?software=caddy')
+    await page.locator('.software-list').getByRole('button', { name: '设置', exact: true }).click()
+    const dialog = page.locator('.software-settings')
+    await dialog.getByRole('button', { name: '配置文件', exact: true }).click()
+    const editor = dialog.locator('.cm-scroller')
+    await expect(editor).toBeVisible()
+    expect(await editor.evaluate((el) => el.scrollWidth > el.clientWidth && el.scrollHeight > el.clientHeight)).toBe(true)
+    await expect(dialog.getByLabel('Caddyfile', { exact: true })).toHaveAttribute('aria-readonly', 'true')
+    await dialog.getByRole('button', { name: '运行日志', exact: true }).click()
+    const log = dialog.getByLabel('Caddy 运行日志', { exact: true })
+    const lines = log.locator('pre span')
+    await expect(lines).toHaveCount(200)
+    await expect.poll(() => log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2)
+    await log.evaluate((el) => { el.scrollTop = 0 })
+    await expect(lines).toHaveCount(240)
+    await expect(lines.first()).toHaveText('Caddy 日志记录 1')
+    const top = await log.evaluate((el) => el.scrollTop)
+    expect(top).toBeGreaterThan(0)
+    latest++
+    await expect(dialog.getByRole('button', { name: '查看 1 条新日志' })).toBeVisible({ timeout: 5500 })
+    expect(incremental).toBeGreaterThan(0)
+    expect(Math.abs((await log.evaluate((el) => el.scrollTop)) - top)).toBeLessThan(2)
+    await dialog.getByText('自动刷新（3 秒）', { exact: true }).click()
+    latest++
+    await dialog.getByRole('button', { name: '刷新 Caddy 日志' }).click()
+    await expect(lines.last()).toHaveText('Caddy 日志记录 242')
+    await expect.poll(() => log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2)
+    await dialog.getByRole('button', { name: '清除日志', exact: true }).click()
+    await page.getByRole('dialog', { name: '清除 Caddy 日志' }).getByRole('button', { name: '清除日志', exact: true }).click()
+    await expect(log).toContainText('暂无运行日志')
+    await dialog.getByRole('button', { name: '运行状态', exact: true }).click()
+    await dialog.getByRole('button', { name: '运行日志', exact: true }).click()
+    await expect(log).toContainText('暂无运行日志')
+    await expect(lines).toHaveCount(0)
+  })
+
+  test(`website discard dialog preserves drafts at viewport width ${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    const site = { id: 'draft-site', kind: 'site', name: 'draft.test', status: 'ready', revision: 1,
+      config: { type: 'static', domains: 'draft.test', instanceId: nginxFixture.id, documentRoot: '/www/wwwroot/draft.test' } }
+    await page.route('**/api/v1/resources', (r) => r.fulfill({ json: [nginxFixture, site] }))
+    await page.route('**/api/v1/sites/draft-site/traffic', (r) => r.fulfill({ json: { todayBytes: 0, hours: {} } }))
+    await page.goto('/sites')
+    await page.getByRole('button', { name: 'draft.test', exact: true }).click()
+    const siteDialog = page.getByRole('dialog', { name: 'draft.test · 网站设置', exact: true })
+    await siteDialog.getByRole('button', { name: '网站目录', exact: true }).click()
+    const input = siteDialog.getByPlaceholder('相对网站根目录，例如 public')
+    await input.fill('draft-root')
+    await siteDialog.getByRole('button', { name: '访问限制', exact: true }).click()
+    const prompt = page.getByRole('dialog', { name: '未保存的修改', exact: true })
+    await expect(prompt.getByRole('button', { name: '继续编辑' })).toBeFocused()
+    const { outer, viewport } = await overlayGeometry(prompt.locator('.ops-dialog--confirm'))
+    expect(outer.height).toBe(192)
+    expect(Math.abs(outer.top + outer.height / 2 - viewport / 2)).toBeLessThan(2)
+    await prompt.getByRole('button', { name: '继续编辑' }).click()
+    await expect(input).toHaveValue('draft-root')
+    await siteDialog.getByRole('button', { name: '关闭', exact: true }).click()
+    await expect(prompt).toBeVisible()
+    await prompt.getByRole('button', { name: '放弃修改' }).click()
+    await expect(siteDialog).toBeHidden()
+  })
+}
 
 test('panel access is in common settings and legacy links still stage HTTPS changes', async ({ page }) => {
   await page.route('**/api/v1/settings/runtime', async (route) => {
@@ -4212,10 +4478,10 @@ for (const width of [1280, 390]) {
         expect(payload).toMatchObject({ id: row.id, request: 'request-fixture', confirmation: '14256789' })
         pending = false
       } else {
-        expect(payload).toMatchObject({ action: 'delete', id: row.id })
+        expect(payload).toEqual({ action: 'delete', id: row.id, confirmation: '确认删除' })
         if (rejectDelete) {
           rejectDelete = false
-          return route.fulfill({ status: 400, json: { error: '请核对管理员密码' } })
+          return route.fulfill({ status: 409, json: { error: '暂时无法删除，请重试' } })
         }
         present = false
       }
@@ -4263,16 +4529,29 @@ for (const width of [1280, 390]) {
     await confirm.getByRole('button', { name: '确认', exact: true }).click()
     await expect(confirm).toBeHidden()
 
-    await page.getByRole('button', { name: '删除', exact: true }).click()
+    const deleteAction = page.getByRole('button', { name: '删除', exact: true })
+    await deleteAction.click()
     const remove = page.getByRole('dialog', { name: '删除 SaaS 对接' })
-    await expect(remove.getByRole('button', { name: '取消' })).toBeFocused()
+    const cancel = remove.getByRole('button', { name: '取消' })
+    const phrase = remove.getByRole('textbox', { name: '请输入「确认删除」' })
+    const removeButton = remove.getByRole('button', { name: '确认删除' })
+    await expect(cancel).toBeFocused()
+    await expect(remove.getByLabel('管理员密码')).toHaveCount(0)
+    await expect(remove.getByLabel('双因素验证码（如已启用）')).toHaveCount(0)
+    await expect(removeButton).toBeDisabled()
+    await phrase.fill('确认')
+    await expect(removeButton).toBeDisabled()
+    await cancel.click()
+    await expect(remove).toBeHidden()
+    await deleteAction.click()
+    await expect(phrase).toHaveValue('')
     const geometry = await overlayGeometry(remove)
-    await remove.getByLabel('管理员密码').fill(password)
-    await remove.getByRole('button', { name: '确认删除' }).click()
-    await expect(remove.getByRole('alert')).toContainText('请核对管理员密码')
+    await phrase.fill('确认删除')
+    await removeButton.click()
+    await expect(remove.getByRole('alert')).toContainText('暂时无法删除，请重试')
     expectFixedOverlay(geometry, await overlayGeometry(remove))
-    await remove.getByLabel('管理员密码').fill(password)
-    await remove.getByRole('button', { name: '确认删除' }).click()
+    await expect(phrase).toHaveValue('确认删除')
+    await removeButton.click()
     await expect(remove).toBeHidden()
     await expect(page.getByRole('button', { name: '编辑', exact: true })).toHaveCount(0)
   })
@@ -4358,6 +4637,62 @@ test('SSL automatic DNS configuration returns to the original application', asyn
   await dialog.getByRole('button', { name: '申请证书', exact: true }).click()
   await expect.poll(() => application?.profileId).toBe(dns.id)
   expect(application?.acceptTerms).toBe(true)
+})
+
+test('site SSL application retains selected domains through DNS setup on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const site = {
+    id: 'scoped-ssl-site', kind: 'site', name: 'www.example.test', status: 'ready', revision: 5,
+    config: { instanceId: nginxFixture.id, domains: 'www.example.test cdn.example.test', type: 'static' },
+  }
+  const dns = { id: 'abcdabcdabcdabcdabcdabcdabcdabcd', name: '站点 DNS', provider: 'alidns', zones: ['example.test'] }
+  const certificate = {
+    id: '0123456789abcdef0123456789abcdef', source: 'letsencrypt', method: 'dns-auto',
+    domains: ['www.example.test'], notBefore: '2020-01-01T00:00:00Z', expires: '2099-01-01T00:00:00Z',
+    fingerprint: 'site-ssl-fingerprint',
+  }
+  let configured = false
+  let application: Record<string, unknown> | undefined
+  await page.route('**/api/v1/resources', (route) => route.fulfill({ json: [nginxFixture, site] }))
+  await page.route('**/api/v1/settings/groups/panel', (route) =>
+    route.fulfill({ json: { config: { certificateEmail: 'test@example.test' } } }))
+  await page.route('**/api/v1/ssl', (route) =>
+    route.fulfill({ json: { rows: application ? [certificate] : [], deployments: {} } }))
+  await page.route('**/api/v1/ssl/dns', (route) => {
+    if (route.request().method() === 'POST') {
+      configured = true
+      return route.fulfill({ status: 201, json: dns })
+    }
+    return route.fulfill({ json: { rows: configured ? [dns] : [] } })
+  })
+  await page.route('**/api/v1/ssl/issue', (route) => {
+    application = route.request().postDataJSON()
+    return route.fulfill({ status: 202, json: { id: 'scoped-ssl-issue', resourceId: certificate.id, state: 'queued' } })
+  })
+  await page.route('**/api/v1/tasks/scoped-ssl-issue', (route) =>
+    route.fulfill({ json: { id: 'scoped-ssl-issue', resourceId: certificate.id, state: 'succeeded' } }))
+  await page.goto('/sites?tab=php')
+  await page.getByRole('button', { name: '未部署', exact: true }).click()
+  await page.getByRole('tab', { name: '免费证书', exact: true }).click()
+  await page.getByRole('button', { name: '申请证书', exact: true }).click()
+  const issue = page.getByRole('dialog', { name: '申请免费证书', exact: true })
+  await issue.getByText('cdn.example.test', { exact: true }).click()
+  await issue.getByRole('combobox', { name: '验证方式' }).press('Enter')
+  await page.getByRole('option', { name: 'DNS 自动解析' }).click()
+  await issue.getByRole('button', { name: '配置 DNS 密钥' }).click()
+  await page.getByRole('dialog', { name: 'DNS 密钥配置' }).getByRole('button', { name: '保存配置' }).click()
+  await expect(issue.getByRole('checkbox', { name: 'cdn.example.test', exact: true })).not.toBeChecked()
+  await expect(issue.getByRole('checkbox', { name: 'www.example.test', exact: true })).toBeChecked()
+  await issue.getByRole('combobox', { name: '密钥配置' }).press('Enter')
+  await page.getByRole('option', { name: '站点 DNS · example.test' }).click()
+  await issue.getByRole('button', { name: '申请证书', exact: true }).click()
+  await expect.poll(() => application).toEqual({
+    domains: 'www.example.test', method: 'dns-auto', profileId: dns.id,
+    acceptTerms: true, siteId: site.id, siteRevision: site.revision,
+  })
+  await expect(page.getByRole('cell', { name: 'www.example.test', exact: true }).last()).toBeVisible()
+  await expect(page.getByRole('row').filter({ hasText: 'www.example.test' })
+    .getByRole('button', { name: '部署到本站', exact: true })).toBeDisabled()
 })
 
 test('page tabs share desktop and mobile sizing and keyboard navigation', async ({ page }) => {

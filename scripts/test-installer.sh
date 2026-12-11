@@ -25,6 +25,9 @@ if [ "$(uname -s)" = Darwin ] || ! command -v sha256sum >/dev/null; then sha256s
 
 validate_version v0.1.0
 validate_version v1.2.3-rc.1
+older_release v0.1.9 v0.1.16
+expect_failure 'do not treat a newer stable release as a downgrade' older_release v0.1.16 v0.1.9
+expect_failure 'allow a stable release with the same version core' older_release v0.1.16 v0.1.16-rc.1
 expect_failure 'reject path traversal in version' validate_version 'v1.2.3/../../main'
 expect_failure 'reject shell syntax in version' validate_version 'v1.2.3;id'
 expect_failure 'reject unknown installer argument' bootstrap_main --invalid

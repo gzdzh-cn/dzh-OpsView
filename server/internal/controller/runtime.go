@@ -115,6 +115,17 @@ func (c *Controller) runtimeConfirm(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, err.Error())
 		return
 	}
+	if id := data.String("deletedCertificateId"); id != "" {
+		c.App.Store.Audit("ssl.delete.panel.completed", id, clientIP(r))
+		delete(data, "deletedCertificateId")
+	}
+	if receipt, ok := data["certificateDeletion"].(map[string]any); ok {
+		delete(data, "certificateDeletion")
+		if err := c.App.SyncCertificateDeletion(r.Context(), model.Config(receipt)); err != nil {
+			fail(w, 409, err.Error())
+			return
+		}
+	}
 	send(w, 200, data)
 }
 func (c *Controller) accessGate(next http.Handler) http.Handler {

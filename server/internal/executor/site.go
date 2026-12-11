@@ -500,7 +500,14 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 				return nil, err
 			}
 		}
-		r.Config["tls"] = true
+		if prior.Config.String("tlsMode") == "caddy-auto" {
+			r.Config["certificateDisabledDomains"] = prior.Config.String("certificateDisabledDomains")
+		} else {
+			delete(r.Config, "certificateDisabledDomains")
+		}
+		r.Config["tls"] = slices.ContainsFunc(logic.SiteDomainNames(r.Config), func(domain string) bool {
+			return !slices.Contains(caddyCertificateDisabledDomains(r.Config), domain)
+		})
 		r.Config["certificateProvider"] = "caddy"
 		r.Config["certificateId"] = ""
 		r.Config["certificateFingerprint"] = ""
@@ -512,6 +519,7 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 	}
 	if (action == "certificate" || action == "renew") && caddy {
 		r.Config["tlsMode"] = "managed"
+		delete(r.Config, "certificateDisabledDomains")
 	}
 
 	if action == "certificate" {

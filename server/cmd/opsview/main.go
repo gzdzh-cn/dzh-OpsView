@@ -305,6 +305,24 @@ func main() {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		log.Fatal(err)
 	}
+	tlsEnabled := !*dev
+	if *configPath != "" {
+		cfg, err := runtimeconfig.Load(*configPath)
+		if err != nil {
+			log.Fatal(err)
+		}
+		tlsEnabled = tlsEnabled && cfg.Scheme() == "https"
+	}
+	certPath := filepath.Join(*data, "panel.pem")
+	if tlsEnabled {
+		if _, err := os.Stat(certPath); os.IsNotExist(err) {
+			if err := createCertificate(certPath); err != nil {
+				log.Fatal(err)
+			}
+		} else if err != nil {
+			log.Fatal(err)
+		}
+	}
 	var imported []catalog.Entry
 	if store.Setting("catalog-imports", &imported) == nil {
 		for _, entry := range imported {
@@ -338,21 +356,7 @@ func main() {
 	server.SetDumpRouterMap(false)
 	server.SetReadTimeout(30 * time.Second)
 	server.SetIdleTimeout(90 * time.Second)
-	tlsEnabled := !*dev
-	if *configPath != "" {
-		cfg, er := runtimeconfig.Load(*configPath)
-		if er != nil {
-			log.Fatal(er)
-		}
-		tlsEnabled = tlsEnabled && cfg.Scheme() == "https"
-	}
 	if tlsEnabled {
-		certPath := filepath.Join(*data, "panel.pem")
-		if _, err = os.Stat(certPath); os.IsNotExist(err) {
-			if err = createCertificate(certPath); err != nil {
-				log.Fatal(err)
-			}
-		}
 		baseTLS := &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			b, err := os.ReadFile(certPath)
 			if err != nil {

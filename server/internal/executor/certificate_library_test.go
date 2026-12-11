@@ -107,6 +107,62 @@ func TestCertificateLibraryArchivesAndProtectsPrivateMaterial(t *testing.T) {
 	}
 }
 
+func TestReplaceUploadedLibraryCertificateKeepsOriginalOnInvalidInput(t *testing.T) {
+	e, _, _ := softwareFixture(t)
+	ctx := context.Background()
+	log := func(string) {}
+	const domain = "replacement.example.test"
+	material := func(host string) model.Config {
+		cert, key, _, _, _ := saasTLSFixture(t, t.TempDir(), host)
+		chain, err := os.ReadFile(cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		privateKey, err := os.ReadFile(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return model.Config{"certificate": string(chain), "privateKey": string(privateKey)}
+	}
+	imported, err := e.Execute(ctx, model.Operation{Name: "ssl.import", Params: material(domain)}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := imported.String("certificateId")
+	var first libraryCertificate
+	if err := e.readCertificateRecord("library", id, &first); err != nil {
+		t.Fatal(err)
+	}
+	site := model.Resource{ID: security.ID(), Kind: "site", Name: domain,
+		Config: model.Config{"tls": true, "domains": domain, "certificateId": id}}
+	if err := e.save(site); err != nil {
+		t.Fatal(err)
+	}
+	edited := model.Operation{Name: "ssl.edit", Resource: model.Resource{ID: id}, Params: material("foreign.example.test")}
+	edited.Params["fingerprint"] = first.Fingerprint
+	if _, err := e.Execute(ctx, edited, log); err == nil || !strings.Contains(err.Error(), domain) {
+		t.Fatalf("replacement without domain coverage was accepted: %v", err)
+	}
+	var unchanged libraryCertificate
+	if err := e.readCertificateRecord("library", id, &unchanged); err != nil || unchanged.Fingerprint != first.Fingerprint {
+		t.Fatal("rejected replacement changed the library", err)
+	}
+	edited.Params = material(domain)
+	edited.Params["fingerprint"] = first.Fingerprint
+	edited.Params["name"] = "新版 PEM"
+	result, err := e.Execute(ctx, edited, log)
+	if err != nil || !result.Bool("replaced") || result.String("certificateId") != id {
+		t.Fatal("valid replacement failed", err)
+	}
+	if _, err := e.Execute(ctx, edited, log); err == nil {
+		t.Fatal("stale replacement was accepted")
+	}
+	var original libraryCertificate
+	if err := e.readCertificateRecord("versions/"+id, first.Fingerprint, &original); err != nil || original.Fingerprint != first.Fingerprint {
+		t.Fatal("original certificate is unavailable for existing deployments", err)
+	}
+}
+
 func TestCertificateDNSCleanupSurvivesInterruptedOrder(t *testing.T) {
 	base := t.TempDir()
 	key, err := security.OpenVault(filepath.Join(base, "executor.key"))

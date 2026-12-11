@@ -3,9 +3,13 @@ import RefreshButton from '../components/RefreshButton.vue'
 import { confirmAction } from '../lib/confirm'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { api, date, errorText, post, type Task } from '../lib/api'
+import { api, date, errorText, post, type Resource, type Task } from '../lib/api'
 import {
   certificateCoversSite,
+  certificateDNSNames,
+  certificateLifetime,
+  certificateSources as sources,
+  siteCertificateDomains,
   type CertificateLibrary,
   type DNSProfile,
   type LibraryCertificate,
@@ -19,9 +23,22 @@ import CertificateTerms from '../components/CertificateTerms.vue'
 import PemFields from '../components/PemFields.vue'
 import AppDialog from '../components/AppDialog.vue'
 
+const props = defineProps<{ site?: Resource }>()
+const emit = defineEmits<{ updated: [library: CertificateLibrary] }>()
 const panel = usePanel()
+const siteDomains = computed(() => props.site ? siteCertificateDomains(props.site.config) : [])
+const selectedDomains = ref<string[]>([])
+const issuedCertificate = ref<LibraryCertificate>()
+const restrictedSite = computed(() => !!(
+  props.site?.config.saasManagedRevision || props.site?.config.saasPrepareProof ||
+  props.site?.config.saasPrepareDomainGroup || props.site?.config.saasPrepareOwner
+))
+function canDeploy(row: LibraryCertificate) {
+  return props.site ? !restrictedSite.value && certificateCoversSite(row, props.site.config) : !row.owner
+}
 const lifetime = new AbortController()
 const library = ref<CertificateLibrary>({ rows: [], deployments: {} })
+const domainCertificates = computed(() => library.value.rows.filter((row) => certificateDNSNames(row).length > 0))
 const profiles = ref<DNSProfile[]>([])
 const profilesLoading = ref(false)
 const profilesError = ref('')
@@ -31,12 +48,20 @@ const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
 const email = ref('')
-const dialog = ref<'issue' | 'import' | 'dns' | 'deploy' | 'renew' | 'configure' | ''>('')
+const dialog = ref<'issue' | 'import' | 'dns' | 'deploy' | 'renew' | 'configure' | 'edit' | 'delete-panel' | ''>('')
 const selected = ref<LibraryCertificate>()
+const certificateName = ref('')
+const replacingPEM = ref(false)
+const panelDeletion = ref({ revision: '', url: '', link: '', password: '', code: '', affected: [] as string[], sharedRecords: 0, pendingDNS: false })
 const siteId = ref('')
 const issue = ref({ domains: '', method: 'http', profileId: '' })
 const material = ref({ certificate: '', privateKey: '' })
 const profile = ref({ name: '', provider: 'alidns', zones: '', accessKey: '', secretKey: '' })
+const managedRenewalSite = computed(() => {
+  const row = selected.value
+  if (!row?.owner || row.owner === 'panel' || row.saasAlias || row.source !== 'letsencrypt') return undefined
+  return panel.kind('site').find((site) => site.id === row.owner && site.config.saasManagedRevision)
+})
 const activeTask = ref<Task>()
 const events = ref<string[]>([])
 let stream: EventSource | undefined
@@ -54,8 +79,9 @@ const titles = {
   deploy: '部署证书',
   renew: '续期证书',
   configure: '设置续期验证',
+  edit: '编辑证书',
+  'delete-panel': '删除面板证书并切换 HTTP',
 }
-const sources = { letsencrypt: 'Let’s Encrypt', caddy: 'Caddy 自动 HTTPS', uploaded: 'PEM 导入' }
 const renewalTasks = computed(() => {
   const states = new Map<string, Task['state']>()
   for (const task of panel.tasks) {
@@ -105,6 +131,7 @@ async function refresh() {
   error.value = ''
   try {
     library.value = await api<CertificateLibrary>('/ssl', { signal: lifetime.signal })
+    emit('updated', library.value)
   } catch (err) {
     if (!lifetime.signal.aborted) error.value = errorText(err)
   } finally {
@@ -113,7 +140,8 @@ async function refresh() {
 }
 const requestedDomains = computed(() => dialog.value === 'configure'
   ? selected.value?.domains || []
-  : issue.value.domains.toLowerCase().trim().split(/\s+/).filter(Boolean))
+  : props.site && dialog.value === 'issue' ? selectedDomains.value
+    : issue.value.domains.toLowerCase().trim().split(/\s+/).filter(Boolean))
 const eligibleProfiles = computed(() => profiles.value.filter((item) =>
   requestedDomains.value.every((name) => {
     const host = name.replace(/^\*\./, '')
@@ -125,12 +153,16 @@ const needsTerms = computed(() =>
 )
 const validEmail = computed(() => /^[^\s@]+@[^\s@]+$/.test(email.value))
 const canSubmit = computed(() => {
+  if (dialog.value === 'delete-panel') return !!panelDeletion.value.password && !panelDeletion.value.link && (!panel.auth.twoFactorEnabled || /^\d{6}$/.test(panelDeletion.value.code))
   if (dialog.value === 'deploy') return !!siteId.value
   if (needsTerms.value && !validEmail.value) return false
-  if (dialog.value === 'issue' && !requestedDomains.value.length) return false
+  if (dialog.value === 'issue' && (!requestedDomains.value.length || restrictedSite.value)) return false
+  if (dialog.value === 'issue' && issue.value.method === 'http' &&
+      requestedDomains.value.some((name) => name.startsWith('*.'))) return false
   if (['issue', 'configure'].includes(dialog.value) && issue.value.method === 'dns-auto')
     return !profilesLoading.value && !profilesError.value && eligibleProfiles.value.some((item) => item.id === issue.value.profileId)
-  if (dialog.value === 'import') return !!material.value.certificate.trim() && !!material.value.privateKey.trim()
+  if (dialog.value === 'import' || dialog.value === 'edit' && replacingPEM.value)
+    return !!material.value.certificate.trim() && !!material.value.privateKey.trim()
   return true
 })
 async function loadProfiles() {
@@ -163,9 +195,14 @@ function close() {
   dialog.value = ''
   fromIssue.value = false
   stream?.close()
-  material.value = { certificate: '', privateKey: '' }
+  stopPEMReplacement()
   clearProfile()
+  panelDeletion.value = { revision: '', url: '', link: '', password: '', code: '', affected: [], sharedRecords: 0, pendingDNS: false }
   error.value = ''
+}
+function stopPEMReplacement() {
+  replacingPEM.value = false
+  material.value = { certificate: '', privateKey: '' }
 }
 function openDNSFromIssue() {
   if (dialog.value !== 'issue' && dialog.value !== 'configure') return
@@ -177,10 +214,14 @@ function openDNSFromIssue() {
 }
 function show(kind: Exclude<typeof dialog.value, ''>, row?: LibraryCertificate, target = '') {
   stream?.close()
+  stopPEMReplacement()
   selected.value = row
-  siteId.value = target
+  certificateName.value = row?.name || ''
+  siteId.value = props.site?.id || target
+  selectedDomains.value = siteDomains.value.filter((name) => !name.startsWith('*.'))
+  issuedCertificate.value = undefined
   dialog.value = kind
-  issue.value = { domains: '', method: kind === 'configure' ? row?.method || 'none' : 'http', profileId: '' }
+  issue.value = { domains: '', method: kind === 'configure' ? row?.method || 'none' : 'http', profileId: kind === 'configure' ? row?.profileId || '' : '' }
   activeTask.value = undefined
   events.value = []
   error.value = ''
@@ -200,8 +241,8 @@ async function watchTask(task: Task) {
   const result = await observeSiteTask(task.id, lifetime.signal)
   stream?.close()
   activeTask.value = result
-  await refresh()
   await panel.refresh(['resources', 'tasks'], true)
+  await refresh()
   if (result.state !== 'succeeded')
     throw new Error(result.error || '任务未完成，可在任务中心查看详情')
 }
@@ -221,14 +262,42 @@ async function submit() {
       ElMessage.success('DNS 配置已保存')
       return
     }
+    if (dialog.value === 'delete-panel' && selected.value) {
+      const { revision, password, code } = panelDeletion.value
+      panelDeletion.value.password = ''
+      panelDeletion.value.code = ''
+      const result = await post<{ url: string; confirmToken: string }>('/ssl/' + selected.value.id + '/panel-delete', { revision, password, code })
+      panelDeletion.value.link = result.url + '#runtime-confirm=' + encodeURIComponent(result.confirmToken)
+      return
+    }
     let task: Task
-    if (dialog.value === 'issue') task = await post('/ssl/issue', { ...issue.value, acceptTerms: true })
+    if (dialog.value === 'issue') {
+      task = await post('/ssl/issue', {
+        ...issue.value,
+        domains: requestedDomains.value.join(' '),
+        acceptTerms: true,
+        ...(props.site ? { siteId: props.site.id, siteRevision: props.site.revision } : {}),
+      })
+    } else if (dialog.value === 'edit' && selected.value) {
+      task = await api('/ssl/' + selected.value.id, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: certificateName.value.trim(),
+          ...(replacingPEM.value ? { ...material.value, fingerprint: selected.value.fingerprint } : {}),
+        }),
+      })
+    }
     else if (dialog.value === 'import') task = await post('/ssl/import', material.value)
     else if (dialog.value === 'configure' && selected.value)
       task = await post('/ssl/' + selected.value.id + '/renewal', { ...issue.value, acceptTerms: needsTerms.value })
     else if (dialog.value === 'renew' && selected.value)
       task = await post('/ssl/' + selected.value.id + '/renew', {
         acceptTerms: true,
+        ...(managedRenewalSite.value ? {
+          siteId: managedRenewalSite.value.id,
+          siteRevision: managedRenewalSite.value.revision,
+          fingerprint: selected.value.fingerprint,
+        } : {}),
       })
     else {
       const site = sites.value.find((item) => item.id === siteId.value)
@@ -238,7 +307,7 @@ async function submit() {
         revision: site.revision,
       })
     }
-    material.value = { certificate: '', privateKey: '' }
+    stopPEMReplacement()
     await watchTask(task)
     const order = library.value.manualOrders?.find((row) => row.id === task.resourceId && !row.closed)
     if (order) {
@@ -246,8 +315,12 @@ async function submit() {
       close()
     } else {
       ElMessage.success('证书任务已完成')
+      if (props.site && dialog.value === 'issue') {
+        issuedCertificate.value = library.value.rows.find((row) => row.id === task.resourceId)
+        if (issuedCertificate.value && canDeploy(issuedCertificate.value)) return
+      }
     }
-    if (!events.value.length) close()
+    if (!events.value.length || dialog.value === 'edit') close()
   } catch (err) {
     if (!lifetime.signal.aborted) error.value = errorText(err)
   } finally {
@@ -283,20 +356,54 @@ async function scan() {
     busy.value = false
   }
 }
+let deletionPending = false
 async function remove(row: LibraryCertificate) {
+  if (busy.value || deletionPending) return
+  deletionPending = true
+  error.value = ''
   try {
-    await confirmAction('删除证书 ' + row.domains.join('、') + '？', '删除证书', {
+    const path = '/ssl/' + row.id
+    const impact = await api<{
+      revision: string
+      blocker?: string
+      pendingDNS?: boolean
+      sharedRecords?: number
+      panel?: boolean
+      url?: string
+      targets: { name: string; domains: string[] }[]
+    }>(path + '/delete-preview', { signal: lifetime.signal })
+    const affected = impact.targets.map((target) => `${target.name}（${target.domains.join('、')}）`)
+    if (impact.blocker) {
+      throw new Error([impact.blocker, ...affected].join('。'))
+    }
+    if (impact.panel && impact.url) {
+      show('delete-panel', row)
+      panelDeletion.value = { revision: impact.revision, url: impact.url, link: '', password: '', code: '', affected, sharedRecords: impact.sharedRecords || 0, pendingDNS: !!impact.pendingDNS }
+      return
+    }
+    const message = [
+      `删除证书 ${row.name || row.domains.join('、')}？`,
+      ...(impact.sharedRecords ? [`另外 ${impact.sharedRecords} 条记录使用同一证书，将一并删除。`] : []),
+      ...(affected.length ? ['以下入口将停止使用 HTTPS：', ...affected] : []),
+      ...(impact.pendingDNS ? ['现有手动 DNS 订单也会删除，请移除已添加的 TXT 记录。'] : []),
+    ].join('\n')
+    await confirmAction(message, '删除证书', {
       type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
     })
     busy.value = true
-    await watchTask(await api<Task>('/ssl/' + row.id, { method: 'DELETE' }))
+    await watchTask(await api<Task>(path + '?revision=' + encodeURIComponent(impact.revision), { method: 'DELETE' }))
+    ElMessage.success('证书已删除')
   } catch (err) {
     if (err !== 'cancel' && err !== 'close' && !lifetime.signal.aborted)
       error.value = errorText(err)
   } finally {
+    deletionPending = false
     busy.value = false
   }
 }
+
 onMounted(() => {
   void refresh()
   void api('/settings/groups/panel', { signal: lifetime.signal })
@@ -314,21 +421,24 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="surface">
+  <section :class="{ surface: !site }">
     <div class="page-toolbar">
       <div class="page-toolbar-left">
-        <el-button type="primary" :disabled="busy" @click="show('issue')">申请免费证书</el-button>
-        <el-button :disabled="busy" @click="show('import')">导入 PEM</el-button>
-        <el-button :disabled="busy" @click="show('dns')">DNS 密钥配置</el-button>
-        <el-button :loading="busy && !dialog" @click="scan">同步现有证书</el-button>
+        <el-button type="primary" :disabled="busy || restrictedSite" @click="show('issue')">{{ site ? '申请证书' : '申请免费证书' }}</el-button>
+        <template v-if="!site">
+          <el-button :disabled="busy" @click="show('import')">导入 PEM</el-button>
+          <el-button :disabled="busy" @click="show('dns')">DNS 密钥配置</el-button>
+          <el-button :loading="busy && !dialog" @click="scan">同步现有证书</el-button>
+        </template>
       </div>
       <div class="page-toolbar-right"><RefreshButton :busy="loading" :run="refresh" /></div>
     </div>
+    <p v-if="restrictedSite" class="form-help">此站的 HTTPS 由原 SaaS 部署管理，请从 SaaS 平台申请或换证。</p>
     <el-alert v-if="error && !dialog" type="error" :title="error" :closable="false" />
-    <LoadingContent :busy="loading" :ready="!loading">
+    <LoadingContent :busy="loading" :ready="domainCertificates.length > 0 || !loading">
       <DataList
-        v-if="library.manualOrders?.length"
-        :rows="library.manualOrders"
+        v-if="library.manualOrders?.some((row) => !site || row.siteId === site.id)"
+        :rows="site ? library.manualOrders.filter((row) => row.siteId === site?.id) : library.manualOrders"
         state-key="ssl-manual-dns"
       >
         <el-table-column label="手动 DNS 订单" min-width="180">
@@ -359,9 +469,12 @@ onUnmounted(() => {
           </template>
         </el-table-column>
       </DataList>
-      <DataList :rows="library.rows" state-key="ssl-certificates" empty-text="暂无证书">
+      <DataList :rows="domainCertificates" :state-key="site ? 'site-ssl-certificates' : 'ssl-certificates'" empty-text="暂无证书">
         <el-table-column label="证书域名" min-width="210">
-          <template #default="{ row }">{{ row.domains.join('、') }}</template>
+          <template #default="{ row }">
+            <div v-if="row.name">{{ row.name }}</div>
+            {{ certificateDNSNames(row).join('、') }}
+          </template>
         </el-table-column>
         <el-table-column label="来源" min-width="126">
           <template #default="{ row }">
@@ -369,7 +482,9 @@ onUnmounted(() => {
           </template>
         </el-table-column>
         <el-table-column label="到期时间" min-width="150">
-          <template #default="{ row }">{{ date(row.expires) }}</template>
+          <template #default="{ row }">
+            <span :title="date(row.expires)">{{ certificateLifetime(row.expires) }}</span>
+          </template>
         </el-table-column>
         <el-table-column label="续期" min-width="140">
           <template #default="{ row }">{{ renewal(row) }}</template>
@@ -405,13 +520,13 @@ onUnmounted(() => {
             <el-button
               link
               type="primary"
-              :disabled="busy || !!row.owner"
+              :disabled="busy || !canDeploy(row)"
               @click="show('deploy', row)"
             >
-              部署
+              {{ site ? '部署到本站' : '部署' }}
             </el-button>
             <el-button
-              v-if="row.method && !row.owner"
+              v-if="!site && row.method && !row.owner"
               link
               type="primary"
               :disabled="busy"
@@ -420,7 +535,7 @@ onUnmounted(() => {
               续期
             </el-button>
             <el-button
-              v-if="!row.owner && row.renewalSource !== 'caddy'"
+              v-if="!site && !row.owner && row.renewalSource !== 'caddy'"
               link
               type="primary"
               :disabled="busy"
@@ -429,7 +544,14 @@ onUnmounted(() => {
               续期方式
             </el-button>
             <el-button
-              v-if="!row.owner && row.renewalSource !== 'caddy'"
+              v-if="!site"
+              link
+              type="primary"
+              :disabled="busy"
+              @click="show('edit', row)"
+            >编辑</el-button>
+            <el-button
+              v-if="!site"
               link
               type="danger"
               :disabled="busy"
@@ -444,8 +566,43 @@ onUnmounted(() => {
   </section>
   <AppDialog v-if="dialog" v-model="open" :title="titles[dialog]" width="580px" :show-close="!busy" :close-on-click-modal="false" :close-on-press-escape="!busy">
     <el-alert v-if="error" type="error" :title="error" :closable="false" />
-    <el-form label-position="top" :disabled="busy">
-      <template v-if="dialog === 'issue' || dialog === 'renew' || dialog === 'configure'">
+    <el-form v-if="!issuedCertificate" label-position="top" :disabled="busy">
+      <template v-if="dialog === 'delete-panel'">
+        <p>删除后，面板登录改用明文 HTTP。请在 120 秒内从下方新地址确认，超时将恢复 HTTPS。</p>
+        <p v-if="panelDeletion.sharedRecords">另有 {{ panelDeletion.sharedRecords }} 条记录使用同一证书，将一并删除。</p>
+        <ul v-if="panelDeletion.affected.length">
+          <li v-for="target in panelDeletion.affected" :key="target">{{ target }}</li>
+        </ul>
+        <p v-if="panelDeletion.pendingDNS">现有手动 DNS 订单也会删除，请移除已添加的 TXT 记录。</p>
+        <a v-if="panelDeletion.link" :href="panelDeletion.link" target="_blank" rel="noopener noreferrer">打开 HTTP 入口并完成删除</a>
+        <template v-else>
+          <p>{{ panelDeletion.url }}</p>
+          <el-form-item label="管理员密码"><el-input v-model="panelDeletion.password" type="password" autocomplete="current-password" /></el-form-item>
+          <el-form-item v-if="panel.auth.twoFactorEnabled" label="双因素验证码"><el-input v-model="panelDeletion.code" inputmode="numeric" maxlength="6" /></el-form-item>
+        </template>
+      </template>
+      <template v-else-if="dialog === 'edit'">
+        <el-form-item label="显示名称"><el-input v-model="certificateName" maxlength="80" /></el-form-item>
+        <el-form-item label="证书域名">{{ selected?.domains.join('、') }}</el-form-item>
+        <el-form-item label="签发者">{{ selected?.issuer }}</el-form-item>
+        <el-form-item label="续期来源">{{ selected && renewal(selected) }}</el-form-item>
+        <div v-if="selected" class="toolbar-group">
+          <router-link v-if="selected.owner === 'panel'" to="/settings?tab=common&section=certificate">申请、续期或更换面板证书</router-link>
+          <router-link v-else-if="selected.caddySite && selected.renewalSource === 'caddy'" :to="{ path: '/sites', query: { sslSite: selected.caddySite } }">打开站点 SSL 设置</router-link>
+          <el-button v-else-if="managedRenewalSite" :disabled="busy" @click="show('renew', selected)">续期证书</el-button>
+          <template v-else-if="!selected.owner && selected.renewalSource !== 'caddy'">
+            <el-button v-if="selected.method" :disabled="busy" @click="show('renew', selected)">续期证书</el-button>
+            <el-button :disabled="busy" @click="show('configure', selected)">设置续期验证</el-button>
+            <el-button v-if="selected.source === 'uploaded' && !replacingPEM" @click="replacingPEM = true">更换 PEM 证书</el-button>
+          </template>
+        </div>
+        <template v-if="replacingPEM">
+          <p class="form-help">保存后会逐站验证新证书和 HTTPS。部署失败的站点保留原证书，可在列表重试。</p>
+          <PemFields v-model="material" />
+          <el-button link @click="stopPEMReplacement">取消更换</el-button>
+        </template>
+      </template>
+      <template v-else-if="dialog === 'issue' || dialog === 'renew' || dialog === 'configure'">
         <el-form-item label="证书申请邮箱">
           <span v-if="validEmail">{{ email }}</span>
           <router-link v-else to="/settings?tab=common">前往常用设置填写证书申请邮箱</router-link>
@@ -453,7 +610,10 @@ onUnmounted(() => {
         <p v-if="dialog !== 'issue'">{{ selected?.domains.join('、') }}</p>
         <template v-if="dialog !== 'renew'">
           <el-form-item v-if="dialog === 'issue'" label="域名">
-            <el-input
+            <el-checkbox-group v-if="site" v-model="selectedDomains">
+              <el-checkbox v-for="domain in siteDomains" :key="domain" :value="domain" :disabled="issue.method === 'http' && domain.startsWith('*.') && !selectedDomains.includes(domain)">{{ domain }}</el-checkbox>
+            </el-checkbox-group>
+            <el-input v-else
               v-model="issue.domains"
               type="textarea"
               :rows="3"
@@ -544,18 +704,25 @@ onUnmounted(() => {
         </el-form-item>
       </template>
     </el-form>
-    <CertificateTerms v-if="needsTerms" />
+    <p v-if="issuedCertificate" role="status">证书已签发。确认部署后将核验本站 HTTPS。</p>
+    <CertificateTerms v-if="needsTerms && !issuedCertificate" />
     <pre v-if="events.length" class="ssl-events" aria-live="polite">{{ events.join('\n') }}</pre>
     <router-link v-if="activeTask" to="/tasks">在任务中心查看</router-link>
     <template #footer>
       <el-button :disabled="busy" @click="leaveDialog">{{ fromIssue ? '返回申请' : '关闭' }}</el-button>
       <el-button
+        v-if="issuedCertificate"
         type="primary"
+        @click="show('deploy', issuedCertificate)"
+      >部署到本站</el-button>
+      <el-button
+        v-else-if="!panelDeletion.link"
+        :type="dialog === 'delete-panel' ? 'danger' : 'primary'"
         :loading="busy"
         :disabled="!canSubmit"
         @click="submit"
       >
-        {{ dialog === 'dns' ? '保存配置' : dialog === 'issue' ? '申请证书' : dialog === 'renew' ? '续期证书' : '提交任务' }}
+        {{ dialog === 'delete-panel' ? '删除并切换 HTTP' : dialog === 'edit' ? '保存' : dialog === 'dns' ? '保存配置' : dialog === 'issue' ? '申请证书' : dialog === 'renew' ? '续期证书' : '提交任务' }}
       </el-button>
     </template>
   </AppDialog>

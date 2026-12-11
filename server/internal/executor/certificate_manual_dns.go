@@ -30,18 +30,20 @@ type manualTXTRecord struct {
 }
 
 type manualDNSOrder struct {
-	ID        string            `json:"id"`
-	Domains   []string          `json:"domains"`
-	Records   []manualTXTRecord `json:"records"`
-	Expires   time.Time         `json:"expires,omitzero"`
-	Renewal   bool              `json:"renewal"`
-	Closed    bool              `json:"closed"`
-	Directory string            `json:"directory"`
-	Account   string            `json:"account"`
-	URL       string            `json:"url"`
-	Key       []byte            `json:"key"`
-	CSR       []byte            `json:"csr"`
-	Previous  string            `json:"previous"`
+	ID             string            `json:"id"`
+	SiteID         string            `json:"siteId,omitempty"`
+	SiteConfigHash string            `json:"siteConfigHash,omitempty"`
+	Domains        []string          `json:"domains"`
+	Records        []manualTXTRecord `json:"records"`
+	Expires        time.Time         `json:"expires,omitzero"`
+	Renewal        bool              `json:"renewal"`
+	Closed         bool              `json:"closed"`
+	Directory      string            `json:"directory"`
+	Account        string            `json:"account"`
+	URL            string            `json:"url"`
+	Key            []byte            `json:"key"`
+	CSR            []byte            `json:"csr"`
+	Previous       string            `json:"previous"`
 }
 
 func (e *Engine) pendingManualDNSOrders() ([]model.Config, error) {
@@ -57,7 +59,7 @@ func (e *Engine) pendingManualDNSOrders() ([]model.Config, error) {
 		} else if err != nil {
 			return nil, err
 		}
-		rows = append(rows, model.Config{"id": id, "domains": pending.Domains, "records": pending.Records, "expires": pending.Expires, "renewal": pending.Renewal, "closed": pending.terminal()})
+		rows = append(rows, model.Config{"id": id, "domains": pending.Domains, "records": pending.Records, "expires": pending.Expires, "renewal": pending.Renewal, "siteId": pending.SiteID, "closed": pending.terminal()})
 	}
 	return rows, nil
 }
@@ -81,6 +83,13 @@ func (e *Engine) manualDNSCertificate(ctx context.Context, op model.Operation, r
 	if continuing {
 		if err != nil || pending.ID != id || pending.terminal() {
 			return nil, errors.New("此手动 DNS 订单不存在、已失效或已完成，请重新发起申请")
+		}
+		if pending.SiteID != "" {
+			e.siteMu.Lock()
+			defer e.siteMu.Unlock()
+			if err := e.verifyCertificateIssueSite(pending.SiteID, pending.SiteConfigHash, pending.Domains); err != nil {
+				return nil, err
+			}
 		}
 		if pending.Renewal {
 			if err := e.readCertificateRecord("library", id, &record); err != nil || record.ID != id ||
@@ -126,6 +135,7 @@ func (e *Engine) manualDNSCertificate(ctx context.Context, op model.Operation, r
 		if err != nil {
 			return nil, err
 		}
+		pending.SiteID, pending.SiteConfigHash = op.Params.String("siteId"), op.Params.String("siteConfigHash")
 		order, err = core.Orders.New(record.Domains)
 		if err == nil {
 			if order.Location == "" {

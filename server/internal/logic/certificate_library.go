@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +34,61 @@ func (a *App) QueueLibraryCertificate(operation, id string, params model.Config)
 		id = security.ID()
 	}
 	return a.Store.Enqueue(model.Operation{Name: operation, Resource: model.Resource{ID: id, Kind: "certificate"}, Params: params})
+}
+
+func (a *App) CertificateIssueSite(ctx context.Context, id string, revision int, domains string) (model.Resource, error) {
+	site, err := a.Store.Resource(id)
+	if err != nil || site.Kind != "site" || site.Revision != revision || site.Config.String("configHash") == "" {
+		return model.Resource{}, errors.New("站点已变更或入口尚未应用，请刷新后重试")
+	}
+	if err := a.checkLibrarySite(ctx, site); err != nil {
+		return model.Resource{}, err
+	}
+	bound := SiteDomainNames(site.Config)
+	for _, name := range strings.Fields(strings.ToLower(domains)) {
+		if !slices.Contains(bound, name) {
+			return model.Resource{}, fmt.Errorf("%s 未绑定到该站点", name)
+		}
+	}
+	return site, nil
+}
+
+func (a *App) SyncCertificateDeletion(ctx context.Context, result model.Config) error {
+	if result["sites"] == nil {
+		return nil
+	}
+	var sites []model.Config
+	raw, err := json.Marshal(result["sites"])
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, &sites); err != nil {
+		return err
+	}
+	if err := a.Store.ApplyCertificateDeletion(ctx, result, sites); err != nil {
+		return fmt.Errorf("HTTPS 已停用，站点记录同步待核对：%w", err)
+	}
+	if result.String("operationRevision") != "" {
+		_, _ = a.Executor.Execute(ctx, model.Operation{
+			Name: "ssl.delete-receipt-confirm", Resource: model.Resource{ID: result.String("certificateId")},
+			Params: model.Config{"revision": result.String("operationRevision"), "taskId": result.String("taskId")},
+		}, func(string) {})
+	}
+	return nil
+}
+
+func (a *App) syncCertificateDeletionReceipts(ctx context.Context, data model.Config) {
+	raw, err := json.Marshal(data["deletedCertificates"])
+	if err != nil {
+		return
+	}
+	var results []model.Config
+	if json.Unmarshal(raw, &results) != nil {
+		return
+	}
+	for _, result := range results {
+		_ = a.SyncCertificateDeletion(ctx, result)
+	}
 }
 
 func (a *App) QueueLibraryDeployment(ctx context.Context, certificateID, siteID string, revision int) (model.Task, error) {
@@ -112,6 +168,7 @@ func (a *App) initializeCertificateLibrary(ctx context.Context) {
 		return
 	}
 	a.syncLibraryBindings(ctx, result)
+	a.syncCertificateDeletionReceipts(ctx, result)
 	if panel["certificateEmail"] != nil || !result.Bool("panelCertificateEmailKnown") {
 		return
 	}

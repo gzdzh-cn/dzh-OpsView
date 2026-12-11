@@ -288,7 +288,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 续期并重新部署证书 */
+        /** 续期并重新部署证书。SaaS 受管主域证书须提供当前站点修订和证书指纹 */
         post: operations["post_ssl_id_renew"];
         delete?: never;
         options?: never;
@@ -340,8 +340,43 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** 删除未引用的证书 */
+        /** 按预检修订停用站点 HTTPS 并删除证书 */
         delete: operations["delete_ssl_id"];
+        options?: never;
+        head?: never;
+        /** 修改证书显示名称或更换已导入的 PEM 证书 */
+        patch: operations["patch_ssl_id"];
+        trace?: never;
+    };
+    "/api/v1/ssl/{id}/delete-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 核对删除影响与当前修订 */
+        get: operations["get_ssl_id_delete_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/ssl/{id}/panel-delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 暂存面板证书删除及 HTTP 入口切换，重新连接确认后清除证书 */
+        post: operations["post_ssl_id_panel_delete"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -980,6 +1015,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/instances/{id}/logs/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 推进 Caddy 面板运行日志的清除位置 */
+        post: operations["post_instances_id_logs_clear"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/resources/{id}/actions/session": {
         parameters: {
             query?: never;
@@ -1332,7 +1384,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 生成、重新生成、确认或删除 SaaS 对接，需要重新验证管理员身份 */
+        /** 管理 SaaS 对接，删除需要输入确认文字，其他操作需要重新验证管理员身份 */
         post: operations["post_settings_saas_connections"];
         delete?: never;
         options?: never;
@@ -3243,6 +3295,14 @@ export interface components {
                 size: number;
                 createdAt: string;
             }[];
+            entries?: {
+                cursor: string;
+                text: string;
+            }[];
+            before?: string;
+            after?: string;
+            hasNewer?: boolean;
+            reset?: boolean;
         };
         PHPSession: {
             /** @enum {string} */
@@ -4618,6 +4678,8 @@ export interface operations {
                     method: string;
                     profileId?: string;
                     acceptTerms: boolean;
+                    siteId?: string;
+                    siteRevision?: number;
                 };
             };
         };
@@ -4671,6 +4733,9 @@ export interface operations {
             content: {
                 "application/json": {
                     acceptTerms: boolean;
+                    siteId: string;
+                    siteRevision: number;
+                    fingerprint: string;
                 };
             };
         };
@@ -4818,7 +4883,9 @@ export interface operations {
     };
     delete_ssl_id: {
         parameters: {
-            query?: never;
+            query: {
+                revision: string;
+            };
             header: {
                 "X-CSRF-Token": string;
             };
@@ -4836,6 +4903,166 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Task"];
+                };
+            };
+            /** @description 校验失败 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description 未登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 资源冲突 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    patch_ssl_id: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    name: string;
+                    fingerprint?: string;
+                    certificate?: string;
+                    privateKey?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            /** @description 校验失败 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description 未登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 资源冲突 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_ssl_id_delete_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description 校验失败 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description 未登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 资源冲突 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    post_ssl_id_panel_delete: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: string;
+                    password: string;
+                    code?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description 校验失败 */
@@ -6606,6 +6833,8 @@ export interface operations {
                 level?: string;
                 archive?: string;
                 limit?: string;
+                before?: string;
+                after?: string;
             };
             header?: never;
             path: {
@@ -6864,6 +7093,62 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConfigurationDocument"];
+                };
+            };
+            /** @description 校验失败 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description 未登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 资源冲突 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    post_instances_id_logs_clear: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {boolean} */
+                    confirmed: true;
+                };
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        cleared: boolean;
+                    };
                 };
             };
             /** @description 校验失败 */
@@ -8078,6 +8363,7 @@ export interface operations {
                     password: string;
                     code: string;
                     request: string;
+                    /** @description 删除对接时填写「确认删除」，核对绑定时填写校验码。 */
                     confirmation: string;
                     ingress_addresses: string[];
                     adopt_principal: string;

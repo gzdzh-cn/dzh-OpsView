@@ -651,7 +651,8 @@ function selectURLTab(){
     tab.value='common'
     void router.replace({query:{...route.query,tab:'common'}})
   }else if(raw&&validTabs.includes(raw))tab.value=raw
-  if(tab.value==='common'&&route.query.section==='access')openMode('runtime')
+  if (tab.value === 'common' && route.query.section === 'access') openMode('runtime')
+  if (tab.value === 'common' && route.query.section === 'certificate') openMode('certificate')
 }
 selectURLTab()
 watch(()=>route.fullPath,selectURLTab)

@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-acme/lego/v4/challenge"
 
@@ -27,6 +28,7 @@ import (
 
 type libraryCertificate struct {
 	ID            string    `json:"id"`
+	Name          string    `json:"name,omitempty"`
 	Domains       []string  `json:"domains"`
 	Source        string    `json:"source"`
 	Method        string    `json:"method,omitempty"`
@@ -213,6 +215,16 @@ func (e *Engine) saveLibraryVersion(record libraryCertificate) error {
 	return e.writeCertificateRecord("library", record.ID, record)
 }
 
+func (e *Engine) keepCertificateName(record *libraryCertificate) error {
+	var previous libraryCertificate
+	if err := e.readCertificateRecord("library", record.ID, &previous); err == nil {
+		record.Name = previous.Name
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func (e *Engine) libraryCertificates() (model.Config, error) {
 	ids, err := e.certificateIDs("library")
 	if err != nil {
@@ -319,6 +331,9 @@ func (e *Engine) saveRestrictedCertificate(record libraryCertificate, cert, key 
 	if fingerprint != "" && record.Fingerprint != fingerprint {
 		return errors.New("受管证书指纹与登记不符")
 	}
+	if err := e.keepCertificateName(&record); err != nil {
+		return err
+	}
 	record.Certificate, record.PrivateKey = nil, nil
 	return e.writeCertificateRecord("library", record.ID, record)
 }
@@ -405,10 +420,15 @@ func (e *Engine) scanLibraryCertificates(ctx context.Context) ([]model.Config, [
 func (e *Engine) panelCertificateRecord(data []byte) (libraryCertificate, error) {
 	record := libraryCertificate{ID: security.Hash("certificate:panel")[:32], Source: "uploaded", Owner: "panel"}
 	cert, key := splitCertificatePEM(data)
-	leaf, err := parseLibraryCertificate(cert, key)
-	if err != nil || leaf.CheckSignature(leaf.SignatureAlgorithm, leaf.RawTBSCertificate, leaf.Signature) == nil {
-		// The installer's self-signed identity is local to the panel.
+	if len(data) == 0 {
 		return libraryCertificate{}, nil
+	}
+	leaf, err := parseLibraryCertificate(cert, key)
+	if err != nil {
+		return libraryCertificate{}, nil
+	}
+	if leaf.CheckSignature(leaf.SignatureAlgorithm, leaf.RawTBSCertificate, leaf.Signature) == nil {
+		record.Source = "self-signed"
 	}
 	if err := setLibraryMaterial(&record, cert, key); err != nil {
 		return libraryCertificate{}, err
@@ -446,6 +466,9 @@ func (e *Engine) refreshPanelCertificateInventory() error {
 		return nil
 	}
 	if err := e.writeCertificateRecord("versions/"+record.ID, record.Fingerprint, record); err != nil {
+		return err
+	}
+	if err := e.keepCertificateName(&record); err != nil {
 		return err
 	}
 	record.Certificate, record.PrivateKey = nil, nil
@@ -489,9 +512,29 @@ func (e *Engine) certificateLibrary(ctx context.Context, op model.Operation, log
 	switch op.Name {
 	case "ssl.list":
 		return e.libraryCertificates()
+	case "ssl.edit":
+		e.dnsOrderMu.Lock()
+		defer e.dnsOrderMu.Unlock()
+		e.siteMu.Lock()
+		defer e.siteMu.Unlock()
+		var record libraryCertificate
+		if err := e.readCertificateRecord("library", op.Resource.ID, &record); err != nil {
+			return nil, err
+		}
+		name := strings.TrimSpace(op.Params.String("name"))
+		if utf8.RuneCountInString(name) > 80 || strings.ContainsAny(name, "\r\n\x00") {
+			return nil, errors.New("证书显示名称无效")
+		}
+		record.Name = name
+		if op.Params.String("certificate") != "" || op.Params.String("privateKey") != "" {
+			return e.replaceUploadedLibraryCertificate(record, op.Params)
+		}
+		return model.Config{"certificateId": record.ID}, e.writeCertificateRecord("library", record.ID, record)
 	case "ssl.dns-list", "ssl.dns-create":
 		return e.certificateDNS(op)
 	case "ssl.import":
+		e.siteMu.Lock()
+		defer e.siteMu.Unlock()
 		record := libraryCertificate{ID: security.ID(), Source: "uploaded"}
 		if err := setLibraryMaterial(&record, []byte(op.Params.String("certificate")), []byte(op.Params.String("privateKey"))); err != nil {
 			return nil, err
@@ -528,10 +571,15 @@ func (e *Engine) certificateLibrary(ctx context.Context, op model.Operation, log
 		if !known {
 			warnings = append(warnings, "原面板证书续期记录无法读取")
 		}
+		receipts, err := e.certificateDeletionReceipts()
+		if err != nil {
+			return nil, err
+		}
 		for _, warning := range warnings {
 			log(warning)
 		}
 		return model.Config{
+			"deletedCertificates":   receipts,
 			"panelCertificateEmail": metadata.String("email"), "panelCertificateEmailKnown": known,
 			"bindings": bindings, "inventoryWarnings": warnings,
 		}, nil
@@ -570,45 +618,78 @@ func (e *Engine) certificateLibrary(ctx context.Context, op model.Operation, log
 		}
 		record.Method, record.ProfileID, record.RenewalSource = method, op.Params.String("profileId"), "panel"
 		return model.Config{"certificateId": record.ID}, e.writeCertificateRecord("library", record.ID, record)
-	case "ssl.delete":
+	case "ssl.delete-receipt-confirm":
+		e.siteMu.Lock()
+		defer e.siteMu.Unlock()
+		var result model.Config
+		id := certificateDeletionResultID(op.Resource.ID, op.Params.String("taskId"), op.Params.String("revision"))
+		if err := e.readCertificateRecord(certificateDeletionResults, id, &result); err != nil {
+			return nil, err
+		}
+		if result.String("operationRevision") != op.Params.String("revision") {
+			return nil, errors.New("证书删除回执已变更")
+		}
+		return nil, os.Remove(e.certificatePath(certificateDeletionResults, id))
+	case "ssl.delete-preview", "ssl.delete":
 		e.dnsOrderMu.Lock()
 		defer e.dnsOrderMu.Unlock()
 		e.siteMu.Lock()
 		defer e.siteMu.Unlock()
-		for _, row := range e.states() {
-			if row.Config.String("certificateId") == op.Resource.ID {
-				return nil, fmt.Errorf("证书仍被 %s 使用", row.Name)
-			}
+		if op.Name == "ssl.delete-preview" {
+			_, preview, err := e.planCertificateDeletion(op.Resource.ID, false)
+			return preview, err
 		}
-		var pending manualDNSOrder
-		if err := e.readCertificateRecord(manualDNSOrders, op.Resource.ID, &pending); err == nil && !pending.terminal() {
-			return nil, errors.New("证书仍有关联的手动 DNS 续期订单")
-		} else if err != nil && !os.IsNotExist(err) {
-			return nil, err
-		}
-		var record libraryCertificate
-		if err := e.readCertificateRecord("library", op.Resource.ID, &record); err != nil {
-			return nil, err
-		}
-		if record.Owner != "" {
-			return nil, errors.New("证书仍被面板或 SaaS 受管站点引用")
-		}
-		if record.RenewalSource == "caddy" {
-			return nil, errors.New("证书仍由 Caddy 站点自动续期")
-		}
-		if err := os.Remove(e.certificatePath("library", record.ID)); err != nil {
-			return nil, err
-		}
-		return model.Config{}, os.RemoveAll(filepath.Join(e.Root, "certificates", "versions", record.ID))
+		return e.deleteLibraryCertificate(ctx, op, log)
 	}
 	return nil, errors.New("未知证书操作")
+}
+
+func (e *Engine) replaceUploadedLibraryCertificate(record libraryCertificate, params model.Config) (model.Config, error) {
+	if record.Source != "uploaded" || record.Owner != "" || record.RenewalSource == "caddy" || record.Fingerprint != params.String("fingerprint") {
+		return nil, errors.New("证书来源或指纹已变更，请重新打开编辑")
+	}
+	var order manualDNSOrder
+	if err := e.readCertificateRecord(manualDNSOrders, record.ID, &order); err == nil && !order.terminal() {
+		return nil, errors.New("请先处理关联的手动 DNS 续期订单")
+	} else if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	previous := record
+	if err := setLibraryMaterial(&record, []byte(params.String("certificate")), []byte(params.String("privateKey"))); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	if now.Before(record.NotBefore) || !now.Before(record.Expires) {
+		return nil, errors.New("证书不在有效期内")
+	}
+	if record.Method != "" && !sameCertificateDomains(record.Domains, previous.Domains) {
+		return nil, errors.New("启用续期的证书须保留原域名，请先调整续期设置")
+	}
+	leaf, err := parseLibraryCertificate(record.Certificate, record.PrivateKey)
+	if err != nil {
+		return nil, err
+	}
+	for _, site := range e.states() {
+		if site.Kind != "site" || site.Config.String("certificateId") != record.ID {
+			continue
+		}
+		for _, domain := range logic.SiteDomainNames(site.Config) {
+			if !libraryCertificateCovers(leaf, domain) {
+				return nil, fmt.Errorf("新证书未覆盖 %s 的域名 %s", site.Name, domain)
+			}
+		}
+	}
+	if err := e.saveLibraryVersion(record); err != nil {
+		return nil, err
+	}
+	return model.Config{"certificateId": record.ID, "replaced": previous.Fingerprint != record.Fingerprint}, nil
 }
 
 func (e *Engine) issueLibraryCertificate(ctx context.Context, op model.Operation, log func(string)) (model.Config, error) {
 	if !preferences.ValidCertificateEmail(op.Params.String("email")) || !op.Params.Bool("acceptTerms") {
 		return nil, errors.New("证书申请需要常用设置中的有效邮箱及服务条款确认")
 	}
-	record := libraryCertificate{ID: security.ID(), Source: "letsencrypt", RenewalSource: "panel", Method: op.Params.String("method"), ProfileID: op.Params.String("profileId")}
+	record := libraryCertificate{ID: op.Resource.ID, Source: "letsencrypt", RenewalSource: "panel", Method: op.Params.String("method"), ProfileID: op.Params.String("profileId")}
 	if op.Name == "ssl.renew" {
 		if err := e.readCertificateRecord("library", op.Resource.ID, &record); err != nil {
 			return nil, errors.New("未找到待续期证书")
@@ -617,9 +698,21 @@ func (e *Engine) issueLibraryCertificate(ctx context.Context, op model.Operation
 			return nil, errors.New("此证书没有可用的面板续期配置")
 		}
 	} else {
+		if record.ID == "" {
+			record.ID = security.ID()
+			op.Resource.ID = record.ID
+		}
 		var err error
 		record.Domains, err = certificateDomains(op.Params.String("domains"), record.Method != "http", false)
 		if err != nil {
+			return nil, err
+		}
+	}
+	scoped := op.Params.String("siteId") != ""
+	if scoped {
+		e.siteMu.Lock()
+		defer e.siteMu.Unlock()
+		if err := e.verifyCertificateIssueSite(op.Params.String("siteId"), op.Params.String("siteConfigHash"), record.Domains); err != nil {
 			return nil, err
 		}
 	}
@@ -642,7 +735,11 @@ func (e *Engine) issueLibraryCertificate(ctx context.Context, op model.Operation
 	var cleanup func()
 	switch record.Method {
 	case "http":
-		provider, cleanup, err = e.libraryHTTPProvider(ctx, record.Domains, log)
+		if scoped {
+			provider, cleanup, err = e.managedHTTPProvider(ctx, record.Domains, log)
+		} else {
+			provider, cleanup, err = e.libraryHTTPProvider(ctx, record.Domains, log)
+		}
 		if cleanup != nil {
 			defer cleanup()
 		}
@@ -678,6 +775,29 @@ func (e *Engine) issueLibraryCertificate(ctx context.Context, op model.Operation
 		return nil, errors.New("签发结果没有延长证书有效期")
 	}
 	return model.Config{"certificateId": record.ID}, e.saveLibraryVersion(record)
+}
+
+// The caller holds siteMu so no site or domain switch can change the binding.
+func (e *Engine) verifyCertificateIssueSite(id, configHash string, domains []string) error {
+	site, err := e.load(id)
+	if err != nil || site.Kind != "site" || configHash == "" || site.Config.String("configHash") != configHash {
+		return errors.New("站点入口已变更，请刷新后重新申请")
+	}
+	managed, err := e.saasIngressManaged(id)
+	if err != nil {
+		return err
+	}
+	if managed || site.Config.String("saasPrepareProof") != "" || site.Config.String("saasPrepareOwner") != "" ||
+		site.Config.String("saasManagedRevision") != "" || site.Config.String("saasPrepareDomainGroup") != "" {
+		return errors.New("SaaS 受管站点须通过原发布流程申请证书")
+	}
+	bound := logic.SiteDomainNames(site.Config)
+	for _, domain := range domains {
+		if !slices.Contains(bound, domain) {
+			return fmt.Errorf("%s 未绑定到该站点", domain)
+		}
+	}
+	return nil
 }
 
 type libraryHTTP map[string]webroot

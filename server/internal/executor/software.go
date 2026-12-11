@@ -99,7 +99,7 @@ func (e *Engine) softwareOperation(ctx context.Context, op model.Operation, log 
 		case "inspect":
 			return e.inspectSoftware(ctx, r), nil
 		case "logs":
-			return e.softwareLogs(ctx, r, op.Params)
+			return e.caddyJournal(ctx, r, op.Params)
 		case "configuration":
 			if file := op.Params.String("file"); file != "" && file != "main" {
 				return nil, errors.New("不支持的配置文件")
@@ -134,6 +134,12 @@ func (e *Engine) softwareOperation(ctx context.Context, op model.Operation, log 
 		return e.replaceWebServer(ctx, r, op.Params, log)
 	}
 	version := r.Config.String("version")
+	if action == "clear-service-log" {
+		if r.Config.String("software") != "caddy" || !op.Params.Bool("confirmed") {
+			return nil, errors.New("请确认要清除的 Caddy 运行日志")
+		}
+		return e.clearCaddyJournal(r)
+	}
 	if action == "inspect" {
 		return e.inspectSoftware(ctx, r), nil
 	}

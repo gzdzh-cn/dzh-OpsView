@@ -164,6 +164,34 @@ func TestSoftwareLogQueryDispatch(t *testing.T) {
 		}
 	}
 }
+
+func TestCaddyLogClearConfirmationAndAudit(t *testing.T) {
+	c, h := testController(t)
+	cookie, csrf := setupAndLogin(t, h)
+	r := model.Resource{Kind: "instance", Name: "caddy-journal", Config: model.Config{"software": "caddy"}}
+	if err := c.App.Store.Create(&r); err != nil {
+		t.Fatal(err)
+	}
+	capture := &capturingExecutor{}
+	c.App.Executor = capture
+	logs := "/api/v1/instances/" + r.ID + "/logs"
+	w := request(h, "GET", logs+"?before=page-one", nil, cookie, "", "")
+	if w.Code != 200 || capture.params.String("before") != "page-one" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal(w.Code, capture.params, w.Header())
+	}
+	w = request(h, "POST", logs+"/clear", model.Config{"confirmed": false}, cookie, csrf, "")
+	if w.Code != 400 || capture.name != "instance.logs" {
+		t.Fatal(w.Code, capture.name)
+	}
+	w = request(h, "POST", logs+"/clear", model.Config{"confirmed": true}, cookie, csrf, "")
+	if w.Code != 200 || capture.name != "instance.clear-service-log" || !capture.params.Bool("confirmed") {
+		t.Fatal(w.Code, capture.name, capture.params)
+	}
+	var count int
+	if err := c.App.Store.DB.QueryRow("SELECT count(*) FROM audit WHERE action=? AND resource_id=?", capture.name, r.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+}
 func TestConfigurationDispatchAndCompleteSSEHistory(t *testing.T) {
 	c, h := testController(t)
 	capture := &capturingExecutor{}

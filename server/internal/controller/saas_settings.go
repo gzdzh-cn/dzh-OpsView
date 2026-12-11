@@ -120,7 +120,12 @@ func (c *Controller) saasBoundConnection(w http.ResponseWriter, r *http.Request)
 	if !decode(w, r, &in) {
 		return
 	}
-	if !c.verifyIdentity(r, in.Password, in.Code) {
+	if in.Action == "delete" {
+		if in.Confirmation != "确认删除" {
+			fail(w, 400, "请输入「确认删除」")
+			return
+		}
+	} else if !c.verifyIdentity(r, in.Password, in.Code) {
 		fail(w, 403, "身份验证失败")
 		return
 	}

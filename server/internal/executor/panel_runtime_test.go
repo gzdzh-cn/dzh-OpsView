@@ -132,3 +132,121 @@ func TestUploadedCertificateStopsRenewalAndPreservesPreviousOnMismatch(t *testin
 		t.Fatal("rejected certificate changed previous file")
 	}
 }
+
+func TestPanelCertificateDeletionKeepsPEMUntilHTTPConfirmation(t *testing.T) {
+	e := runtimeFixture(t)
+	e.PanelService = "opsview-fixture-panel.service"
+	e.PanelCertificatePath = filepath.Join(e.Root, "panel.pem")
+	ctx := context.Background()
+	cfg := runtimeconfig.Default()
+	cfg.Protocol = "https"
+	cfg.PublicHost = "panel.example.test"
+	cfg.Entry = "fixture-entry"
+	if err := runtimeconfig.Save(e.PanelConfigPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nif [ \"$1\" = show ]; then echo '{ path=/opt/opsview ; argv[]=/opt/opsview --config " +
+		e.PanelConfigPath + " --data " + e.Root + " ; }'; fi\n"
+	systemctlPath := filepath.Join(strings.Split(os.Getenv("PATH"), ":")[0], "systemctl")
+	if err := os.WriteFile(systemctlPath, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cert, key := fixturePanelCertificate(t, e, cfg.PublicHost)
+	material := append(cert, key...)
+	if err := os.WriteFile(e.panelCertificatePath(), material, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.refreshPanelCertificateInventory(); err != nil {
+		t.Fatal(err)
+	}
+
+	id := security.Hash("certificate:panel")[:32]
+	duplicate, err := e.Execute(ctx, model.Operation{Name: "ssl.import", Params: model.Config{
+		"certificate": string(cert), "privateKey": string(key),
+	}}, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resource := model.Resource{ID: duplicate.String("certificateId"), Kind: "certificate"}
+	preview, err := e.Execute(ctx, model.Operation{Name: "ssl.delete-preview", Resource: resource}, func(string) {})
+	if err != nil || !preview.Bool("panel") || preview.String("blocker") != "" || preview.Int("sharedRecords") != 1 {
+		t.Fatal("panel deletion preview unavailable", err)
+	}
+	httpConfig := cfg
+	httpConfig.Protocol = "http"
+	if preview.String("url") != httpConfig.URL(cfg.PublicHost) {
+		t.Fatal("panel deletion would change the configured address")
+	}
+	stage := model.Operation{Name: "system.panel-delete-certificate", Resource: resource,
+		Params: model.Config{"revision": preview.String("revision"), "confirmedImpact": true}}
+	staged, err := e.Execute(ctx, stage, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirm := model.Operation{Name: "system.panel-confirm", Params: model.Config{"token": staged.String("confirmToken")}}
+	if _, err := e.Execute(ctx, confirm, func(string) {}); err == nil {
+		t.Fatal("deleted certificate before the HTTP service restarted")
+	}
+	pending, err := e.loadPending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending.Deadline = time.Now().Add(-time.Second).Unix()
+	if err := e.savePending(pending); err != nil {
+		t.Fatal(err)
+	}
+	e.checkPanelRuntime(ctx)
+	actual, err := runtimeconfig.Load(e.PanelConfigPath)
+	if err != nil || actual.Protocol != "https" {
+		t.Fatal("unconfirmed switch did not restore HTTPS", err)
+	}
+	if saved, err := os.ReadFile(e.panelCertificatePath()); err != nil || string(saved) != string(material) {
+		t.Fatal("rollback changed the original certificate", err)
+	}
+	var row libraryCertificate
+	if err := e.readCertificateRecord("library", resource.ID, &row); err != nil {
+		t.Fatal("rollback removed the imported copy", err)
+	}
+	staged, err = e.Execute(ctx, stage, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err = e.loadPending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending.RestartAt = 0
+	if err := e.savePending(pending); err != nil {
+		t.Fatal(err)
+	}
+	e.checkPanelRuntime(ctx)
+	confirm.Params["token"] = staged.String("confirmToken")
+	if _, err := e.Execute(ctx, confirm, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(e.panelCertificatePath()); !os.IsNotExist(err) {
+		t.Fatal("PEM still exists after confirmation", err)
+	}
+	if err := e.refreshPanelCertificateInventory(); err != nil {
+		t.Fatal(err)
+	}
+	for _, certificateID := range []string{id, resource.ID} {
+		if err := e.readCertificateRecord("library", certificateID, &row); !os.IsNotExist(err) {
+			t.Fatal("scan restored deleted certificate", err)
+		}
+	}
+}
+
+func fixturePanelCertificate(t *testing.T, e *Engine, host string) ([]byte, []byte) {
+	t.Helper()
+	cert, key, _, _, _ := saasTLSFixture(t, e.Root, host)
+	chain, err := os.ReadFile(cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateKey, err := os.ReadFile(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return chain, privateKey
+}

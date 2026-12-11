@@ -50,6 +50,10 @@ const cancelVerification = ref<{ ref?: HTMLButtonElement }>()
 const saving = ref(false)
 const password = ref('')
 const code = ref('')
+const deletePhrase = '确认删除'
+const deleteInput = ref('')
+const deleting = computed(() => action.value === 'delete')
+const readyToSubmit = computed(() => deleting.value ? deleteInput.value === deletePhrase : !!password.value)
 const credential = ref('')
 const credentialAddress = ref('')
 const port = ref<number | undefined>(19447)
@@ -60,7 +64,7 @@ const configured = computed(
   () => !!port.value && port.value >= 1024 && port.value <= 65535 && !!sources.value.trim(),
 )
 const verificationTitle = computed(() =>
-  action.value === 'delete'
+  deleting.value
     ? '删除 SaaS 对接'
     : action.value === 'confirm'
       ? '确认 SaaS 身份'
@@ -143,6 +147,7 @@ function remove(item: Connection) {
 function clearVerification() {
   password.value = ''
   code.value = ''
+  deleteInput.value = ''
 }
 
 function clearCredential() {
@@ -152,7 +157,7 @@ function clearCredential() {
 }
 
 async function submit() {
-  if (!password.value || saving.value) return
+  if (!readyToSubmit.value || saving.value) return
   const generating = action.value === 'generate' || action.value === 'regenerate'
   if (generating && !configured.value) return
   const hostname = window.location.hostname
@@ -165,10 +170,9 @@ async function submit() {
       {
         action: action.value,
         id: row.value?.id,
-        request: claim.value?.request,
-        confirmation: claim.value?.code,
-        password: password.value,
-        code: code.value,
+        ...(deleting.value
+          ? { confirmation: deleteInput.value }
+          : { request: claim.value?.request, confirmation: claim.value?.code, password: password.value, code: code.value }),
         ...(generating
           ? {
               listen: host + ':' + port.value,
@@ -195,7 +199,7 @@ async function submit() {
     error.value = errorText(err)
   } finally {
     saving.value = false
-    clearVerification()
+    if (!deleting.value || !verifying.value) clearVerification()
   }
 }
 
@@ -332,12 +336,13 @@ async function copy() {
 
   <AppDialog
     v-model="verifying"
-    size="compact"
+    :size="deleting ? 'confirm' : 'compact'"
+    :class="{ 'ops-dialog--confirm-choice': deleting }"
     :title="verificationTitle"
     :close-on-click-modal="false"
     :close-on-press-escape="!saving"
     :show-close="!saving"
-    @opened="action === 'delete' && cancelVerification?.ref?.focus()"
+    @opened="deleting && cancelVerification?.ref?.focus()"
     @close="clearVerification"
   >
     <el-form
@@ -347,33 +352,40 @@ async function copy() {
       @submit.prevent="submit"
     >
       <el-alert v-if="error" type="error" :title="error" :closable="false" />
-      <p v-if="action === 'delete'" class="saas-dialog-copy">
-        删除 {{ row?.endpoint }} 后，SaaS 连接将失效。已上线网站继续运行。
-      </p>
-      <p v-if="claim" class="saas-dialog-copy">
-        请确认 SaaS 显示的校验码为
-        <strong>{{ claim.code }}</strong>
-        。
-      </p>
-      <el-form-item label="管理员密码" required>
-        <el-input v-model="password" type="password" autocomplete="current-password" />
-      </el-form-item>
-      <el-form-item label="双因素验证码（如已启用）">
-        <el-input v-model="code" inputmode="numeric" autocomplete="one-time-code" />
-      </el-form-item>
+      <template v-if="deleting">
+        <p class="saas-dialog-copy">
+          删除 {{ row?.endpoint }} 后，SaaS 连接将失效。已上线网站继续运行。
+        </p>
+        <el-form-item :label="`请输入「${deletePhrase}」`" required>
+          <el-input v-model="deleteInput" autocomplete="off" />
+        </el-form-item>
+      </template>
+      <template v-else>
+        <p v-if="claim" class="saas-dialog-copy">
+          请确认 SaaS 显示的校验码为
+          <strong>{{ claim.code }}</strong>
+          。
+        </p>
+        <el-form-item label="管理员密码" required>
+          <el-input v-model="password" type="password" autocomplete="current-password" />
+        </el-form-item>
+        <el-form-item label="双因素验证码（如已启用）">
+          <el-input v-model="code" inputmode="numeric" autocomplete="one-time-code" />
+        </el-form-item>
+      </template>
     </el-form>
     <template #footer>
       <el-button ref="cancelVerification" :disabled="saving" @click="verifying = false">
         取消
       </el-button>
       <el-button
-        :type="action === 'delete' ? 'danger' : 'primary'"
+        :type="deleting ? 'danger' : 'primary'"
         native-type="submit"
         form="saas-connection-verification"
-        :disabled="!password"
+        :disabled="!readyToSubmit"
         :loading="saving"
       >
-        {{ action === 'delete' ? '确认删除' : '确认' }}
+        {{ deleting ? deletePhrase : '确认' }}
       </el-button>
     </template>
   </AppDialog>
@@ -441,6 +453,7 @@ async function copy() {
 .saas-dialog-copy {
   margin: 0 0 var(--ops-space);
   line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 @media (max-width: 700px) {
   .saas-environment-option {

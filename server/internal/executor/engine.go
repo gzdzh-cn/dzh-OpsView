@@ -28,6 +28,7 @@ type Engine struct {
 	Root                   string
 	PanelConfigPath        string
 	PanelCertificatePath   string
+	PanelService           string
 	TrustDir               string
 	SocketGID              int
 	socketPath             string
@@ -90,6 +91,7 @@ func (e *Engine) Initialize() error {
 }
 func (e *Engine) Serve(ctx context.Context, socket string) error {
 	e.socketPath = socket
+	e.resolvePanelInstance(ctx)
 	if err := e.Initialize(); err != nil {
 		return err
 	}
@@ -124,6 +126,9 @@ func (e *Engine) Serve(ctx context.Context, socket string) error {
 		return err
 	}
 	if err = e.recoverNginxReplacements(runCtx); err != nil {
+		return err
+	}
+	if err = e.recoverCertificateDeletions(runCtx); err != nil {
 		return err
 	}
 	go e.watchFirewall(runCtx)
