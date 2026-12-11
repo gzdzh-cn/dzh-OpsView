@@ -136,7 +136,15 @@ add('/settings/runtime','get','读取 root 管理的面板运行配置')
 add('/settings/runtime','put','暂存访问设置；120 秒重新连接确认，否则回退',body=config)
 add('/settings/saas','get','读取独立 SaaS 集成配置和监听状态')
 add('/settings/saas','put','更新 SaaS 集成或暂存候选监听，需要重新验证管理员身份',body=config)
-add('/settings/saas/connections','post','生成或管理绑定公钥指纹的 SaaS 对接，需要重新验证管理员身份',body=config)
+saas_connection = obj({
+    'action':{'type':'string','enum':['generate','regenerate','confirm','delete','add','revoke','authorize-environment','update-ingress']},
+    'id':string, 'listen':string, 'endpoint':string, 'sources':{'type':'array','items':string},
+    'environment_allowed':{'type':'boolean'}, 'password':string, 'code':string,
+    'request':string, 'confirmation':string, 'ingress_addresses':{'type':'array','items':string},
+    'adopt_principal':string,
+})
+add('/settings/saas/connections','post','生成、重新生成、确认或删除 SaaS 对接，需要重新验证管理员身份',
+    obj({'credential':string,'endpoint':string}), body=saas_connection)
 certificate_authorization = obj({"accepted":{"type":"boolean"}})
 add('/settings/saas/certificate-authorization','get','读取 SaaS 证书申请授权',certificate_authorization)
 add('/settings/saas/certificate-authorization','put','保存 SaaS 证书申请授权',certificate_authorization,certificate_authorization)

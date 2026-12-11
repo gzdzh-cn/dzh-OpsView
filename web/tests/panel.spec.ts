@@ -4186,50 +4186,79 @@ test('overview warms the first sample and retains rates when returning to it', a
   await expect(status).toHaveCount(0)
 })
 
-test('SaaS binding adds a two-field connection and confirms the displayed code on mobile', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 })
-  let pending = false
-  const row = {
-    id: 'connection-fixture', listen: '0.0.0.0:19449', endpoint: 'https://127.0.0.1:19449',
-    sources: ['192.0.2.3/32'], state: 'pending', listening: true,
-    candidates: [{ request: 'request-fixture', code: '14256789', fingerprint: 'fingerprint-fixture' }],
-  }
-  await page.route('**/api/v1/settings/saas', (route) => route.fulfill({ json: {
-    listen: '127.0.0.1:19447', bound_pairing: true, bound_suggested_port: 19449,
-    connections: pending ? [row] : [],
-  } }))
-  await page.route('**/api/v1/settings/saas/connections', (route) => {
-    const payload = route.request().postDataJSON()
-    if (payload.action === 'add') {
-      expect(payload).toMatchObject({ listen: row.listen, endpoint: row.endpoint, sources: row.sources })
-      pending = true
-      return route.fulfill({ json: { credential: 'ovsaas1.bound-fixture' } })
+for (const width of [1280, 390]) {
+  test(`SaaS connection shows a one-time credential and confirms binding at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    let present = false
+    let pending = true
+    const row = {
+      id: 'connection-fixture', listen: '0.0.0.0:19449', endpoint: 'https://127.0.0.1:19449',
+      sources: ['192.0.2.3/32'], state: 'pending', listening: true, environment_allowed: false,
+      candidates: [{ request: 'request-fixture', code: '14256789', fingerprint: 'fingerprint-fixture' }],
     }
-    expect(payload).toMatchObject({ action: 'confirm', id: row.id, request: 'request-fixture', confirmation: '14256789', environment_allowed: true })
-    pending = false
-    return route.fulfill({ json: { credential: '' } })
+    await page.route('**/api/v1/settings/saas', (route) => route.fulfill({ json: {
+      listen: '127.0.0.1:19447', bound_pairing: true, bound_suggested_port: 19449,
+      connections: present ? [{ ...row, candidates: pending ? row.candidates : [] }] : [],
+    } }))
+    await page.route('**/api/v1/settings/saas/connections', (route) => {
+      const payload = route.request().postDataJSON()
+      if (payload.action === 'generate' || payload.action === 'regenerate') {
+        expect(payload).toMatchObject({ listen: row.listen, sources: row.sources, environment_allowed: false })
+        present = true
+        return route.fulfill({ json: { endpoint: row.endpoint, credential: 'ovsaas1.bound-fixture' } })
+      }
+      if (payload.action === 'confirm') {
+        expect(payload).toMatchObject({ id: row.id, request: 'request-fixture', confirmation: '14256789' })
+        pending = false
+      } else {
+        expect(payload).toMatchObject({ action: 'delete', id: row.id })
+        present = false
+      }
+      return route.fulfill({ json: {} })
+    })
+
+    await page.goto('/settings?tab=saas')
+    await page.getByRole('button', { name: '添加', exact: true }).click()
+    const add = page.getByRole('dialog', { name: '添加 SaaS 对接' })
+    await expect(add.getByLabel('监听端口')).toHaveValue('19449')
+    await expect(add.getByLabel('网站入口 IP')).toHaveCount(0)
+    const grant = add.getByRole('checkbox', { name: '允许此 SaaS 一键配置环境' })
+    await expect(grant).toBeChecked()
+    await add.getByText('允许此 SaaS 一键配置环境', { exact: true }).click()
+    await expect(grant).not.toBeChecked()
+    await add.getByLabel('允许的 SaaS 来源 IP / CIDR').fill(row.sources[0])
+    await add.getByRole('button', { name: '生成', exact: true }).click()
+    const verify = page.getByRole('dialog', { name: '验证管理员身份' })
+    await verify.getByLabel('管理员密码').fill(password)
+    await verify.getByRole('button', { name: '确认', exact: true }).click()
+
+    const token = page.getByRole('dialog', { name: 'SaaS 连接凭证' })
+    await expect(token.getByLabel('SaaS 连接凭证')).toHaveValue('ovsaas1.bound-fixture')
+    await expect(token).toContainText(row.endpoint)
+    await expect(token.getByRole('button', { name: '复制凭证' })).toBeInViewport()
+    await token.getByRole('button', { name: '关闭', exact: true }).last().click()
+    await expect(token).toBeHidden()
+    await expect(page.locator('textarea[aria-label="SaaS 连接凭证"]')).toHaveCount(0)
+
+    await page.getByRole('button', { name: '编辑', exact: true }).click()
+    const edit = page.getByRole('dialog', { name: '编辑 SaaS 对接' })
+    await expect(edit.getByRole('checkbox', { name: '允许此 SaaS 一键配置环境' })).not.toBeChecked()
+    await expect(edit.getByLabel('允许的 SaaS 来源 IP / CIDR')).toHaveValue(row.sources[0])
+    await edit.getByRole('button', { name: '核对 14256789' }).click()
+    const confirm = page.getByRole('dialog', { name: '确认 SaaS 身份' })
+    await expect(confirm).toContainText('14256789')
+    await confirm.getByLabel('管理员密码').fill(password)
+    await confirm.getByRole('button', { name: '确认', exact: true }).click()
+    await expect(confirm).toBeHidden()
+
+    await page.getByRole('button', { name: '删除', exact: true }).click()
+    const remove = page.getByRole('dialog', { name: '删除 SaaS 对接' })
+    await remove.getByLabel('管理员密码').fill(password)
+    await remove.getByRole('button', { name: '确认删除' }).click()
+    await expect(remove).toBeHidden()
+    await expect(page.getByRole('button', { name: '编辑', exact: true })).toHaveCount(0)
   })
-  await page.goto('/settings?tab=saas')
-  await page.getByRole('button', { name: '添加', exact: true }).click()
-  const dialog = page.getByRole('dialog')
-  await expect(dialog.getByLabel('监听端口')).toHaveValue('19449')
-  await expect(dialog.getByLabel('网站入口 IP')).toHaveCount(0)
-  await dialog.getByLabel('允许的 SaaS 来源 IP / CIDR').fill(row.sources[0])
-  await dialog.getByLabel('管理员密码').fill(password)
-  await dialog.getByRole('button', { name: '保存并生成凭证' }).click()
-  await expect(dialog.getByLabel('SaaS 连接凭证')).toHaveValue('ovsaas1.bound-fixture')
-  await expect(dialog.getByRole('button', { name: '复制凭证' })).toBeInViewport()
-  await dialog.getByRole('button', { name: '关闭', exact: true }).last().click()
-  await page.getByRole('button', { name: '核对 14256789' }).click()
-  await expect(dialog).toContainText('请确认 SaaS 正在显示校验码 14256789')
-  const environmentGrant = dialog.getByRole('checkbox', { name: '允许此 SaaS 一键配置环境' })
-  await expect(environmentGrant).not.toBeChecked()
-  await dialog.getByText('允许此 SaaS 一键配置环境', { exact: true }).click()
-  await expect(environmentGrant).toBeChecked()
-  await dialog.getByLabel('管理员密码').fill(password)
-  await dialog.getByRole('button', { name: '确认', exact: true }).click()
-  await expect(dialog).toHaveCount(0)
-})
+}
 
 test('Docker installation is disabled immediately and restored in both entry points', async ({ page }) => {
   const task = { id: 'docker-install-test', resourceId: 'system-docker', operation: 'system.install-docker',

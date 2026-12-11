@@ -178,24 +178,30 @@ func (m *saasSettings) BoundAction(action, id, request, confirmation string, in 
 		return "", m.enrollment.AuthorizeBoundEnvironment(id, environment)
 	case "revoke":
 		return "", m.enrollment.RevokeBound(id)
-	case "regenerate":
+	case "delete":
 		rows, err := m.enrollment.BoundConnections()
 		if err != nil {
 			return "", err
 		}
 		for _, row := range rows {
-			if row.ID != id || row.State == "bound" || m.initial == row.Listen || m.boundSockets[id] != nil {
+			if row.ID != id {
 				continue
 			}
-			if err := m.startBound(id, row.BoundConnectionInput); err != nil {
-				return "", errors.New("监听不可用，请检查端口后重试")
+			if err := m.enrollment.DeleteBound(id); err != nil {
+				return "", err
 			}
-			break
+			m.closeBoundSocket(id, row.Listen)
+			return "", nil
 		}
-		return m.enrollment.IssueBound(id, nil)
+		return "", errors.New("连接不存在")
+	case "regenerate":
+		if in.Listen == "" {
+			return m.retryLegacyBound(id)
+		}
+		return m.regenerateBound(id, in, environment)
 	case "update-ingress":
 		return "", m.updateBoundIngress(id, in.Ingress)
-	case "add":
+	case "add", "generate":
 	default:
 		return "", errors.New("不支持的对接操作")
 	}
@@ -267,11 +273,17 @@ func (m *saasSettings) BoundAction(action, id, request, confirmation string, in 
 			return "", rollbackRuntime(err)
 		}
 	}
+	in.FollowListenPort = action == "generate"
 	initial := m.listener == nil
 	if err := m.startBound(id, in); err != nil {
 		return "", rollbackRuntime(errors.New("SaaS 监听启动失败，请检查端口"))
 	}
-	credential, err := m.enrollment.IssueBound(id, &in)
+	var credential string
+	if action == "generate" {
+		credential, err = m.enrollment.ConfigureBound(id, in, environment, false)
+	} else {
+		credential, err = m.enrollment.IssueBound(id, &in)
+	}
 	if err != nil {
 		if initial {
 			m.stop()
@@ -283,6 +295,107 @@ func (m *saasSettings) BoundAction(action, id, request, confirmation string, in 
 		return "", rollbackRuntime(err)
 	}
 	return credential, nil
+}
+
+func (m *saasSettings) closeBoundSocket(id, address string) {
+	if m.listener != nil && m.initial == address {
+		m.listener.CloseInitialSocket()
+		m.initial = ""
+	}
+	if socket := m.boundSockets[id]; socket != nil {
+		_ = socket.Close()
+		delete(m.boundSockets, id)
+	}
+}
+
+func (m *saasSettings) retryLegacyBound(id string) (string, error) {
+	rows, err := m.enrollment.BoundConnections()
+	if err != nil {
+		return "", err
+	}
+	for _, row := range rows {
+		if row.ID != id {
+			continue
+		}
+		if m.initial == row.Listen || m.boundSockets[id] != nil {
+			return m.enrollment.IssueBound(id, nil)
+		}
+		initial := m.listener == nil
+		if err := m.startBound(id, row.BoundConnectionInput); err != nil {
+			return "", errors.New("SaaS 监听启动失败，请检查端口")
+		}
+		token, err := m.enrollment.IssueBound(id, nil)
+		if err != nil {
+			if initial {
+				m.stop()
+				m.listener, m.stop, m.initial = nil, nil, ""
+			} else {
+				m.closeBoundSocket(id, row.Listen)
+			}
+		}
+		return token, err
+	}
+	return "", errors.New("连接不存在")
+}
+
+func (m *saasSettings) regenerateBound(id string, change saasintegration.BoundConnectionInput, environment saasintegration.EnvironmentAuthorization) (string, error) {
+	rows, err := m.enrollment.BoundConnections()
+	if err != nil {
+		return "", err
+	}
+	for _, row := range rows {
+		if row.ID != id {
+			continue
+		}
+		host, oldPort, err := net.SplitHostPort(row.Listen)
+		if err != nil {
+			return "", err
+		}
+		_, port, err := net.SplitHostPort(change.Listen)
+		if err != nil || port == m.panelPort {
+			return "", errors.New("SaaS 监听端口无效")
+		}
+		in := row.BoundConnectionInput
+		in.Listen, in.Sources = net.JoinHostPort(host, port), change.Sources
+		endpoint, err := url.Parse(in.Endpoint)
+		if err != nil {
+			return "", err
+		}
+		if in.FollowListenPort && endpoint.Port() == oldPort {
+			endpoint.Host = net.JoinHostPort(endpoint.Hostname(), port)
+			in.Endpoint = endpoint.String()
+		}
+		if err := saasintegration.ValidateEnrollmentSettings(saasintegration.EnrollmentSettings{Listen: in.Listen, Endpoint: in.Endpoint, Sources: in.Sources}); err != nil {
+			return "", err
+		}
+		if in.Listen == row.Listen && (m.initial == row.Listen || m.boundSockets[id] != nil) {
+			return m.enrollment.ConfigureBound(id, in, environment, true)
+		}
+		if m.listener == nil {
+			if err := m.startBound(id, in); err != nil {
+				return "", errors.New("SaaS 监听启动失败，请检查端口")
+			}
+			token, err := m.enrollment.ConfigureBound(id, in, environment, true)
+			if err != nil {
+				m.stop()
+				m.listener, m.stop, m.initial = nil, nil, ""
+			}
+			return token, err
+		}
+		socket, err := m.listener.ListenAlongside(in.Listen)
+		if err != nil {
+			return "", errors.New("SaaS 监听启动失败，请检查端口")
+		}
+		token, err := m.enrollment.ConfigureBound(id, in, environment, true)
+		if err != nil {
+			_ = socket.Close()
+			return "", err
+		}
+		m.closeBoundSocket(id, row.Listen)
+		m.boundSockets[id] = socket
+		return token, nil
+	}
+	return "", errors.New("连接不存在")
 }
 
 func (m *saasSettings) updateBoundIngress(id string, raw []string) error {

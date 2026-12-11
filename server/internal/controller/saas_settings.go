@@ -1,8 +1,11 @@
 package controller
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"opsview/internal/saasintegration"
+	"strings"
 )
 
 type SaaSSettings interface {
@@ -128,5 +131,15 @@ func (c *Controller) saasBoundConnection(w http.ResponseWriter, r *http.Request)
 	}
 	c.App.Store.Audit("saas.connection."+in.Action, in.ID, clientIP(r))
 	w.Header().Set("Cache-Control", "no-store")
-	send(w, 200, map[string]string{"credential": credential})
+	out := map[string]string{}
+	if credential != "" {
+		out["credential"] = credential
+		if raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(credential, "ovsaas1.")); err == nil {
+			var ticket saasintegration.EnrollmentCode
+			if json.Unmarshal(raw, &ticket) == nil {
+				out["endpoint"] = ticket.Endpoint
+			}
+		}
+	}
+	send(w, 200, out)
 }

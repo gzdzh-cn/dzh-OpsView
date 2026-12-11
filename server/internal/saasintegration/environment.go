@@ -81,7 +81,7 @@ func (e *Enrollment) environmentIdentity(client access) (EnvironmentIdentity, bo
 		return EnvironmentIdentity{}, false
 	}
 	c := p.Enrollment.Connections[client.Binding]
-	if c.Revoked || c.Principal != client.Principal || c.Fingerprint == "" {
+	if c.Revoked || c.Principal != client.Principal || c.Certificate == "" {
 		return EnvironmentIdentity{}, false
 	}
 	return EnvironmentIdentity{c.ID, c.Principal, c.Fingerprint}, true
@@ -107,7 +107,7 @@ func (e *Enrollment) EnvironmentAccess(id EnvironmentIdentity) (bool, []string, 
 		return false, nil, "", err
 	}
 	c := p.Enrollment.Connections[id.Binding]
-	if c.Revoked || c.ID != id.Binding || c.Principal == "" || c.Principal != id.Principal || c.Fingerprint == "" || c.Fingerprint != id.Fingerprint {
+	if c.Revoked || c.ID != id.Binding || c.Principal == "" || c.Principal != id.Principal || c.Certificate == "" || c.Fingerprint != id.Fingerprint {
 		return false, nil, "", ErrEnvironmentDenied
 	}
 	return c.Environment, c.Ingress, p.NodeID, nil

@@ -323,6 +323,8 @@ func serveProvision(cfg Config, node string, w http.ResponseWriter, r *http.Requ
 
 func provisionError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrDomainTaken):
+		failure(w, http.StatusConflict, ErrDomainTaken.Error())
 	case errors.Is(err, ErrProvisionConflict):
 		failure(w, http.StatusConflict, ErrProvisionConflict.Error())
 	case errors.Is(err, ErrProvisionAbandoned):

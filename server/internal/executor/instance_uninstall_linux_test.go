@@ -3,6 +3,8 @@ package executor
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -58,11 +60,25 @@ func TestLinuxInstanceUninstallPreservesData(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := filepath.Join(base, "nginx.conf")
-	if err := os.WriteFile(config, []byte(`pid /run/opsview-uninstall-smoke.pid;
+	configBody := fmt.Sprintf(`pid %q;
+error_log stderr;
 events {}
-http { server { listen 127.0.0.1:18081; location / { return 200 "fixture"; } } }
-`), 0600); err != nil {
+http {
+    access_log off;
+    client_body_temp_path %q;
+    proxy_temp_path %q;
+    fastcgi_temp_path %q;
+    uwsgi_temp_path %q;
+    scgi_temp_path %q;
+    server { listen 127.0.0.1:18081; location / { return 200 "fixture"; } }
+}
+`, filepath.Join(base, "nginx.pid"), filepath.Join(base, "body"), filepath.Join(base, "proxy"),
+		filepath.Join(base, "fastcgi"), filepath.Join(base, "uwsgi"), filepath.Join(base, "scgi"))
+	if err := os.WriteFile(config, []byte(configBody), 0600); err != nil {
 		t.Fatal(err)
+	}
+	if output, err := exec.Command("/usr/sbin/nginx", "-t", "-p", base+"/", "-c", config).CombinedOutput(); err != nil {
+		t.Fatalf("fixture Nginx configuration: %v: %s", err, output)
 	}
 	if err := os.Mkdir(filepath.Join(root, "state"), 0700); err != nil {
 		t.Fatal(err)
@@ -72,7 +88,8 @@ http { server { listen 127.0.0.1:18081; location / { return 200 "fixture"; } } }
 	}
 	unit := serviceName(instance)
 	unitPath := filepath.Join("/etc/systemd/system", unit)
-	if err := os.WriteFile(unitPath, []byte("[Service]\nExecStart=/usr/sbin/nginx -g 'daemon off;' -c "+config+"\n[Install]\nWantedBy=multi-user.target\n"), 0644); err != nil {
+	unitBody := fmt.Sprintf("[Service]\nType=exec\nExecStart=/usr/sbin/nginx -g 'daemon off;' -p %q -c %q\n[Install]\nWantedBy=multi-user.target\n", base+"/", config)
+	if err := os.WriteFile(unitPath, []byte(unitBody), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -86,18 +103,20 @@ http { server { listen 127.0.0.1:18081; location / { return 200 "fixture"; } } }
 		}
 	}
 	client := &http.Client{Timeout: time.Second}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		response, err := client.Get("http://127.0.0.1:18081/")
 		if err == nil {
+			body, readErr := io.ReadAll(io.LimitReader(response.Body, 64))
 			response.Body.Close()
-			if response.StatusCode != http.StatusOK {
-				t.Fatal(response.Status)
+			if response.StatusCode != http.StatusOK || readErr != nil || string(body) != "fixture" {
+				t.Fatalf("fixture Nginx returned %s with body %q: %v", response.Status, body, readErr)
 			}
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal(err)
+			journal, _ := exec.Command("journalctl", "--no-pager", "-n", "30", "-u", unit).CombinedOutput()
+			t.Fatalf("fixture Nginx did not start: %v\n%s", err, journal)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

@@ -249,7 +249,13 @@ func (e *SaaSEnvironment) EnvironmentRequest(ctx context.Context, id saasintegra
 		return receipt, err
 	}
 	if active != "" {
-		return receipt, saasintegration.ErrEnvironmentConflict
+		// Record the outcome against this request without replacing the active job.
+		// A retry after the active job has finished must return the same refusal.
+		job.State, job.Code, job.Digest = "failed", "ENVIRONMENT_ALREADY_RUNNING", environmentDigest(*in)
+		if err := e.Enrollment.WithEnvironmentAuthorization(id, func() error { return e.App.Store.Set(job.key(), job) }); err != nil {
+			return receipt, err
+		}
+		return job.EnvironmentReceipt, nil
 	}
 	status, _, err := e.inspect(ctx, id)
 	if err != nil {

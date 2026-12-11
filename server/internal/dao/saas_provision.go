@@ -165,14 +165,18 @@ func (s *Store) SubmitSaaSProvision(ctx context.Context, key saasintegration.Pro
 	if err != nil {
 		return existing, err
 	}
-	var n int
-	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
- SELECT 1 FROM saas_provisions WHERE site_id=? OR domain=?
- UNION ALL SELECT 1 FROM saas_target_handoff_domain_claims WHERE site_id=? OR (node_id=? AND principal=? AND request_id=?)
- )`, key.Site, spec.Domain, key.Site, key.Node, key.Principal, key.Request).Scan(&n); err != nil {
+	var domainTaken, otherConflict bool
+	if err = tx.QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT 1 FROM saas_provisions WHERE domain=? AND site_id<>?),
+ EXISTS(SELECT 1 FROM saas_provisions WHERE site_id=?)
+ OR EXISTS(SELECT 1 FROM saas_target_handoff_domain_claims WHERE site_id=? OR (node_id=? AND principal=? AND request_id=?))`,
+		spec.Domain, key.Site, key.Site, key.Site, key.Node, key.Principal, key.Request).Scan(&domainTaken, &otherConflict); err != nil {
 		return existing, err
 	}
-	if n != 0 {
+	if domainTaken {
+		return existing, errors.Join(saasintegration.ErrProvisionConflict, saasintegration.ErrDomainTaken)
+	}
+	if otherConflict {
 		return existing, saasintegration.ErrProvisionConflict
 	}
 	instance, err := s.saasProvisionInstance(ctx, tx, nginx, "", nginxRevision)
@@ -313,7 +317,7 @@ func (s *Store) checkSaaSAuthorityExceptClaim(ctx context.Context, tx *sql.Tx, p
 		return err
 	}
 	if reserved {
-		return saasintegration.ErrProvisionConflict
+		return errors.Join(saasintegration.ErrProvisionConflict, saasintegration.ErrDomainTaken)
 	}
 	return s.checkSaaSRegisteredAuthorityExceptClaim(ctx, tx, port, domain, exclude, check, own)
 }
@@ -335,7 +339,7 @@ func (s *Store) checkSaaSRegisteredAuthorityExceptClaim(ctx context.Context, tx 
 		return err
 	}
 	if reserved {
-		return saasintegration.ErrProvisionConflict
+		return errors.Join(saasintegration.ErrProvisionConflict, saasintegration.ErrDomainTaken)
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT config FROM resources WHERE kind='site' AND id!=?`, exclude)
 	if err != nil {
@@ -352,8 +356,11 @@ func (s *Store) checkSaaSRegisteredAuthorityExceptClaim(ctx context.Context, tx 
 			return err
 		}
 		taken, valid := check(c, port, domain)
-		if !valid || taken {
+		if !valid {
 			return saasintegration.ErrProvisionConflict
+		}
+		if taken {
+			return errors.Join(saasintegration.ErrProvisionConflict, saasintegration.ErrDomainTaken)
 		}
 	}
 	return rows.Err()

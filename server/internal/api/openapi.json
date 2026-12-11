@@ -5675,7 +5675,7 @@
     "/api/v1/settings/saas/connections": {
       "post": {
         "operationId": "post_settings_saas_connections",
-        "summary": "生成或管理绑定公钥指纹的 SaaS 对接，需要重新验证管理员身份",
+        "summary": "生成、重新生成、确认或删除 SaaS 对接，需要重新验证管理员身份",
         "security": [
           {
             "session": []
@@ -5691,7 +5691,18 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "additionalProperties": true
+                  "properties": {
+                    "credential": {
+                      "type": "string"
+                    },
+                    "endpoint": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "credential",
+                    "endpoint"
+                  ]
                 }
               }
             }
@@ -5729,7 +5740,74 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "generate",
+                      "regenerate",
+                      "confirm",
+                      "delete",
+                      "add",
+                      "revoke",
+                      "authorize-environment",
+                      "update-ingress"
+                    ]
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "listen": {
+                    "type": "string"
+                  },
+                  "endpoint": {
+                    "type": "string"
+                  },
+                  "sources": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "environment_allowed": {
+                    "type": "boolean"
+                  },
+                  "password": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "request": {
+                    "type": "string"
+                  },
+                  "confirmation": {
+                    "type": "string"
+                  },
+                  "ingress_addresses": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "adopt_principal": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action",
+                  "id",
+                  "listen",
+                  "endpoint",
+                  "sources",
+                  "environment_allowed",
+                  "password",
+                  "code",
+                  "request",
+                  "confirmation",
+                  "ingress_addresses",
+                  "adopt_principal"
+                ]
               }
             }
           }

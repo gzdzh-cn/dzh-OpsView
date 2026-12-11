@@ -57,12 +57,32 @@ func startSaaSBoundWorkflowFixture(t *testing.T, ctx context.Context, enrollment
 		go func() {
 			tick := time.NewTicker(30 * time.Millisecond)
 			defer tick.Stop()
+			confirmation := name + "-confirm"
+			bound := false
 			for {
 				select {
 				case <-ctx.Done():
 					return
 				case <-tick.C:
-					raw, err := os.ReadFile(filepath.Join(dir, name+"-confirm"))
+					if bound {
+						if _, err := os.Stat(filepath.Join(dir, "regenerate")); err != nil {
+							continue
+						}
+						in := saasintegration.BoundConnectionInput{
+							Listen: address, Endpoint: "https://" + advertised, Sources: []string{"127.0.0.1/32"},
+						}
+						credential, err := enrollment.ConfigureBound(id, in, saasintegration.EnvironmentAuthorization{Enabled: true}, true)
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						if err := os.WriteFile(filepath.Join(dir, "rebind"), []byte(credential), 0600); err != nil {
+							t.Error(err)
+							return
+						}
+						bound, confirmation = false, "rebind-confirm"
+					}
+					raw, err := os.ReadFile(filepath.Join(dir, confirmation))
 					if err != nil {
 						continue
 					}
@@ -71,7 +91,10 @@ func startSaaSBoundWorkflowFixture(t *testing.T, ctx context.Context, enrollment
 						continue
 					}
 					if err := enrollment.ConfirmBound(id, claim.Request, claim.Code); err == nil {
-						return
+						if name != "direct" || confirmation == "rebind-confirm" {
+							return
+						}
+						bound = true
 					}
 				}
 			}

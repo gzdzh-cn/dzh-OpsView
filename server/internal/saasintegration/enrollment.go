@@ -97,6 +97,7 @@ type EnrollmentCode struct {
 	Expires  int64  `json:"expires"`
 	Adopt    bool   `json:"adopt,omitempty"`
 	Binding  string `json:"binding,omitempty"`
+	Rebind   bool   `json:"rebind,omitempty"`
 }
 type enrollmentRequest struct {
 	Token   string `json:"token,omitempty"`

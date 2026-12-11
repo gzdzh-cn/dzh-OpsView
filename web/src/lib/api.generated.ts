@@ -1332,7 +1332,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 生成或管理绑定公钥指纹的 SaaS 对接，需要重新验证管理员身份 */
+        /** 生成、重新生成、确认或删除 SaaS 对接，需要重新验证管理员身份 */
         post: operations["post_settings_saas_connections"];
         delete?: never;
         options?: never;
@@ -8068,7 +8068,19 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    [key: string]: unknown;
+                    /** @enum {string} */
+                    action: "generate" | "regenerate" | "confirm" | "delete" | "add" | "revoke" | "authorize-environment" | "update-ingress";
+                    id: string;
+                    listen: string;
+                    endpoint: string;
+                    sources: string[];
+                    environment_allowed: boolean;
+                    password: string;
+                    code: string;
+                    request: string;
+                    confirmation: string;
+                    ingress_addresses: string[];
+                    adopt_principal: string;
                 };
             };
         };
@@ -8080,7 +8092,8 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        [key: string]: unknown;
+                        credential: string;
+                        endpoint: string;
                     };
                 };
             };

@@ -104,7 +104,7 @@ async function copy(){
 <template>
   <el-alert v-if="error" :title="error" type="error" :closable="false"><el-button link @click="load()">重试</el-button></el-alert>
   <LoadingContent :busy="loading" :ready="!!state">
-    <SaaSConnectionList v-if="state?.bound_pairing" :legacy-identities="state.enabled ? legacy : []" />
+    <SaaSConnectionList v-if="state?.bound_pairing" />
     <section v-if="state && (!state.bound_pairing || state.enabled)" class="surface settings-surface">
       <el-alert v-if="state.previous_listen" type="info" :closable="false" show-icon title="入口切换待核对">
         <p>旧入口：{{state.previous_endpoint}}（{{state.previous_listen}}，{{state.previous_listening?'监听中':'未监听'}}）</p>

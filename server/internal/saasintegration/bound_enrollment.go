@@ -24,11 +24,12 @@ const BoundEnrollmentALPN = "opsview-saas-pair/2"
 const boundProofLabel = "EXPORTER-OpsView-SaaS-pairing-v2"
 
 type BoundConnectionInput struct {
-	Listen         string   `json:"listen"`
-	Endpoint       string   `json:"endpoint"`
-	Sources        []string `json:"sources"`
-	Ingress        []string `json:"ingress_addresses,omitempty"`
-	AdoptPrincipal string   `json:"adopt_principal,omitempty"`
+	FollowListenPort bool     `json:"follow_listen_port,omitempty"`
+	Listen           string   `json:"listen"`
+	Endpoint         string   `json:"endpoint"`
+	Sources          []string `json:"sources"`
+	Ingress          []string `json:"ingress_addresses,omitempty"`
+	AdoptPrincipal   string   `json:"adopt_principal,omitempty"`
 }
 
 type BoundCandidate struct {
@@ -56,8 +57,11 @@ type boundClaim struct {
 }
 
 type boundConnection struct {
-	EnvironmentMySQL string `json:"environment_mysql,omitempty"`
-	Environment      bool   `json:"environment_allowed,omitempty"`
+	LegacyAdopted    bool    `json:"legacy_adopted,omitempty"`
+	RebindGrant      *access `json:"rebind_grant,omitempty"`
+	EnvironmentSet   bool    `json:"environment_set,omitempty"`
+	EnvironmentMySQL string  `json:"environment_mysql,omitempty"`
+	Environment      bool    `json:"environment_allowed,omitempty"`
 	BoundConnectionInput
 	ID             string                `json:"id"`
 	TokenHash      string                `json:"token_hash,omitempty"`
@@ -96,7 +100,7 @@ func (e *Enrollment) BoundConnections() ([]BoundConnectionView, error) {
 		switch {
 		case c.Revoked:
 			row.State = "revoked"
-		case c.Fingerprint != "":
+		case c.Certificate != "":
 			row.State, row.Principal = "bound", c.Principal
 		case now >= c.Expires:
 			row.State = "expired"
@@ -141,6 +145,17 @@ func (e *Enrollment) BoundServerIdentity(id, endpoint string) (string, string, e
 }
 
 func (e *Enrollment) IssueBound(id string, in *BoundConnectionInput) (string, error) {
+	return e.issueBound(id, in, nil, false)
+}
+
+func (e *Enrollment) ConfigureBound(id string, in BoundConnectionInput, environment EnvironmentAuthorization, replace bool) (string, error) {
+	if environment.MySQL != "" {
+		return "", ErrEnvironmentBlocked
+	}
+	return e.issueBound(id, &in, &environment.Enabled, replace)
+}
+
+func (e *Enrollment) issueBound(id string, in *BoundConnectionInput, environment *bool, replace bool) (string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !e.boundPairing || !idPattern.MatchString(id) {
@@ -153,7 +168,7 @@ func (e *Enrollment) IssueBound(id string, in *BoundConnectionInput) (string, er
 	state := p.Enrollment
 	c, exists := state.Connections[id]
 	if in != nil {
-		if exists || len(state.Connections) >= 32 {
+		if replace != exists || !exists && len(state.Connections) >= 32 {
 			return "", errors.New("对接记录过多或已存在")
 		}
 		if err := ValidateEnrollmentSettings(EnrollmentSettings{Listen: in.Listen, Endpoint: in.Endpoint, Sources: in.Sources}); err != nil {
@@ -169,7 +184,7 @@ func (e *Enrollment) IssueBound(id string, in *BoundConnectionInput) (string, er
 				return "", errors.New("监听端口已由旧对接使用")
 			}
 		}
-		if in.AdoptPrincipal != "" {
+		if !replace && in.AdoptPrincipal != "" {
 			found := false
 			for _, grant := range p.Clients {
 				if grant.Binding == "" && grant.Principal == in.AdoptPrincipal {
@@ -182,12 +197,38 @@ func (e *Enrollment) IssueBound(id string, in *BoundConnectionInput) (string, er
 			}
 		}
 		for _, current := range state.Connections {
+			if current.ID == id {
+				continue
+			}
 			_, used, _ := net.SplitHostPort(current.Listen)
 			if used == port || in.AdoptPrincipal != "" && current.AdoptPrincipal == in.AdoptPrincipal && !current.Revoked {
 				return "", errors.New("监听端口或原机器身份已有对接记录")
 			}
 		}
-		c = boundConnection{ID: id, BoundConnectionInput: *in}
+		if !replace {
+			c = boundConnection{ID: id, BoundConnectionInput: *in}
+		} else {
+			c.BoundConnectionInput = *in
+			if c.Revoked {
+				c.AdoptPrincipal = ""
+				c.RebindGrant = nil
+				c.LegacyAdopted = false
+			}
+			if !c.Revoked && c.Principal != "" && c.Fingerprint != "" && c.RebindGrant == nil {
+				for _, grant := range p.Clients {
+					if grant.Binding == id && grant.Principal == c.Principal {
+						c.RebindGrant = &grant
+						break
+					}
+				}
+				if c.RebindGrant == nil {
+					return "", errors.New("原机器授权不可用")
+				}
+				c.LegacyAdopted = c.LegacyAdopted || c.AdoptPrincipal != ""
+				c.AdoptPrincipal = ""
+				clearBoundAccess(&p, c)
+			}
+		}
 	} else if !exists || c.Fingerprint != "" && !c.Revoked {
 		return "", errors.New("请先撤销已绑定的连接")
 	} else if c.Revoked {
@@ -210,8 +251,16 @@ func (e *Enrollment) IssueBound(id string, in *BoundConnectionInput) (string, er
 	}
 	token := randomHex(32)
 	c.TokenHash, c.Expires, c.Claims, c.Revoked = digest([]byte(token)), time.Now().Add(enrollmentTTL).Unix(), nil, false
-	c.Environment, c.EnvironmentMySQL = false, ""
-	c.Principal, c.Fingerprint, c.Request, c.CSRHash, c.Certificate, c.OldCertificate = "", "", "", "", "", ""
+	if environment != nil {
+		c.Environment, c.EnvironmentSet = *environment, true
+	} else {
+		c.Environment, c.EnvironmentSet = false, false
+	}
+	c.EnvironmentMySQL = ""
+	if c.RebindGrant == nil {
+		c.Principal, c.Fingerprint, c.OldCertificate = "", "", ""
+	}
+	c.Request, c.CSRHash, c.Certificate = "", "", ""
 	if state.Connections == nil {
 		state.Connections = map[string]boundConnection{}
 	}
@@ -219,7 +268,7 @@ func (e *Enrollment) IssueBound(id string, in *BoundConnectionInput) (string, er
 	if err := e.save(p); err != nil {
 		return "", err
 	}
-	b, _ := json.Marshal(EnrollmentCode{Node: p.NodeID, Endpoint: c.Endpoint, Pin: digest(leaf.RawSubjectPublicKeyInfo), Token: token, Expires: c.Expires, Binding: id, Adopt: c.AdoptPrincipal != ""})
+	b, _ := json.Marshal(EnrollmentCode{Node: p.NodeID, Endpoint: c.Endpoint, Pin: digest(leaf.RawSubjectPublicKeyInfo), Token: token, Expires: c.Expires, Binding: id, Adopt: c.AdoptPrincipal != "", Rebind: c.RebindGrant != nil})
 	return "ovsaas1." + base64.RawURLEncoding.EncodeToString(b), nil
 }
 
@@ -238,16 +287,23 @@ func (e *Enrollment) ConfirmBoundEnvironment(id, request, code string, environme
 		return err
 	}
 	c, ok := p.Enrollment.Connections[id]
-	if !ok || c.Revoked || c.Fingerprint != "" || time.Now().Unix() >= c.Expires {
+	if !ok || c.Revoked || c.Certificate != "" || time.Now().Unix() >= c.Expires {
 		return errors.New("连接凭证已失效或已使用")
 	}
 	claim, ok := c.Claims[request]
 	if !ok || claim.Code != code {
 		return errors.New("配对校验码已变化")
 	}
-	c.Principal = randomHex(16)
+	if c.RebindGrant == nil {
+		c.Principal = randomHex(16)
+	}
 	grant := newBoundGrant(c)
-	if c.AdoptPrincipal != "" {
+	if c.RebindGrant != nil {
+		if claim.Fingerprint != c.Fingerprint {
+			return errors.New("原机器公钥不匹配")
+		}
+		grant = *c.RebindGrant
+	} else if c.AdoptPrincipal != "" {
 		original := p.Clients[claim.OldCertificate]
 		if original.Principal != c.AdoptPrincipal || original.Binding != "" || !p.Enrollment.Enabled {
 			return errors.New("原机器身份已变化，请重新发起接入")
@@ -265,7 +321,10 @@ func (e *Enrollment) ConfirmBoundEnvironment(id, request, code string, environme
 		return err
 	}
 	c.Certificate, c.Claims = cert, nil
-	c.Environment = environment.Enabled
+	if !c.EnvironmentSet {
+		c.Environment = environment.Enabled
+	}
+	c.RebindGrant = nil
 	p.Clients[fp] = grant
 	p.Enrollment.Identities[c.Principal] = true
 	p.Enrollment.Connections[id] = c
@@ -293,7 +352,7 @@ func (e *Enrollment) AuthorizeBoundEnvironment(id string, environment Environmen
 		return err
 	}
 	c := p.Enrollment.Connections[id]
-	if !e.boundPairing || c.Revoked || c.Fingerprint == "" {
+	if !e.boundPairing || c.Revoked || c.Certificate == "" {
 		return ErrEnvironmentDenied
 	}
 	if environment.MySQL != "" {
@@ -354,6 +413,17 @@ func (e *Enrollment) RevokeBound(id string) error {
 	if !ok {
 		return errors.New("连接不存在")
 	}
+	clearBoundAccess(&p, c)
+	c.Revoked, c.TokenHash, c.Certificate, c.Claims = true, "", "", nil
+	p.Enrollment.Connections[id] = c
+	return e.save(p)
+}
+
+func clearBoundAccess(p *allowlist, c boundConnection) {
+	if c.Principal == "" {
+		return
+	}
+	id := c.ID
 	for fingerprint, grant := range p.Clients {
 		if grant.Binding == id || c.OldCertificate != "" && grant.Principal == c.Principal {
 			delete(p.Clients, fingerprint)
@@ -367,8 +437,21 @@ func (e *Enrollment) RevokeBound(id string) error {
 	delete(p.Enrollment.Identities, c.Principal)
 	delete(p.Enrollment.Rotations, c.Principal)
 	delete(p.Enrollment.BoundRotations, id)
-	c.Revoked, c.TokenHash, c.Certificate, c.Claims = true, "", "", nil
-	p.Enrollment.Connections[id] = c
+}
+
+func (e *Enrollment) DeleteBound(id string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p, err := e.policy()
+	if err != nil {
+		return err
+	}
+	c, ok := p.Enrollment.Connections[id]
+	if !ok {
+		return errors.New("连接不存在")
+	}
+	clearBoundAccess(&p, c)
+	delete(p.Enrollment.Connections, id)
 	return e.save(p)
 }
 
@@ -460,8 +543,8 @@ func (e *Enrollment) boundExchange(local, remote net.Addr, req boundPairRequest,
 			return denied
 		}
 	}
-	if c.Fingerprint != "" {
-		if c.OldCertificate != oldFingerprint || c.Request != req.Request || c.CSRHash != digest([]byte(req.CSR)) || now > c.Expires+86400 {
+	if c.Certificate != "" {
+		if c.AdoptPrincipal != "" && c.OldCertificate != oldFingerprint || c.Request != req.Request || c.CSRHash != digest([]byte(req.CSR)) || now > c.Expires+86400 {
 			return denied
 		}
 		file := filepath.Join(e.dir, "connection-"+c.ID, "server.crt")
@@ -479,6 +562,9 @@ func (e *Enrollment) boundExchange(local, remote net.Addr, req boundPairRequest,
 		return boundPairResponse{enrollmentResponse: enrollmentResponse{Error: "PAIRING_EXPIRED"}}
 	}
 	fingerprint := digest(csr.RawSubjectPublicKeyInfo)
+	if c.RebindGrant != nil && c.Fingerprint != fingerprint {
+		return denied
+	}
 	if existing, ok := c.Claims[req.Request]; ok {
 		if existing.Fingerprint != fingerprint || existing.CSR != req.CSR || existing.OldCertificate != oldFingerprint {
 			return denied
@@ -517,7 +603,7 @@ func (e *Enrollment) boundAccess(local, remote net.Addr, leaf *x509.Certificate)
 	if !ok {
 		return grant.Binding == "" && (!e.boundPairing || e.legacyListener(p, local)) && e.allowed(remote, false)
 	}
-	return e.boundPairing && !c.Revoked && c.Fingerprint != "" && allowedSource(remote, c.Sources) &&
+	return e.boundPairing && !c.Revoked && c.Certificate != "" && allowedSource(remote, c.Sources) &&
 		c.Fingerprint == digest(leaf.RawSubjectPublicKeyInfo) && c.Principal == grant.Principal && c.ID == grant.Binding
 }
 
@@ -572,7 +658,7 @@ func IsBoundPrincipal(path, principal string) bool {
 		return false
 	}
 	for _, grant := range policy.Clients {
-		if grant.Principal == principal && grant.Binding != "" && policy.Enrollment.Connections[grant.Binding].AdoptPrincipal == "" {
+		if grant.Principal == principal && grant.Binding != "" && policy.Enrollment.Connections[grant.Binding].AdoptPrincipal == "" && !policy.Enrollment.Connections[grant.Binding].LegacyAdopted {
 			return true
 		}
 	}
