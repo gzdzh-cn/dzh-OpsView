@@ -4191,6 +4191,7 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 844 })
     let present = false
     let pending = true
+    let rejectDelete = true
     const row = {
       id: 'connection-fixture', listen: '0.0.0.0:19449', endpoint: 'https://127.0.0.1:19449',
       sources: ['192.0.2.3/32'], state: 'pending', listening: true, environment_allowed: false,
@@ -4212,14 +4213,22 @@ for (const width of [1280, 390]) {
         pending = false
       } else {
         expect(payload).toMatchObject({ action: 'delete', id: row.id })
+        if (rejectDelete) {
+          rejectDelete = false
+          return route.fulfill({ status: 400, json: { error: '请核对管理员密码' } })
+        }
         present = false
       }
       return route.fulfill({ json: {} })
     })
 
     await page.goto('/settings?tab=saas')
-    await page.getByRole('button', { name: '添加', exact: true }).click()
+    const addButton = page.getByRole('button', { name: '添加', exact: true })
+    await expect(addButton).toBeEnabled()
+    await expect(page.getByRole('button', { name: '确认授权', exact: true })).toHaveCount(0)
+    await addButton.click()
     const add = page.getByRole('dialog', { name: '添加 SaaS 对接' })
+    expect((await add.boundingBox())!.width).toBeGreaterThan(width === 390 ? 330 : 400)
     await expect(add.getByLabel('监听端口')).toHaveValue('19449')
     await expect(add.getByLabel('网站入口 IP')).toHaveCount(0)
     const grant = add.getByRole('checkbox', { name: '允许此 SaaS 一键配置环境' })
@@ -4240,7 +4249,10 @@ for (const width of [1280, 390]) {
     await expect(token).toBeHidden()
     await expect(page.locator('textarea[aria-label="SaaS 连接凭证"]')).toHaveCount(0)
 
-    await page.getByRole('button', { name: '编辑', exact: true }).click()
+    const editAction = page.getByRole('button', { name: '编辑', exact: true })
+    await expect(editAction).toBeInViewport()
+    if (width === 390) expect((await editAction.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+    await editAction.click()
     const edit = page.getByRole('dialog', { name: '编辑 SaaS 对接' })
     await expect(edit.getByRole('checkbox', { name: '允许此 SaaS 一键配置环境' })).not.toBeChecked()
     await expect(edit.getByLabel('允许的 SaaS 来源 IP / CIDR')).toHaveValue(row.sources[0])
@@ -4253,6 +4265,12 @@ for (const width of [1280, 390]) {
 
     await page.getByRole('button', { name: '删除', exact: true }).click()
     const remove = page.getByRole('dialog', { name: '删除 SaaS 对接' })
+    await expect(remove.getByRole('button', { name: '取消' })).toBeFocused()
+    const geometry = await overlayGeometry(remove)
+    await remove.getByLabel('管理员密码').fill(password)
+    await remove.getByRole('button', { name: '确认删除' }).click()
+    await expect(remove.getByRole('alert')).toContainText('请核对管理员密码')
+    expectFixedOverlay(geometry, await overlayGeometry(remove))
     await remove.getByLabel('管理员密码').fill(password)
     await remove.getByRole('button', { name: '确认删除' }).click()
     await expect(remove).toBeHidden()

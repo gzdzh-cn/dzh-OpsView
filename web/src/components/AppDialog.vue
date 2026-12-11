@@ -4,7 +4,10 @@ import { ElDialog } from 'element-plus'
 import { dialogActionsKey } from '../lib/dialog'
 
 defineOptions({ inheritAttrs: false })
-withDefaults(defineProps<{ size?: 'default' | 'small' | 'confirm'; split?: boolean }>(), { size: 'default' })
+withDefaults(
+  defineProps<{ size?: 'default' | 'small' | 'compact' | 'confirm'; split?: boolean }>(),
+  { size: 'default' },
+)
 const dialog = ref<InstanceType<typeof ElDialog>>()
 const actions = ref<HTMLElement>()
 const slots = useSlots()

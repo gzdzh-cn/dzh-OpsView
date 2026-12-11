@@ -6,6 +6,7 @@ import { api, errorText, post } from '../lib/api'
 import { copyText } from '../lib/browser'
 import AppDialog from './AppDialog.vue'
 import DataList from './DataList.vue'
+import ListPanel from './ListPanel.vue'
 
 type Candidate = { request: string; code: string; fingerprint: string }
 type Connection = {
@@ -23,18 +24,29 @@ type Connection = {
   candidates?: Candidate[]
 }
 type Action = 'generate' | 'regenerate' | 'confirm' | 'delete'
-const labels = { waiting: '待连接', pending: '待核对', expired: '凭证已过期', bound: '已绑定', revoked: '已撤销' }
+const labels = {
+  waiting: '待连接',
+  pending: '待核对',
+  expired: '凭证已过期',
+  bound: '已绑定',
+  revoked: '已撤销',
+}
 const rows = ref<Connection[]>([])
 const loadError = ref('')
+const listReady = ref(false)
+const loading = ref(false)
+const compactList = window.matchMedia('(max-width: 1030px)')
+const compact = ref(compactList.matches)
 const error = ref('')
 const copyError = ref('')
 const action = ref<Action>('generate')
 const row = ref<Connection>()
-const current = computed(() => rows.value.find(item => item.id === row.value?.id) || row.value)
+const current = computed(() => rows.value.find((item) => item.id === row.value?.id) || row.value)
 const claim = ref<Candidate>()
 const editing = ref(false)
 const verifying = ref(false)
 const showingCredential = ref(false)
+const cancelVerification = ref<{ ref?: HTMLButtonElement }>()
 const saving = ref(false)
 const password = ref('')
 const code = ref('')
@@ -44,32 +56,55 @@ const port = ref<number | undefined>(19447)
 const sources = ref('')
 const environmentAllowed = ref(true)
 const suggestedPort = ref(19447)
-const configured = computed(() => !!port.value && port.value >= 1024 && port.value <= 65535 && !!sources.value.trim())
-const verificationTitle = computed(() => action.value === 'delete' ? '删除 SaaS 对接' : action.value === 'confirm' ? '确认 SaaS 身份' : '验证管理员身份')
+const configured = computed(
+  () => !!port.value && port.value >= 1024 && port.value <= 65535 && !!sources.value.trim(),
+)
+const verificationTitle = computed(() =>
+  action.value === 'delete'
+    ? '删除 SaaS 对接'
+    : action.value === 'confirm'
+      ? '确认 SaaS 身份'
+      : '验证管理员身份',
+)
 const lifetime = new AbortController()
 let timer: ReturnType<typeof setInterval>
-let reading = false
+let reading: Promise<void> | undefined
 
-async function load() {
-  if (reading || document.hidden) return
-  reading = true
-  try {
-    const result = await api<{ connections?: Connection[]; bound_suggested_port?: number }>('/settings/saas', { signal: lifetime.signal })
-    rows.value = result.connections || []
-    suggestedPort.value = result.bound_suggested_port || 19447
-    loadError.value = ''
-  } catch (err) {
-    if (!lifetime.signal.aborted) loadError.value = errorText(err)
-  } finally {
-    reading = false
-  }
+function load() {
+  if (reading) return reading
+  loading.value = true
+  reading = api<{ connections?: Connection[]; bound_suggested_port?: number }>('/settings/saas', {
+    signal: lifetime.signal,
+  })
+    .then((result) => {
+      rows.value = result.connections || []
+      suggestedPort.value = result.bound_suggested_port || 19447
+      loadError.value = ''
+      listReady.value = true
+    })
+    .catch((err) => {
+      if (!lifetime.signal.aborted) loadError.value = errorText(err)
+    })
+    .finally(() => {
+      reading = undefined
+      loading.value = false
+    })
+  return reading
+}
+
+function updateLayout(event: MediaQueryListEvent) {
+  compact.value = event.matches
 }
 
 onMounted(() => {
+  compactList.addEventListener('change', updateLayout)
   void load()
-  timer = setInterval(load, 3500)
+  timer = setInterval(() => {
+    if (!document.hidden) void load()
+  }, 3500)
 })
 onUnmounted(() => {
+  compactList.removeEventListener('change', updateLayout)
   lifetime.abort()
   clearInterval(timer)
   clearCredential()
@@ -77,10 +112,16 @@ onUnmounted(() => {
 
 function edit(item?: Connection) {
   row.value = item
-  const occupied = new Set(rows.value.map(connection => Number(connection.listen.split(':').at(-1))))
+  const occupied = new Set(
+    rows.value.map((connection) => Number(connection.listen.split(':').at(-1))),
+  )
   let available = suggestedPort.value
   while (occupied.has(available) && available <= 65535) available++
-  port.value = item ? Number(item.listen.split(':').at(-1)) : available <= 65535 ? available : undefined
+  port.value = item
+    ? Number(item.listen.split(':').at(-1))
+    : available <= 65535
+      ? available
+      : undefined
   sources.value = item?.sources.join('\n') || ''
   environmentAllowed.value = item ? !!item.environment_allowed : true
   editing.value = true
@@ -90,14 +131,18 @@ function verify(kind: Action, candidate?: Candidate) {
   action.value = kind
   claim.value = candidate
   error.value = ''
-  password.value = ''
-  code.value = ''
+  clearVerification()
   verifying.value = true
 }
 
 function remove(item: Connection) {
   row.value = item
   verify('delete')
+}
+
+function clearVerification() {
+  password.value = ''
+  code.value = ''
 }
 
 function clearCredential() {
@@ -115,20 +160,25 @@ async function submit() {
   saving.value = true
   error.value = ''
   try {
-    const out = await post<{ credential?: string; endpoint?: string }>('/settings/saas/connections', {
-      action: action.value,
-      id: row.value?.id,
-      request: claim.value?.request,
-      confirmation: claim.value?.code,
-      password: password.value,
-      code: code.value,
-      ...(generating ? {
-        listen: host + ':' + port.value,
-        endpoint: 'https://' + hostname + ':' + port.value,
-        sources: sources.value.trim().split(/[\s,，]+/),
-        environment_allowed: environmentAllowed.value,
-      } : {}),
-    })
+    const out = await post<{ credential?: string; endpoint?: string }>(
+      '/settings/saas/connections',
+      {
+        action: action.value,
+        id: row.value?.id,
+        request: claim.value?.request,
+        confirmation: claim.value?.code,
+        password: password.value,
+        code: code.value,
+        ...(generating
+          ? {
+              listen: host + ':' + port.value,
+              endpoint: 'https://' + hostname + ':' + port.value,
+              sources: sources.value.trim().split(/[\s,，]+/),
+              environment_allowed: environmentAllowed.value,
+            }
+          : {}),
+      },
+    )
     if (lifetime.signal.aborted) return
     verifying.value = false
     editing.value = false
@@ -139,13 +189,13 @@ async function submit() {
     } else {
       ElMessage.success(action.value === 'delete' ? '对接已删除' : '已确认 SaaS 身份')
     }
-    await load()
+    await reading
+    if (!lifetime.signal.aborted) await load()
   } catch (err) {
     error.value = errorText(err)
   } finally {
     saving.value = false
-    password.value = ''
-    code.value = ''
+    clearVerification()
   }
 }
 
@@ -159,67 +209,152 @@ async function copy() {
 </script>
 
 <template>
-  <section class="surface">
-    <div class="page-toolbar">
-      <div class="page-toolbar-left">
-        <h3>SaaS 对接</h3>
-        <el-button type="primary" @click="edit()">添加</el-button>
-      </div>
-      <div class="page-toolbar-right"><RefreshButton :run="load" /></div>
-    </div>
-    <el-alert v-if="loadError" :title="loadError" type="error" :closable="false">
-      <el-button link @click="load">重试</el-button>
-    </el-alert>
-    <DataList state-key="saas-connections" :rows="rows">
-      <el-table-column label="监听端口" min-width="110">
+  <ListPanel
+    class="saas-connections"
+    :busy="!listReady && loading"
+    :ready="listReady"
+    :error="loadError"
+    @retry="load"
+  >
+    <template #toolbar>
+      <el-button type="primary" :disabled="!listReady" @click="edit()">添加</el-button>
+    </template>
+    <template #actions>
+      <RefreshButton icon-only :run="load" />
+    </template>
+    <DataList
+      :key="String(compact)"
+      state-key="saas-connections"
+      :rows="rows"
+      empty-text="暂无 SaaS 对接"
+    >
+      <el-table-column v-if="!compact" label="监听端口" min-width="88">
         <template #default="{ row }">{{ row.listen.split(':').at(-1) }}</template>
       </el-table-column>
-      <el-table-column prop="endpoint" label="可达地址" min-width="215" show-overflow-tooltip />
-      <el-table-column label="允许的来源" min-width="150" show-overflow-tooltip>
+      <el-table-column
+        v-if="!compact"
+        prop="endpoint"
+        label="可达地址"
+        min-width="198"
+        show-overflow-tooltip
+      />
+      <el-table-column v-if="!compact" label="允许的来源" min-width="118" show-overflow-tooltip>
         <template #default="{ row }">{{ row.sources.join('、') }}</template>
       </el-table-column>
-      <el-table-column label="状态" min-width="120">
-        <template #default="{ row }">{{ row.listening ? labels[row.state as Connection['state']] : '监听不可用' }}</template>
-      </el-table-column>
-      <el-table-column prop="fingerprint" label="SaaS 指纹" min-width="165" show-overflow-tooltip />
-      <el-table-column label="操作" min-width="120">
+      <el-table-column v-if="!compact" label="状态" min-width="96">
         <template #default="{ row }">
-          <el-button link type="primary" @click="edit(row)">编辑</el-button>
-          <el-button link type="danger" @click="remove(row)">删除</el-button>
+          {{ row.listening ? labels[row.state as Connection['state']] : '监听不可用' }}
+        </template>
+      </el-table-column>
+      <el-table-column
+        v-if="!compact"
+        prop="fingerprint"
+        label="SaaS 指纹"
+        min-width="132"
+        show-overflow-tooltip
+      >
+        <template #default="{ row }">{{ row.fingerprint || '—' }}</template>
+      </el-table-column>
+      <el-table-column v-if="compact" label="对接信息" min-width="164">
+        <template #default="{ row }">
+          <div class="saas-connection-summary">
+            <strong>
+              {{ row.listen.split(':').at(-1) }} ·
+              {{ row.listening ? labels[row.state as Connection['state']] : '监听不可用' }}
+            </strong>
+            <span>{{ row.endpoint }}</span>
+            <small>来源 {{ row.sources.join('、') }}</small>
+            <small v-if="row.fingerprint">指纹 {{ row.fingerprint }}</small>
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" :width="compact ? 120 : 104">
+        <template #default="{ row }">
+          <div class="row-actions">
+            <button type="button" @click="edit(row)">编辑</button>
+            <button type="button" class="danger" @click="remove(row)">删除</button>
+          </div>
         </template>
       </el-table-column>
     </DataList>
-  </section>
+  </ListPanel>
 
-  <AppDialog v-model="editing" size="small" :title="row ? '编辑 SaaS 对接' : '添加 SaaS 对接'" :close-on-click-modal="false">
-    <el-form id="saas-connection" label-position="top" @submit.prevent="configured && verify(row ? 'regenerate' : 'generate')">
+  <AppDialog
+    v-model="editing"
+    size="compact"
+    :title="row ? '编辑 SaaS 对接' : '添加 SaaS 对接'"
+    :close-on-click-modal="false"
+  >
+    <el-form
+      id="saas-connection"
+      label-position="top"
+      @submit.prevent="configured && verify(row ? 'regenerate' : 'generate')"
+    >
       <el-form-item label="监听端口" required>
         <el-input-number v-model="port" :min="1024" :max="65535" :precision="0" />
       </el-form-item>
       <el-form-item label="允许的 SaaS 来源 IP / CIDR" required>
-        <el-input v-model="sources" type="textarea" :rows="2" placeholder="每行填写一个 IP 或 CIDR" />
+        <el-input
+          v-model="sources"
+          type="textarea"
+          :rows="2"
+          placeholder="每行填写一个 IP 或 CIDR"
+        />
       </el-form-item>
-      <el-checkbox v-model="environmentAllowed">允许此 SaaS 一键配置环境</el-checkbox>
-      <p v-if="row?.fingerprint" class="form-help">重新生成会立即断开当前机器连接。请用原 SaaS 身份接入并核对校验码。</p>
-      <section v-if="current?.candidates?.length">
+      <el-checkbox v-model="environmentAllowed" class="saas-environment-option">
+        允许此 SaaS 一键配置环境
+      </el-checkbox>
+      <p v-if="row?.fingerprint" class="form-help saas-connection-help">
+        重新生成会立即断开当前机器连接。请用原 SaaS 身份接入并核对校验码。
+      </p>
+      <section v-if="current?.candidates?.length" class="saas-connection-help">
         <p class="form-help">与 SaaS 显示的校验码核对一致后确认绑定。</p>
-        <el-button v-for="candidate in current.candidates" :key="candidate.request" type="primary" plain @click="verify('confirm', candidate)">
-          核对 {{ candidate.code }}
-        </el-button>
+        <div class="saas-candidate-actions">
+          <el-button
+            v-for="candidate in current.candidates"
+            :key="candidate.request"
+            type="primary"
+            plain
+            @click="verify('confirm', candidate)"
+          >
+            核对 {{ candidate.code }}
+          </el-button>
+        </div>
       </section>
     </el-form>
     <template #footer>
       <el-button @click="editing = false">取消</el-button>
-      <el-button type="primary" native-type="submit" form="saas-connection" :disabled="!configured">{{ row ? '重新生成' : '生成' }}</el-button>
+      <el-button type="primary" native-type="submit" form="saas-connection" :disabled="!configured">
+        {{ row ? '重新生成' : '生成' }}
+      </el-button>
     </template>
   </AppDialog>
 
-  <AppDialog v-model="verifying" size="small" :title="verificationTitle" :close-on-click-modal="false"
-    :close-on-press-escape="!saving" :show-close="!saving" @close="password = ''; code = ''">
-    <el-form id="saas-connection-verification" label-position="top" :disabled="saving" @submit.prevent="submit">
+  <AppDialog
+    v-model="verifying"
+    size="compact"
+    :title="verificationTitle"
+    :close-on-click-modal="false"
+    :close-on-press-escape="!saving"
+    :show-close="!saving"
+    @opened="action === 'delete' && cancelVerification?.ref?.focus()"
+    @close="clearVerification"
+  >
+    <el-form
+      id="saas-connection-verification"
+      label-position="top"
+      :disabled="saving"
+      @submit.prevent="submit"
+    >
       <el-alert v-if="error" type="error" :title="error" :closable="false" />
-      <p v-if="action === 'delete'">删除 {{ row?.endpoint }} 后，SaaS 连接将失效。已上线网站继续运行。</p>
-      <p v-if="claim">请确认 SaaS 显示的校验码为 <strong>{{ claim.code }}</strong>。</p>
+      <p v-if="action === 'delete'" class="saas-dialog-copy">
+        删除 {{ row?.endpoint }} 后，SaaS 连接将失效。已上线网站继续运行。
+      </p>
+      <p v-if="claim" class="saas-dialog-copy">
+        请确认 SaaS 显示的校验码为
+        <strong>{{ claim.code }}</strong>
+        。
+      </p>
       <el-form-item label="管理员密码" required>
         <el-input v-model="password" type="password" autocomplete="current-password" />
       </el-form-item>
@@ -228,17 +363,43 @@ async function copy() {
       </el-form-item>
     </el-form>
     <template #footer>
-      <el-button :disabled="saving" @click="verifying = false">取消</el-button>
-      <el-button :type="action === 'delete' ? 'danger' : 'primary'" native-type="submit" form="saas-connection-verification" :disabled="!password" :loading="saving">
+      <el-button ref="cancelVerification" :disabled="saving" @click="verifying = false">
+        取消
+      </el-button>
+      <el-button
+        :type="action === 'delete' ? 'danger' : 'primary'"
+        native-type="submit"
+        form="saas-connection-verification"
+        :disabled="!password"
+        :loading="saving"
+      >
         {{ action === 'delete' ? '确认删除' : '确认' }}
       </el-button>
     </template>
   </AppDialog>
 
-  <AppDialog v-model="showingCredential" size="small" title="SaaS 连接凭证" destroy-on-close :close-on-click-modal="false" @close="clearCredential">
-    <p class="form-help">连接地址 {{ credentialAddress }}</p>
-    <p>请复制到 SaaS 的「添加子服务器」或「编辑」。凭证只显示一次，10 分钟内有效。</p>
-    <el-input :model-value="credential" type="textarea" :rows="5" aria-label="SaaS 连接凭证" readonly />
+  <AppDialog
+    v-model="showingCredential"
+    size="compact"
+    title="SaaS 连接凭证"
+    destroy-on-close
+    :close-on-click-modal="false"
+    @close="clearCredential"
+  >
+    <p class="saas-dialog-copy">
+      <strong>连接地址</strong>
+      {{ credentialAddress }}
+    </p>
+    <p class="saas-dialog-copy">
+      请复制到 SaaS 的「添加子服务器」或「编辑」。凭证只显示一次，10 分钟内有效。
+    </p>
+    <el-input
+      :model-value="credential"
+      type="textarea"
+      :rows="5"
+      aria-label="SaaS 连接凭证"
+      readonly
+    />
     <p v-if="copyError" role="status">{{ copyError }}</p>
     <template #footer>
       <el-button @click="showingCredential = false">关闭</el-button>
@@ -246,3 +407,51 @@ async function copy() {
     </template>
   </AppDialog>
 </template>
+
+<style scoped>
+.saas-connections :deep(.page-toolbar-right) {
+  flex: 0 0 auto;
+}
+.saas-connection-summary {
+  display: grid;
+  gap: 4px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.saas-connection-summary small {
+  color: var(--el-text-color-secondary);
+}
+.saas-environment-option {
+  height: auto;
+  min-height: var(--ops-control-height);
+  max-width: 100%;
+  margin-right: 0;
+}
+.saas-environment-option :deep(.el-checkbox__label) {
+  white-space: normal;
+}
+.saas-connection-help {
+  margin-top: var(--ops-space);
+}
+.saas-candidate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.saas-dialog-copy {
+  margin: 0 0 var(--ops-space);
+  line-height: 1.6;
+}
+@media (max-width: 700px) {
+  .saas-environment-option {
+    min-height: 44px;
+  }
+  .saas-connections .row-actions {
+    gap: 4px;
+    flex-wrap: nowrap;
+  }
+  .saas-connections .row-actions button {
+    min-width: 44px;
+  }
+}
+</style>

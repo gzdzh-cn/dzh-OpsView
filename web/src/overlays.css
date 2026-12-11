@@ -7,6 +7,7 @@
   --ops-overlay-gap: 16px;
   --ops-dialog-height: min(720px, calc(100dvh - var(--ops-overlay-gap) * 2));
   --ops-dialog-small-height: min(480px, calc(100dvh - var(--ops-overlay-gap) * 2));
+  --ops-dialog-compact-height: min(360px, calc(100dvh - var(--ops-overlay-gap) * 2));
   --ops-prompt-height: min(264px, calc(100dvh - var(--ops-overlay-gap) * 2));
   --ops-confirm-height: min(192px, calc(100dvh - var(--ops-overlay-gap) * 2));
 }
@@ -89,6 +90,11 @@
 
 .ops-dialog.ops-dialog--small {
   height: var(--ops-dialog-small-height);
+}
+
+.ops-dialog.ops-dialog--compact {
+  width: min(440px, calc(100vw - var(--ops-overlay-gap) * 2));
+  height: var(--ops-dialog-compact-height);
 }
 
 .ops-dialog > .el-dialog__header,
