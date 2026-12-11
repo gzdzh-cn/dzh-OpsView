@@ -15,6 +15,9 @@ func TestInstallEntranceAndUpdatePreservation(t *testing.T) {
 	if err != nil || len(a.Entry) != 32 || a.PublicHost != "panel.example.com" || a.Scheme() != "https" {
 		t.Fatal("new installation missing entrance", err)
 	}
+	if !a.SaaSBoundPairing {
+		t.Fatal("new installation did not enable bound SaaS pairing")
+	}
 	b, err := initOptions(original, []string{"--new-install"}, true)
 	if err != nil || a.Entry == b.Entry || b.Scheme() != "http" {
 		t.Fatal("entrances are not independent", err)
@@ -27,8 +30,8 @@ func TestInstallEntranceAndUpdatePreservation(t *testing.T) {
 	for _, c := range []runtimeconfig.Config{original, a, b, ip} {
 		for _, flags := range [][]string{nil, {"--new-install"}} {
 			updated, err := initOptions(c, flags, false)
-			if err != nil || updated.Entry != c.Entry || updated.Protocol != c.Protocol {
-				t.Fatal("initialization changed existing access settings", err)
+			if err != nil || updated.Entry != c.Entry || updated.Protocol != c.Protocol || updated.SaaSBoundPairing != c.SaaSBoundPairing {
+				t.Fatal("initialization changed existing panel settings", err)
 			}
 		}
 	}

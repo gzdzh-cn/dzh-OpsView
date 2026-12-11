@@ -98,8 +98,30 @@ def assert_first_ip_install_http():
     assert authenticated(login(username, password, 'http'), 'http')
     run(['bash', RELEASE/'deploy/update.sh'])
     assert json.loads(CONFIG.read_text())['protocol'] == 'http'
-    assert authenticated(login(username, password, 'http'), 'http')
+    admin = login(username, password, 'http')
+    assert api('settings/saas', opener=admin, scheme='http')['bound_pairing'] is True
+    override = Path('/etc/systemd/system/opsview-panel.service.d/90-test-pairing.conf')
+    override.parent.mkdir(exist_ok=True)
+    override.write_text('[Service]\nEnvironment=OPSVIEW_SAAS_BOUND_PAIRING=0\n')
+    try:
+        run(['systemctl', 'daemon-reload'])
+        run(['systemctl', 'restart', 'opsview-panel.service'])
+        for _ in range(30):
+            try:
+                settings = api('settings/saas', opener=admin, scheme='http')
+                break
+            except OSError:
+                time.sleep(1)
+        else:
+            raise AssertionError('panel unavailable after disabling bound pairing')
+        assert not settings.get('bound_pairing')
+        assert json.loads(CONFIG.read_text())['saasBoundPairing'] is True
+    finally:
+        override.unlink()
+        run(['systemctl', 'daemon-reload'])
+        run(['systemctl', 'restart', 'opsview-panel.service'])
     print('PASS: first IP install used HTTP for the summary, health check and login, and update preserved HTTP')
+    print('PASS: explicit service override disabled bound pairing and preserved the fresh install default')
 
 if os.environ.get('OPSVIEW_DEPLOYMENT_TEST_IP_ONLY') == '1':
     assert_first_ip_install_http()
@@ -509,7 +531,7 @@ with tempfile.TemporaryDirectory() as stage:
     assert_saas_settings(username, password)
     print('PASS: public v0.1.5 upgraded with its login, HTTPS, secure entrance and native ov menu intact')
 
-    for previous_tag in ('v0.1.10', 'v0.1.11', 'v0.1.12'):
+    for previous_tag in ('v0.1.10', 'v0.1.11', 'v0.1.12', 'v0.1.18'):
         previous = legacy_release(previous_tag)
         cleanup_install()
         PORT = 18790
@@ -532,6 +554,7 @@ with tempfile.TemporaryDirectory() as stage:
         assert digest(PANEL/'panel.pem') == cert and digest(PANEL/'master.key') == key
         after = api('settings/saas', opener=session)
         assert after['enabled'] and after['listening']
+        assert not after.get('bound_pairing')
         assert after['node'] == before['node'] and after['listen'] == before['listen']
         print(f'PASS: public {previous_tag} upgraded with the logged-in session, HTTPS and legacy SaaS listener intact')
 

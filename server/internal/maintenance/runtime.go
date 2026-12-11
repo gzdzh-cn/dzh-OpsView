@@ -75,8 +75,8 @@ func Runtime(args []string) error {
 	return nil
 }
 
-// Only the install script requests a random entrance. Updates and repeated
-// initialization preserve the existing access policy, including a disabled entrance.
+// Only the install script selects the defaults for a fresh panel.
+// Updates and repeated initialization preserve the existing settings.
 func initOptions(c runtimeconfig.Config, args []string, fresh bool) (runtimeconfig.Config, error) {
 	newInstall := false
 	for i := 0; i < len(args); i++ {
@@ -94,6 +94,7 @@ func initOptions(c runtimeconfig.Config, args []string, fresh bool) (runtimeconf
 		}
 	}
 	if newInstall && fresh {
+		c.SaaSBoundPairing = true
 		if c.Entry == "" {
 			c.Entry = security.ID()
 		}

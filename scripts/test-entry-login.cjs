@@ -51,6 +51,20 @@ async function main() {
       await page.getByRole('main', { name: '概览', exact: true }).waitFor()
     }
     await connect('https')
+    phase = 'first-install-saas'
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 844 })
+      await page.goto(`https://127.0.0.1:${port}/settings?tab=saas`)
+      await page.getByRole('button', { name: '添加', exact: true }).click()
+      const pairing = page.getByRole('dialog', { name: '添加 SaaS 对接' })
+      await pairing.getByLabel('监听端口').waitFor()
+      await pairing.getByLabel('允许的 SaaS 来源 IP / CIDR').waitFor()
+      if (!await pairing.getByRole('checkbox', { name: '允许此 SaaS 一键配置环境' }).isChecked()) {
+        throw Error('default environment authorization missing')
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 844 })
+    await connect('https')
     phase = 'https-create-check-crypto'
     if (!await page.evaluate(() => isSecureContext && typeof crypto.randomUUID === 'function')) throw Error('HTTPS crypto missing')
     let created = 0

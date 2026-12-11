@@ -35,7 +35,7 @@ type saasSettings struct {
 	environmentStop func()
 }
 
-func openSaaSSettings(app *logic.App, legacy, data, panelAddress string) (*saasSettings, error) {
+func openSaaSSettings(app *logic.App, legacy, data, panelAddress string, boundPairing bool) (*saasSettings, error) {
 	defaults := saasintegration.EnrollmentSettings{Listen: "127.0.0.1:19447"}
 	var cfg saasintegration.Config
 	var err error
@@ -55,7 +55,10 @@ func openSaaSSettings(app *logic.App, legacy, data, panelAddress string) (*saasS
 	}
 	_, panelPort, _ := net.SplitHostPort(panelAddress)
 	out := &saasSettings{app: app, enrollment: e, original: cfg, data: data, panelPort: panelPort, legacy: legacy != "", extra: map[string]net.Listener{}}
-	out.boundMode = os.Getenv("OPSVIEW_SAAS_BOUND_PAIRING") == "1"
+	if override, ok := os.LookupEnv("OPSVIEW_SAAS_BOUND_PAIRING"); ok {
+		boundPairing = override == "1"
+	}
+	out.boundMode = boundPairing
 	out.boundSockets = map[string]net.Listener{}
 	if out.boundMode {
 		e.EnableBoundPairing()

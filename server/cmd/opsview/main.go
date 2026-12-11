@@ -306,12 +306,14 @@ func main() {
 		log.Fatal(err)
 	}
 	tlsEnabled := !*dev
+	var boundPairing bool
 	if *configPath != "" {
 		cfg, err := runtimeconfig.Load(*configPath)
 		if err != nil {
 			log.Fatal(err)
 		}
 		tlsEnabled = tlsEnabled && cfg.Scheme() == "https"
+		boundPairing = cfg.SaaSBoundPairing
 	}
 	certPath := filepath.Join(*data, "panel.pem")
 	if tlsEnabled {
@@ -334,7 +336,7 @@ func main() {
 	defer app.Stop()
 	var integration *saasSettings
 	if !*dev {
-		integration, err = openSaaSSettings(app, *saasIntegration, *data, *addr)
+		integration, err = openSaaSSettings(app, *saasIntegration, *data, *addr, boundPairing)
 		if err != nil {
 			log.Printf("SaaS 集成监听未启动：%v", err)
 		}

@@ -18,13 +18,14 @@ import (
 const Path = "/etc/opsview/panel.json"
 
 type Config struct {
-	AllowedCIDRs *string `json:"allowedCIDRs,omitempty"`
-	Protocol     string  `json:"protocol,omitempty"`
-	Entry        string  `json:"entry,omitempty"`
-	AllowedHost  string  `json:"allowedHost,omitempty"`
-	ListenHost   string  `json:"listenHost"`
-	Port         int     `json:"port"`
-	PublicHost   string  `json:"publicHost,omitempty"`
+	AllowedCIDRs     *string `json:"allowedCIDRs,omitempty"`
+	Protocol         string  `json:"protocol,omitempty"`
+	Entry            string  `json:"entry,omitempty"`
+	AllowedHost      string  `json:"allowedHost,omitempty"`
+	ListenHost       string  `json:"listenHost"`
+	Port             int     `json:"port"`
+	PublicHost       string  `json:"publicHost,omitempty"`
+	SaaSBoundPairing bool    `json:"saasBoundPairing,omitempty"`
 }
 
 func Default() Config { return Config{Protocol: "https", ListenHost: "0.0.0.0", Port: 18790} }

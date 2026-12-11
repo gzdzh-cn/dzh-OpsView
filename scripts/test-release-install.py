@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import ssl
 import subprocess
 import sys
@@ -54,6 +55,16 @@ def login():
             assert response.status == 200
     with opener.open(request) as response:
         assert json.load(response)['csrf']
+    return opener
+
+def assert_bound_pairing():
+    with login().open(f'{scheme}://127.0.0.1:{port}/api/v1/settings/saas') as response:
+        settings = json.load(response)
+    assert settings['bound_pairing'] is True
+    assert not settings['enabled'] and not settings['listening'] and not settings.get('connections')
+    with socket.socket() as listener:
+        listener.settimeout(2)
+        assert listener.connect_ex(('127.0.0.1', settings['bound_suggested_port'])) != 0
 
 def confirm_access(output):
     token = re.search(r'#runtime-confirm=([a-f0-9]{64})',output).group(1)
@@ -91,7 +102,7 @@ with tempfile.TemporaryDirectory() as folder:
     for step in range(1,9):
         assert f'[{step}/8 ' in output
     del output
-    login()
+    assert_bound_pairing()
     assert run(['opsview','version']).strip()==tag.removeprefix('v')
     info=run(['ov','info']);assert username in info and password not in info
     assert 'ssl off' in run(['ov'])
@@ -124,7 +135,8 @@ with tempfile.TemporaryDirectory() as folder:
     assert Path('/etc/opsview/panel.json').read_bytes() == config
     assert (panel/'master.key').read_bytes() == key and (panel/'panel.pem').read_bytes() == cert
     assert run(['opsview', 'version']).strip() == tag.removeprefix('v')
-    login()
+    assert_bound_pairing()
+    print('PASS: fresh public installation enabled bound pairing with no machine listener; same-version repair preserved the setting')
     print('PASS: public same-version ov repair restored missing program and service unit, preserving credentials and HTTP settings')
     for log in Path('/var/log/opsview').glob('*.log'):
         assert password not in log.read_text()
