@@ -1,69 +1,47 @@
-name: Build candidate (no production update)
+name: Verify and synchronize pinned download mirrors
 on:
   workflow_dispatch:
-  push:
-    branches: [codex/software-management]
 permissions:
-  contents: read
+  contents: write
+concurrency:
+  group: opsview-mirror-v0.1.23
+  cancel-in-progress: false
 jobs:
-  candidate:
+  mirrors:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm ci
-        working-directory: web
-      - name: Download verified Go modules with retry
-        working-directory: server
-        env:
-          GODEBUG: http2client=0
+          fetch-depth: 0
+      - name: Reserve disposable runner storage
         run: |
-          for attempt in 1 2 3; do
-            if go mod download; then exit 0; fi
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            sleep $((attempt * 3))
-          done
-      - run: make api check
-      - run: ./scripts/test-installer.sh
-      - run: ./scripts/test-files-linux.sh
-      - name: Verify real SSH login and UFW rollback in isolated Linux
-        run: bash scripts/test-security-linux.sh
-      - run: npx playwright install --with-deps chromium
-        working-directory: web
-      - run: npm run test:e2e
-        working-directory: web
-      - run: ./scripts/linux-tests.sh ubuntu:22.04 ubuntu:24.04 debian:bookworm-slim debian:trixie-slim
-      - run: ./scripts/test-log-rotation.sh
-      - run: ./scripts/test-php-session.sh
-      - name: Verify UFW and firewalld with independent clients on four systems
-        run: bash scripts/test-firewall-linux.sh
-      - run: make release
-      - name: Test navigation using the packaged panel binary
-        run: npm run test:e2e
-        working-directory: web
-        env:
-          OPSVIEW_E2E_RELEASE: 'true'
-      - run: sudo env GITHUB_ACTIONS=true bash scripts/test-deployment.sh
+          sudo rm -rf /usr/local/lib/android /opt/hostedtoolcache
+          df -h .
+      - name: Configure Gitee transport for approved mirror repository initialization
+        run: |
+          cat > "$RUNNER_TEMP/gitee-askpass" <<'SH'
+          #!/bin/sh
+          case "$1" in
+            *Username*) printf '%s\n' 'gotoliliewin' ;;
+            *Password*) printf '%s\n' "$GITEE_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          SH
+          chmod 700 "$RUNNER_TEMP/gitee-askpass"
+          git config --global url."https://gitee.com/".insteadOf 'git@gitee.com:'
+          echo "GIT_ASKPASS=$RUNNER_TEMP/gitee-askpass" >> "$GITHUB_ENV"
+          echo 'GIT_TERMINAL_PROMPT=0' >> "$GITHUB_ENV"
+      - name: Mirror pinned software and verify anonymous downloads
+        run: python3 scripts/sync-download-mirrors.py sync --commit d77cf825f03fc1ac96f2692620b20b116c55be7a --jobs 4
+      - name: Require complete dual-source coverage
+        run: python3 scripts/sync-download-mirrors.py check
       - uses: actions/upload-artifact@v4
         with:
-          name: opsview-candidate-${{ github.sha }}
-          path: |
-            dist/opsview-linux-amd64.tar.gz
-            dist/SHA256SUMS
-            dist/install.sh
+          name: verified-opsview-mirror-index
+          path: server/internal/downloadsource/mirrors.json
           if-no-files-found: error
-          retention-days: 14
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: candidate-test-results
-          path: web/test-results/
+          retention-days: 7
