@@ -168,6 +168,7 @@ class Provider:
         self.api = ('https://gitee.com/api/v5' if kind == 'gitee' else 'https://api.github.com')
         self.base = self.api + '/repos/' + self.repo
         self.asset_cache = {}
+        self.defer_verification = False
 
     def request(self, path, method='GET', data=None):
         attempts = 3 if method == 'GET' else 1
@@ -284,6 +285,8 @@ class Provider:
         url = https(asset['browser_download_url'])
         if self.kind == 'gitee' and urllib.parse.urlsplit(url).hostname != 'gitee.com':
             raise MirrorError('unexpected Gitee attachment origin')
+        if self.kind == 'gitee' and getattr(self,'defer_verification',False):
+            return url # Only a pending manifest may contain these unverified URLs.
         # Public access and bytes are verified without any authentication headers.
         download(url, cache / ('verify-'+self.kind+'-'+hashlib.sha256(url.encode()).hexdigest()), digest)
         return url
@@ -311,6 +314,7 @@ class GiteeBuckets:
             raise MirrorError('Too many software mirror repositories')
 
     def add(self, provider, limit):
+        provider.defer_verification = self.root.defer_verification
         release = provider.request('/releases/tags/'+MIRROR_TAG)
         if release is None:
             result = subprocess.run(['git','push','git@gitee.com:'+provider.repo+'.git',self.commit+':refs/heads/main'],capture_output=True,text=True)
@@ -419,6 +423,7 @@ def coverage(index):
 
 def sync(args):
     ge, gh = Provider('gitee'), Provider('github')
+    ge.defer_verification = args.defer_gitee_verification
     ge.preflight(); gh.preflight()
     cache = Path(args.cache); cache.mkdir(parents=True, exist_ok=True)
     releases = {p.kind:p.release(MIRROR_TAG, args.commit, 'Pinned OpsView software archives. SHA-256 checked before upload and after anonymous download.') for p in [ge, gh]}
@@ -468,15 +473,61 @@ def sync(args):
             for i, future in enumerate(as_completed(tasks), 1):
                 result.extend(future.result())
                 print(str(i)+'/'+str(len(grouped))+' verified '+tasks[future][:12], flush=True)
-        except BaseException:
+        except BaseException as error:
             abort.set()
             for future in tasks:
                 future.cancel()
+            print('Mirror batch stopped after '+type(error).__name__+'; incomplete mappings will not be published',flush=True)
             raise
     result.sort(key=lambda entry:(entry['source'],entry['sha256']))
     coverage(result)
-    tmp = INDEX.with_suffix('.tmp'); tmp.write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n'); tmp.replace(INDEX)
-    print('Verified mirror index saved:',len(result))
+    if ge.defer_verification:
+        pending=cache.parent/'pending-mirrors.json'
+        pending.write_text(json.dumps({'state':'pending-gitee-verification','commit':args.commit,'entries':result},ensure_ascii=False,indent=2)+'\n')
+        print('Pending manifest saved; embedded mirror index unchanged:',len(result))
+    else:
+        save_index(result)
+
+def save_index(entries):
+    coverage(entries)
+    tmp=INDEX.with_suffix('.tmp')
+    tmp.write_text(json.dumps(entries,ensure_ascii=False,indent=2)+'\n')
+    tmp.replace(INDEX)
+    print('Verified mirror index saved:',len(entries))
+
+def verify_gitee(args):
+    pending=json.loads(Path(args.input).read_text())
+    if pending.get('state')!='pending-gitee-verification' or not re.fullmatch('[a-f0-9]{40}',pending.get('commit','')):
+        raise MirrorError('invalid pending mirror manifest')
+    entries=pending['entries'];coverage(entries)
+    cache=Path(args.cache);cache.mkdir(parents=True,exist_ok=True)
+    by_digest={}
+    for entry in entries:
+        previous=by_digest.get(entry['sha256'])
+        if previous and (previous.get('gitee'),previous.get('giteeParts'))!=(entry.get('gitee'),entry.get('giteeParts')):
+            raise MirrorError('inconsistent Gitee mirror aliases')
+        by_digest[entry['sha256']]=entry
+    def verify(entry):
+        parts=entry.get('giteeParts',[])
+        if not parts:
+            url=entry['gitee'];download(url,cache/('verify-gitee-'+hashlib.sha256(url.encode()).hexdigest()),entry['sha256'])
+            return
+        whole=hashlib.sha256()
+        for part in parts:
+            url=part['url'];path=cache/('verify-gitee-'+hashlib.sha256(url.encode()).hexdigest())
+            download(url,path,part['sha256'])
+            if path.stat().st_size!=part['size']:
+                raise MirrorError('Gitee fragment size mismatch')
+            with path.open('rb') as f:
+                while block:=f.read(1<<20):whole.update(block)
+        if whole.hexdigest()!=entry['sha256']:
+            raise MirrorError('Gitee reconstructed archive SHA-256 mismatch')
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        tasks={pool.submit(verify,entry):digest for digest,entry in by_digest.items()}
+        for i,future in enumerate(as_completed(tasks),1):
+            future.result()
+            print(str(i)+'/'+str(len(tasks))+' Gitee anonymously verified '+tasks[future][:12],flush=True)
+    save_index(entries)
 
 def publish(args):
     coverage(json.loads(INDEX.read_text()))
@@ -524,6 +575,8 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('inventory'); sub.add_parser('check')
     p = sub.add_parser('sync'); p.add_argument('--commit', required=True); p.add_argument('--cache', default=str(ROOT / 'dist/mirror-cache')); p.add_argument('--jobs', type=int, choices=range(1,5), default=4)
+    p.add_argument('--defer-gitee-verification',action='store_true',help='Write a pending manifest only; verify-gitee must complete before publishing')
+    p = sub.add_parser('verify-gitee'); p.add_argument('--input',required=True); p.add_argument('--cache',default=str(ROOT/'dist/mirror-cache')); p.add_argument('--jobs',type=int,choices=range(1,5),default=4)
     p = sub.add_parser('publish'); p.add_argument('--tag', required=True); p.add_argument('--commit', required=True); p.add_argument('--finalize', action='store_true')
     args = parser.parse_args()
     try:
@@ -535,6 +588,8 @@ def main():
             print('Verified dual-source coverage:',coverage(json.loads(INDEX.read_text())))
         elif args.command == 'sync':
             sync(args)
+        elif args.command == 'verify-gitee':
+            verify_gitee(args)
         else:
             if not re.fullmatch(r'v\d+\.\d+\.\d+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?', args.tag):
                 raise MirrorError('invalid release tag')
