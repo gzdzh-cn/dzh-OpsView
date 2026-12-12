@@ -100,7 +100,7 @@ jobs:
 
   upload-probe:
     if: ${{ inputs.mode == 'upload-probe' }}
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     env:
       GH_TOKEN: ${{ github.token }}
@@ -111,19 +111,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Upload one fixed-digest archive using the alternate runner route
+      - name: Mirror the official pinned Go archive to GitHub
         timeout-minutes: 5
         run: |
           python3 - <<'PYTHON'
           import importlib.util,pathlib,tempfile
           spec=importlib.util.spec_from_file_location('m','scripts/sync-download-mirrors.py');m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
-          entry=next(e for e in m.inventory() if e['sha256'].startswith('769338'))
-          provider=m.Provider('gitee','gzdzh_cn/dzh-ops-view-software-002');provider.defer_verification=True
+          entry=next(e for e in m.inventory() if e['sha256'].startswith('722673'))
+          provider=m.Provider('github')
           release=provider.request('/releases/tags/'+m.MIRROR_TAG)
           with tempfile.TemporaryDirectory() as directory:
             cache=pathlib.Path(directory);archive=m.fetch_original(entry['sha256'],[entry['source']],cache)
-            used=sum(a['size'] for a in provider.assets(release))
-            assert used+archive.stat().st_size<=m.REPO_BYTES
             provider.ensure_asset(release,archive,entry['sha256']+'.archive',entry['sha256'],cache)
-          print('Pinned archive uploaded; anonymous verification remains required before indexing')
+          print('GitHub archive uploaded and anonymously verified; Gitee scanner review remains required')
           PYTHON
