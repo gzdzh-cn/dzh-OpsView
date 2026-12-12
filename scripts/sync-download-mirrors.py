@@ -210,7 +210,9 @@ class Provider:
             raise MirrorError(self.kind + ' API connection failed') from None
 
     def preflight(self):
-        if self.request(self.api + '/user') is None:
+        # GitHub Actions uses a repository installation token, which has no
+        # user identity endpoint. Verify its repository access directly.
+        if self.kind == 'gitee' and self.request(self.api + '/user') is None:
             raise MirrorError(self.kind + ' authentication failed')
         if self.request(self.base) is None:
             raise MirrorError(self.kind + ' repository unavailable')
