@@ -36,7 +36,9 @@ jobs:
           echo "GIT_ASKPASS=$RUNNER_TEMP/gitee-askpass" >> "$GITHUB_ENV"
           echo 'GIT_TERMINAL_PROMPT=0' >> "$GITHUB_ENV"
       - name: Mirror pinned software and verify anonymous downloads
-        run: python3 scripts/sync-download-mirrors.py sync --commit d77cf825f03fc1ac96f2692620b20b116c55be7a --jobs 4
+        run: |
+          mkdir -p server/internal/downloadsource
+          python3 scripts/sync-download-mirrors.py sync --commit d77cf825f03fc1ac96f2692620b20b116c55be7a --jobs 4
       - name: Require complete dual-source coverage
         run: python3 scripts/sync-download-mirrors.py check
       - uses: actions/upload-artifact@v4
