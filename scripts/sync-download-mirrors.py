@@ -3,6 +3,7 @@
 Tokens are read from environment or token files, never command arguments/logs.
 """
 import argparse
+import fcntl
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import http.client
@@ -262,11 +263,27 @@ class Provider:
                 headers.update({'Content-Type': 'application/octet-stream', 'Authorization': 'Bearer '+self.token})
                 url = 'https://uploads.github.com/repos/'+self.repo+'/releases/'+str(release['id'])+'/assets?'+urllib.parse.urlencode({'name': name})
             headers['Content-Length'] = str(body.tell()); body.seek(0)
+            if os.environ.get('OPSVIEW_MIRROR_CURL') == '1':
+                return self.curl_upload(url,headers,body)
             try:
                 with OPENER.open(urllib.request.Request(url, data=body, headers=headers, method='POST'), timeout=600) as res:
                     return json.load(res) if res.status != 204 else None
             except urllib.error.HTTPError as e:
                 raise MirrorError(self.kind+' upload HTTP '+str(e.code)+' (check attachment size/quota/permissions)') from None
+
+    def curl_upload(self,url,headers,body):
+        # Credentials and multipart bytes travel through stdin/private FDs,
+        # never argv, shell interpolation, environment dumps or error logs.
+        settings=[('url',url),('request','POST'),('data-binary','@/dev/fd/'+str(body.fileno()))]
+        settings += [('header',key+': '+value) for key,value in headers.items()]
+        config='\n'.join(key+' = '+json.dumps(value) for key,value in settings)+'\n'
+        result=subprocess.run(['curl','--config','-','--silent','--show-error','--proto','=https','--connect-timeout','15','--max-time','600','--write-out','\n%{http_code}'],input=config,capture_output=True,text=True,pass_fds=(body.fileno(),),timeout=630)
+        if result.returncode:
+            raise MirrorError(self.kind+' upload transport failed (curl '+str(result.returncode)+')')
+        response,_,status=result.stdout.rpartition('\n')
+        if not status.startswith('2'):
+            raise MirrorError(self.kind+' upload HTTP '+status+' (check attachment size/quota/permissions)')
+        return json.loads(response)
 
     def ensure_asset(self, release, path, name, digest, cache):
         if filehash(path) != digest:
@@ -422,6 +439,13 @@ def coverage(index):
     return len(by_key)
 
 def fetch_original(digest,sources,cache):
+    # A separate prefetch process may fill the same cache while uploads run.
+    # Lock before touching resumable partials; the completed file is atomic.
+    with (cache/(digest+'.lock')).open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        return fetch_original_locked(digest,sources,cache)
+
+def fetch_original_locked(digest,sources,cache):
     path=cache/digest
     if path.exists() and filehash(path)==digest:
         return path

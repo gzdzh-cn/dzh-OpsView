@@ -4,7 +4,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [sync, probe, prefetch]
+        options: [sync, probe, prefetch, upload-probe]
         default: sync
 permissions:
   contents: write
@@ -97,3 +97,33 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
+
+  upload-probe:
+    if: ${{ inputs.mode == 'upload-probe' }}
+    runs-on: macos-15
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+      OPSVIEW_MIRROR_CURL: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Upload one fixed-digest archive using the alternate runner route
+        timeout-minutes: 5
+        run: |
+          python3 - <<'PYTHON'
+          import importlib.util,pathlib,tempfile
+          spec=importlib.util.spec_from_file_location('m','scripts/sync-download-mirrors.py');m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+          entry=next(e for e in m.inventory() if e['sha256'].startswith('769338'))
+          provider=m.Provider('gitee','gzdzh_cn/dzh-ops-view-software-002');provider.defer_verification=True
+          release=provider.request('/releases/tags/'+m.MIRROR_TAG)
+          with tempfile.TemporaryDirectory() as directory:
+            cache=pathlib.Path(directory);archive=m.fetch_original(entry['sha256'],[entry['source']],cache)
+            used=sum(a['size'] for a in provider.assets(release))
+            assert used+archive.stat().st_size<=m.REPO_BYTES
+            provider.ensure_asset(release,archive,entry['sha256']+'.archive',entry['sha256'],cache)
+          print('Pinned archive uploaded; anonymous verification remains required before indexing')
+          PYTHON
