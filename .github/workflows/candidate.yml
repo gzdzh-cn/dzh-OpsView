@@ -4,7 +4,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [sync, probe]
+        options: [sync, probe, prefetch]
         default: sync
 permissions:
   contents: write
@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   mirrors:
-    if: ${{ inputs.mode != 'probe' }}
+    if: ${{ inputs.mode == 'sync' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
@@ -79,3 +79,21 @@ jobs:
             except urllib.error.HTTPError as e: print(provider,'HTTP',e.code,flush=True)
             except OSError as e: print(provider,'network',type(e).__name__,flush=True)
           PYTHON
+
+  prefetch:
+    if: ${{ inputs.mode == 'prefetch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reserve disposable source archive storage
+        run: sudo rm -rf /usr/local/lib/android /opt/hostedtoolcache
+      - name: Fetch and hash every pinned original archive
+        run: python3 scripts/sync-download-mirrors.py prefetch --cache dist/source-cache --jobs 4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-pinned-source-archives
+          path: dist/source-cache/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1

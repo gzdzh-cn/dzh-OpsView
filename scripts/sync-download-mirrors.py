@@ -421,6 +421,28 @@ def coverage(index):
         raise MirrorError(str(len(missing))+' pinned downloads have no verified dual-source mirror; run sync before publishing')
     return len(by_key)
 
+def fetch_original(digest,sources,cache):
+    path=cache/digest
+    if path.exists() and filehash(path)==digest:
+        return path
+    for address in sources:
+        try:
+            download(address,path,digest)
+            return path
+        except (urllib.error.HTTPError,urllib.error.URLError,TimeoutError,ConnectionError,http.client.IncompleteRead):
+            print('Pinned upstream unavailable; trying another declared URL for '+digest[:12],flush=True)
+    raise MirrorError('All declared upstream URLs unavailable for '+digest)
+
+def prefetch(args):
+    cache=Path(args.cache);cache.mkdir(parents=True,exist_ok=True)
+    grouped={}
+    for entry in inventory():grouped.setdefault(entry['sha256'],[]).append(entry['source'])
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        tasks={pool.submit(fetch_original,digest,sources,cache):digest for digest,sources in grouped.items()}
+        for i,future in enumerate(as_completed(tasks),1):
+            future.result()
+            print(str(i)+'/'+str(len(tasks))+' pinned upstream verified '+tasks[future][:12],flush=True)
+
 def sync(args):
     ge, gh = Provider('gitee'), Provider('github')
     ge.defer_verification = args.defer_gitee_verification
@@ -439,16 +461,7 @@ def sync(args):
     def mirror_archive(digest, sources):
         if abort.is_set():
             raise MirrorError("Mirror batch stopped after a verification failure")
-        path = cache / digest
-        if not path.exists() or filehash(path) != digest:
-            for address in sources:
-                try:
-                    download(address, path, digest)
-                    break
-                except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
-                    print('Pinned upstream unavailable; trying another declared URL for '+digest[:12], flush=True)
-            else:
-                raise MirrorError('All declared upstream URLs unavailable for '+digest)
+        path = fetch_original(digest,sources,cache)
         urls = {}
         if abort.is_set():
             raise MirrorError('Mirror batch stopped after a verification failure')
@@ -577,6 +590,7 @@ def main():
     p = sub.add_parser('sync'); p.add_argument('--commit', required=True); p.add_argument('--cache', default=str(ROOT / 'dist/mirror-cache')); p.add_argument('--jobs', type=int, choices=range(1,5), default=4)
     p.add_argument('--defer-gitee-verification',action='store_true',help='Write a pending manifest only; verify-gitee must complete before publishing')
     p = sub.add_parser('verify-gitee'); p.add_argument('--input',required=True); p.add_argument('--cache',default=str(ROOT/'dist/mirror-cache')); p.add_argument('--jobs',type=int,choices=range(1,5),default=4)
+    p = sub.add_parser('prefetch'); p.add_argument('--cache',default=str(ROOT/'dist/mirror-cache')); p.add_argument('--jobs',type=int,choices=range(1,5),default=4)
     p = sub.add_parser('publish'); p.add_argument('--tag', required=True); p.add_argument('--commit', required=True); p.add_argument('--finalize', action='store_true')
     args = parser.parse_args()
     try:
@@ -590,6 +604,8 @@ def main():
             sync(args)
         elif args.command == 'verify-gitee':
             verify_gitee(args)
+        elif args.command == 'prefetch':
+            prefetch(args)
         else:
             if not re.fullmatch(r'v\d+\.\d+\.\d+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?', args.tag):
                 raise MirrorError('invalid release tag')
