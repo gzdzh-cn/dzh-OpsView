@@ -66,14 +66,18 @@ jobs:
           base='https://gitee.com/api/v5/repos/gzdzh_cn/dzh-ops-view'
           with urllib.request.urlopen(base+'/releases/tags/software-downloads-v0.1.23',timeout=20) as r: release=json.load(r)
           with urllib.request.urlopen(base+'/releases/'+str(release['id'])+'/attach_files?per_page=100',timeout=20) as r: assets=json.load(r)
-          gitee=min(assets,key=lambda a:a['size'])['browser_download_url']
+          gitee=max(assets,key=lambda a:a['size'])['browser_download_url']
           for provider,url in [('gitee',gitee),('mysql','https://cdn.mysql.com/archives/mysql-5.7/mysql-5.7.44-linux-glibc2.12-x86_64.tar.gz'),('github','https://github.com/gzdzh-cn/dzh-OpsView/releases/download/software-44057101979/redis-8.10.3-debian-12.tar.gz')]:
             start=time.monotonic()
             try:
               req=urllib.request.Request(url,headers={'Range':'bytes=0-1048575','User-Agent':'OpsViewMirror/0.1.23'})
               with urllib.request.urlopen(req,timeout=20) as r:
-                data=r.read(1048576)
-                print(provider,'HTTP',r.status,'bytes',len(data),'seconds',round(time.monotonic()-start,2),flush=True)
+                headers_at=time.monotonic(); size=0
+                while size<16*1048576 and time.monotonic()-headers_at<30:
+                  block=r.read(65536)
+                  if not block: break
+                  size+=len(block)
+                print(provider,'HTTP',r.status,'bytes',size,'headersSeconds',round(headers_at-start,2),'bodySeconds',round(time.monotonic()-headers_at,2),flush=True)
             except urllib.error.HTTPError as e: print(provider,'HTTP',e.code,flush=True)
             except OSError as e: print(provider,'network',type(e).__name__,flush=True)
           PYTHON
