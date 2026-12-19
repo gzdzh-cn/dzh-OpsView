@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWebEnvironment } from '../composables/webEnvironment'
 import RefreshButton from '../components/RefreshButton.vue'
 import { confirmAction } from '../lib/confirm'
 import PageTabs from '../components/PageTabs.vue'
@@ -32,6 +33,7 @@ import SoftwareSettings from '../components/SoftwareSettings.vue'
 import type { Resource } from '../lib/api'
 import CodeEditor from '../components/CodeEditor.vue'
 const uninstallDialog = ref<InstanceType<typeof UninstallDialog>>()
+const webEnvironment = useWebEnvironment()
 const panel = usePanel(),
   tab = usePageState('market-tab', 'market'),
   category = usePageState('market-category', 'all'),
@@ -242,6 +244,7 @@ function rowStatus(row: any) {
   const progress = installationLabel(rowTask(row))
   if (progress) return progress
   const r = rowResource(row)
+  if (row.kind === 'software' && !row.installed && !r && webEnvironment.systemInstalled(row.software)) return '外部管理'
   if (!r) return '未安装'
   if (!isInstalled(r) && r.status !== 'uninstalled') return '未安装'
   if (r.status === 'ready' && (row.kind === 'plugin' || row.software === 'nodejs')) return '已安装'
@@ -312,7 +315,7 @@ async function refreshMarket() {
   if (refreshing.value) return
   refreshing.value = true
   try {
-    await Promise.all([panel.refresh(['resources', 'tasks', 'catalog']), pluginMarket.value?.load(), installations.refresh(), docker.load(true)])
+    await Promise.all([webEnvironment.load(true), panel.refresh(['resources', 'tasks', 'catalog']), pluginMarket.value?.load(), installations.refresh(), docker.load(true)])
   } finally {
     refreshing.value = false
   }
@@ -366,7 +369,12 @@ watch(
   },
   { immediate: true },
 )
+function webInstallBlocked(software: string) {
+  return ['nginx', 'caddy'].includes(software) && (webEnvironment.busy.value || !!webEnvironment.error.value ||
+    !!webEnvironment.external.value || panel.kind('instance').some(r => ['nginx', 'caddy'].includes(r.config.software) && isInstalled(r)))
+}
 function openInstall(software: string) {
+  if (webInstallBlocked(software)) return
   if (installations.locked('software:' + software)) return
   const webEngines = ['nginx', 'caddy']
   const occupied = panel.kind('instance').find((r) => webEngines.includes(r.config.software))
@@ -513,13 +521,15 @@ async function importPackage() {
               :title="row.description"
               @click="introduction = row"
             >
-              {{ row.description }}
+              <template v-if="row.kind === 'software' && !row.installed && webEnvironment.systemInstalled(row.software)">系统已安装，外部管理。{{ webEnvironment.external.value === row.software ? '迁移前请先核对现有网站入口。' : '系统服务已停用。' }}</template>
+              <template v-else>{{ row.description }}</template>
             </button>
           </template>
         </el-table-column>
         <el-table-column label="版本 / 实例" min-width="210">
           <template #default="{ row }">
-            <template v-if="row.kind === 'software'">
+            <span v-if="row.kind === 'software' && !row.installed && webEnvironment.external.value === row.software">系统服务</span>
+            <template v-else-if="row.kind === 'software'">
               <el-select
                 v-model="versions[row.software]"
                 :aria-label="row.title + '版本'"
@@ -563,7 +573,7 @@ async function importPackage() {
               </template>
               <template v-else-if="!lifecycleInProgress(rowTask(row))">
                 <el-button v-if="canManage(row) && !row.plugin?.unavailable" :disabled="installations.locked(rowKey(row))" link type="primary" @click="editRow(row)">设置</el-button>
-                <el-button v-if="row.kind === 'software' && !isInstalled(rowResource(row)) && rowResource(row)?.status !== 'uninstalled'" :disabled="installations.locked(rowKey(row))" type="primary" size="small" @click="openInstall(row.software)">安装</el-button>
+                <el-button v-if="row.kind === 'software' && !isInstalled(rowResource(row)) && rowResource(row)?.status !== 'uninstalled'" :disabled="installations.locked(rowKey(row)) || webInstallBlocked(row.software)" type="primary" size="small" @click="openInstall(row.software)">安装</el-button>
                 <el-button v-if="row.kind === 'plugin' && !row.installed && !row.plugin.unavailable" :disabled="installations.locked(rowKey(row))" type="primary" size="small" @click="editRow(row)">安装</el-button>
                 <el-button v-if="row.kind === 'plugin' && row.installed && row.resource.config.version !== row.plugin.version && !row.plugin.unavailable" :disabled="installations.locked(rowKey(row))" link type="primary" @click="editRow(row)">升级</el-button>
                 <el-button v-if="row.kind === 'plugin' && row.installed && row.plugin.type !== 'application' && !row.plugin.unavailable" :disabled="installations.locked(rowKey(row))" link @click="pluginMarket?.checkPlugin(row.plugin)">检查</el-button>

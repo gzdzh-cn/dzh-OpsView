@@ -84,19 +84,20 @@ type queryRower interface {
 
 func readSaaSProvision(ctx context.Context, q queryRower, key saasintegration.ProvisionKey) (saasintegration.ProvisionReceipt, string, string, error) {
 	result := saasintegration.ProvisionReceipt{Node: key.Node, Site: key.Site, Request: key.Request}
-	var site, digest string
+	var site, digest, updated string
 	var current int
 	var started, withMySQL bool
-	err := q.QueryRowContext(ctx, `SELECT p.site_id,p.payload_sha256,p.task_id,COALESCE(t.state,'interrupted'),p.prepared_revision,COALESCE(r.revision,0),p.execution_started,p.mysql_requested
+	err := q.QueryRowContext(ctx, `SELECT p.site_id,p.payload_sha256,p.task_id,COALESCE(t.state,'interrupted'),p.prepared_revision,COALESCE(r.revision,0),p.execution_started,p.mysql_requested,COALESCE(t.updated_at,'')
   FROM saas_provisions p LEFT JOIN tasks t ON t.id=p.task_id LEFT JOIN resources r ON r.id=p.resource_id
   WHERE p.node_id=? AND p.principal=? AND p.request_id=?`, key.Node, key.Principal, key.Request).
-		Scan(&site, &digest, &result.Task, &result.State, &result.Revision, &current, &started, &withMySQL)
+		Scan(&site, &digest, &result.Task, &result.State, &result.Revision, &current, &started, &withMySQL, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = saasintegration.ErrProvisionMissing
 	}
 	if err != nil {
 		return result, "", "", err
 	}
+	result.Fault = saasintegration.NewTaskFault(result.Task, result.State, "provision", "PROVISION_FAILED", "", updated)
 	result.Reconcile = result.State == "interrupted" || result.State == "failed" || result.State == "cancelled" || current == 0
 	if result.State == "succeeded" && (result.Revision == 0 || current != result.Revision) {
 		result.Reconcile = true

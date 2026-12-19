@@ -152,6 +152,7 @@ jobs:
           name: opsview-release
           path: |
             dist/opsview-linux-amd64.tar.gz
+            dist/opsview-linux-arm64.tar.gz
             dist/SHA256SUMS
             dist/install.sh
           if-no-files-found: error
@@ -187,7 +188,7 @@ jobs:
           else
             gh release create "$RELEASE_TAG" --verify-tag --draft --title "OpsView $RELEASE_TAG" --notes-file "../docs/releases/$RELEASE_TAG.md"
           fi
-          gh release upload "$RELEASE_TAG" opsview-linux-amd64.tar.gz SHA256SUMS install.sh --clobber
+          gh release upload "$RELEASE_TAG" opsview-linux-amd64.tar.gz opsview-linux-arm64.tar.gz SHA256SUMS install.sh --clobber
           if [[ "$RELEASE_TAG" == *-* ]]; then
             gh release edit "$RELEASE_TAG" --prerelease --draft=false --latest=false
           else

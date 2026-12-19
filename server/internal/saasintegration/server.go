@@ -80,15 +80,18 @@ type allowlist struct {
 }
 
 type Config struct {
-	Environment                       EnvironmentBackend  `json:"-"`
-	Enrollment                        *Enrollment         `json:"-"`
-	AdditionalClientCA                string              `json:"-"`
-	EnableDomainPreflight             bool                `json:"enable_domain_change_preflight"`
-	CheckDomainChange                 DomainChangeCheck   `json:"-"`
-	EnableDomainSwitch                bool                `json:"enable_domain_switch"`
-	DomainSwitch                      DomainSwitchBackend `json:"-"`
-	EnableSiteAlias                   bool                `json:"enable_site_domain_aliases"`
-	SiteAlias                         SiteAliasBackend    `json:"-"`
+	Project                           func(http.ResponseWriter, *http.Request, ProjectCall) `json:"-"`
+	SiteBuild                         SiteBuildTransport                                    `json:"-"`
+	SiteEngineArchitecture            string                                                `json:"-"`
+	Environment                       EnvironmentBackend                                    `json:"-"`
+	Enrollment                        *Enrollment                                           `json:"-"`
+	AdditionalClientCA                string                                                `json:"-"`
+	EnableDomainPreflight             bool                                                  `json:"enable_domain_change_preflight"`
+	CheckDomainChange                 DomainChangeCheck                                     `json:"-"`
+	EnableDomainSwitch                bool                                                  `json:"enable_domain_switch"`
+	DomainSwitch                      DomainSwitchBackend                                   `json:"-"`
+	EnableSiteAlias                   bool                                                  `json:"enable_site_domain_aliases"`
+	SiteAlias                         SiteAliasBackend                                      `json:"-"`
 	domainSlots                       chan struct{}
 	EnableSiteRecyclePreflight        bool                 `json:"enable_site_recycle_preflight"`
 	CheckSiteRecycle                  SiteRecyclePreflight `json:"-"`
@@ -496,7 +499,7 @@ func validateAllowlist(policy allowlist) (allowlist, error) {
 	bySite, byResource := map[string]owner{}, map[string]owner{}
 	provisionOwners := map[string]string{}
 	knownScopes := []string{"node.read", "release.read", "release.write", "release.cancel", "release.preflight", "release.test_activate", candidateScope, activationScope, ReleaseRetireScope, ReleaseReclaimScope,
-		"site.read", "site.health", "site.provision", ProvisionAbandonScope, SiteDiagnosticsScope, DomainPreflightScope, DomainSwitchScope, SiteRecyclePreflightScope, SiteRecycleScope, SiteRestoreScope, SiteSourceHandoffScope, SiteSourceHandoffDomainsScope, SiteSourceRetirementScope, SiteSourceDomainRetirementScope, SiteMySQLSourceHandoffScope, SiteTargetHandoffScope, TargetHandoffDomainReservationScope, TargetHandoffDomainPreparationScope, TargetHandoffDomainCertificateScope, TargetHandoffDomainIngressScope, TargetHandoffDomainPayloadScope, TargetHandoffDomainReleaseScope, TargetHandoffDomainRuntimeScope, TargetHandoffDomainAdoptionScope, MySQLHandoffPrepareScope, preparedCertificateScope, RenewCertificateScope, ImportCertificateScope, DedicatedDatabaseReadScope,
+		"metrics.read", "site.read", "site.health", "site.provision", ProvisionAbandonScope, SiteDiagnosticsScope, DomainPreflightScope, DomainSwitchScope, SiteRecyclePreflightScope, SiteRecycleScope, SiteRestoreScope, SiteSourceHandoffScope, SiteSourceHandoffDomainsScope, SiteSourceRetirementScope, SiteSourceDomainRetirementScope, SiteMySQLSourceHandoffScope, SiteTargetHandoffScope, TargetHandoffDomainReservationScope, TargetHandoffDomainPreparationScope, TargetHandoffDomainCertificateScope, TargetHandoffDomainIngressScope, TargetHandoffDomainPayloadScope, TargetHandoffDomainReleaseScope, TargetHandoffDomainRuntimeScope, TargetHandoffDomainAdoptionScope, MySQLHandoffPrepareScope, preparedCertificateScope, RenewCertificateScope, ImportCertificateScope, DedicatedDatabaseReadScope,
 		DatabaseNoteScope, DatabaseGrantScope, DatabaseRotationScope, DatabaseBackupScope, DatabaseRecycleScope, DatabaseRestoreScope, DatabasePurgeScope,
 		DatabaseMigrationScope, DatabaseMigrationCleanupScope, SitePolicyReadScope, SitePolicyWriteScope, SiteEditScope, SiteDetachScope, MySQLMessagesCapability, SiteAliasScope}
 	for fingerprint, a := range policy.Clients {
@@ -789,6 +792,9 @@ func handler(cfg Config, nodeID string) http.Handler {
 		if cfg.DatabaseNote != nil && slices.Contains(client.Scopes, DatabaseNoteScope) {
 			report.Capabilities = append(report.Capabilities, DatabaseNoteScope)
 		}
+		if cfg.Project != nil && slices.Contains(client.Scopes, "metrics.read") {
+			report.Capabilities = append(report.Capabilities, "metrics.read")
+		}
 		if cfg.ReadManagedSite != nil && slices.Contains(client.Scopes, "site.read") {
 			report.Capabilities = append(report.Capabilities, "site.read")
 		}
@@ -907,6 +913,13 @@ func handler(cfg Config, nodeID string) http.Handler {
 			if _, ok := cfg.Activation.(releaseDeltaBackend); ok && runtime.GOOS == "linux" {
 				report.Capabilities = append(report.Capabilities, releaseDeltaCapability)
 			}
+			if cfg.Activation != nil && slices.Contains(client.Scopes, activationScope) &&
+				(cfg.SiteEngineArchitecture == "amd64" || cfg.SiteEngineArchitecture == "arm64") {
+				report.Capabilities = append(report.Capabilities, "release.site_runtime_v1", "release.site_directory_v1", "release.site_runtime_arch."+cfg.SiteEngineArchitecture)
+				if cfg.SiteBuild != nil {
+					report.Capabilities = append(report.Capabilities, "release.site_static_build_v1")
+				}
+			}
 		}
 		if cfg.preflightSlots != nil && slices.Contains(client.Scopes, "release.preflight") {
 			report.Capabilities = append(report.Capabilities, "release.preflight")
@@ -965,6 +978,19 @@ func handler(cfg Config, nodeID string) http.Handler {
 			return
 		}
 		canonical := r.URL.EscapedPath()
+		if metric, ok := strings.CutPrefix(canonical, prefix+"metrics/"); ok && cfg.Project != nil {
+			switch metric {
+			case "capabilities", "system", "projects", "sites":
+				serveProject(cfg, nodeID, w, r, "metrics-"+metric)
+			default:
+				http.NotFound(w, r)
+			}
+			return
+		}
+		if action, ok := strings.CutPrefix(canonical, prefix+"projects/"); ok && cfg.Project != nil && !strings.HasPrefix(action, "metrics-") {
+			serveProject(cfg, nodeID, w, r, action)
+			return
+		}
 		if cfg.Environment != nil {
 			request, requestPath := strings.CutPrefix(canonical, prefix+"environment/")
 			if canonical == prefix+"environment" || requestPath && idPattern.MatchString(request) {
@@ -1283,6 +1309,12 @@ func handler(cfg Config, nodeID string) http.Handler {
 			}
 			if match := releaseRoute.FindStringSubmatch(canonical); match != nil {
 				serveRelease(cfg, nodeID, w, r, match, false)
+				return
+			}
+		}
+		if cfg.SiteBuild != nil {
+			if match := siteBuildRoute.FindStringSubmatch(canonical); match != nil {
+				serveSiteBuild(cfg, nodeID, w, r, match[1], match[2])
 				return
 			}
 		}

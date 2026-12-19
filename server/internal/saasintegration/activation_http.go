@@ -165,7 +165,7 @@ func serveManagedActivation(cfg Config, node string, w http.ResponseWriter, r *h
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if out.State == "failed" {
+	if out.State == "failed" && out.Fault == nil {
 		recordFault("ACTIVATION_FAILED")
 	} else if out.State == "reconcile" {
 		recordFault("ACTIVATION_RECONCILIATION_REQUIRED")

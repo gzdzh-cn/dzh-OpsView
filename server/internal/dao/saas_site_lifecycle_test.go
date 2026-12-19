@@ -1,9 +1,14 @@
 package dao
 
 import (
+	"database/sql"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"opsview/internal/model"
 	api "opsview/internal/saasintegration"
@@ -106,4 +111,61 @@ func TestSaaSSiteLifecycleCancellationKeepsHistoryAndReleasesOnlyItsHold(t *test
 	if err := fenceSaaSSiteLifecycle(ctx, store.DB, site.ID); !errors.Is(err, api.ErrActivationBusy) {
 		t.Fatalf("history released a different task's hold: %v", err)
 	}
+
+	t.Run("delete only after original owner retires", func(t *testing.T) {
+		if _, err := store.DB.Exec(`INSERT INTO saas_provisions(node_id,principal,site_id,request_id,payload_sha256,domain,resource_id,task_id) VALUES (?,?,?,?,?,?,?,?)`,
+			owner.Node, owner.Principal, owner.Site, security.ID(), manifest, site.Name, site.ID, security.ID()); err != nil {
+			t.Fatal(err)
+		}
+		task, op, err := store.Claim()
+		if err != nil || task.ID != second.Task {
+			t.Fatal(task, err)
+		}
+		arch, ingress := strings.Repeat("f", 64), strings.Repeat("1", 64)
+		if err := store.CompleteSiteLifecycle(ctx, repeatKey, task, op, api.SiteRecycleScope, model.Config{
+			"state": "recycled", "request_id": repeatKey.Request, "recycle_request_id": repeatKey.Request,
+			"installed_revision": owner.Request, "manifest_sha256": manifest, "bytes": 4096,
+			"sha256": arch, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "config_hash": ingress,
+		}, yes); err != nil {
+			t.Fatal(err)
+		}
+		current, err := store.Resource(site.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		allowlist := filepath.Join(t.TempDir(), "allowlist.json")
+		writePolicy := func(active bool) {
+			t.Helper()
+			raw, err := json.Marshal(model.Config{"node_id": owner.Node, "clients": model.Config{}, "enrollment": model.Config{
+				"identities": map[string]bool{owner.Principal: active},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(allowlist, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writePolicy(true)
+		if _, _, err := store.RetiredSiteDeletion(ctx, current, allowlist); err == nil {
+			t.Fatal("active owner allowed to lose its recycled site")
+		}
+		writePolicy(false)
+		wipe, recycleTask, err := store.RetiredSiteDeletion(ctx, current, allowlist)
+		if err != nil || recycleTask != second.Task || wipe.Params.String("saasExpectedArchive") != arch || wipe.Params.String("saasExpectedTombstone") != ingress {
+			t.Fatal(recycleTask, err)
+		}
+		if err := store.DeleteRetiredSite(ctx, current, first.Task, allowlist); err == nil {
+			t.Fatal("superseded recycle accepted")
+		}
+		if err := store.DeleteRetiredSite(ctx, current, recycleTask, allowlist); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Resource(site.ID); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal("resource still registered", err)
+		}
+		if receipt, err := readSiteLifecycle(ctx, store.DB, repeatKey, site.ID, api.SiteRecycleScope); err != nil || receipt.Backup == nil || receipt.Backup.SHA256 != arch {
+			t.Fatal("original archive receipt lost", err)
+		}
+	})
 }

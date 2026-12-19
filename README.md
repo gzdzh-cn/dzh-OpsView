@@ -6,7 +6,7 @@
 
 使用 GoFrame 2、Vue 3、TypeScript 和 Vite 构建的中文单机服务器运维面板。面板服务与特权执行器分离，元数据存放 SQLite，前端随 Go 二进制发布。
 
-本版本为 **v0.1.19**。标准版首次安装默认显示新版 SaaS 对接列表。默认安装和 `ov update` 获取 GitHub 最新正式版。详见 [发布说明](docs/releases/v0.1.19.md)。
+本版本为 **v0.1.44**。标准版首次安装默认显示新版 SaaS 对接列表。默认安装和 `ov update` 获取 GitHub 最新正式版。详见 [发布说明](docs/releases/v0.1.44.md)。
 
 本轮增加概览右上角主题下拉（跟随系统、亮色、黑色），亮色侧栏采用浅灰蓝背景。设置点击当前值行内保存，复杂认证就地展开，隐藏面板名称、侧栏标题及界面设置标签；修正告警子标签布局。登录仅在密码验证后按需显示验证码。新安装生成随机安全入口；`ov` 使用双列菜单，支持入口开关、轮换及脱敏登录信息。
 
@@ -39,7 +39,7 @@ make build
 
 完整操作步骤见 [安装教程](安装教程.md)，包含首次登录、端口放行、更新和常见问题。
 
-目标系统为全新 Ubuntu 22.04/24.04、Debian 12/13，发布架构为 Linux amd64。现有服务只检测，不自动覆盖或导入其数据。
+目标系统为全新 Ubuntu 22.04/24.04、Debian 12/13，发行包含 Linux amd64 和 arm64。现有服务只检测，不自动覆盖或导入其数据。
 
 在服务器使用 **root** 执行以下命令，自动下载 GitHub 最新正式 Release、校验发布包、安装依赖并启动服务，无需安装 Go、Node.js 或 Git：
 
@@ -133,11 +133,11 @@ cd web && npm run test:e2e          # 真实浏览器与 GoFrame HTTP 服务
 # 返回仓库根目录，有可用 Docker 时：
 node scripts/container-smoke.mjs
 ./scripts/linux-tests.sh ubuntu:24.04 debian:bookworm-slim
-make release                       # Linux amd64 包与 SHA256SUMS
+make release                       # Linux amd64、arm64 包与 SHA256SUMS
 ./scripts/test-installer.sh         # 下载、版本固定、摘要、归档及失败阻断检查
 ```
 
-仓库推送 `vX.Y.Z` 标签后，GitHub Actions 自动测试、构建并发布包含 `install.sh`、`opsview-linux-amd64.tar.gz`、`SHA256SUMS` 的 Release；`vX.Y.Z-rc.1` 等版本发布为预发布，不进入默认安装入口。详见 [发布手册](docs/releasing.md)。
+仓库推送 `vX.Y.Z` 标签后，GitHub Actions 自动测试、构建并发布包含 `install.sh`、`opsview-linux-amd64.tar.gz`、`opsview-linux-arm64.tar.gz`、`SHA256SUMS` 的 Release；`vX.Y.Z-rc.1` 等版本发布为预发布，不进入默认安装入口。详见 [发布手册](docs/releasing.md)。
 
 [插件与自定义版本规范](packages/README.md) · [运维手册](docs/operations.md) · [验收记录与发布门槛](docs/acceptance.md)
 

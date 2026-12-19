@@ -76,7 +76,7 @@ func (e *Engine) saasOwnedRuntimeServices(ctx context.Context, managed *os.Root,
 				registration.Schema != 1 || registration.Site != b.Owner.Site || registration.Manifest != manifest {
 				return nil, errSaaSConflict
 			}
-			expected, err := service.config(saasRuntimeExecutable)
+			expected, err := service.registeredConfig()
 			if err != nil || !saasProtectedFile(filepath.Join(unitDirectory, name), false) {
 				return nil, errSaaSConflict
 			}

@@ -110,7 +110,7 @@ func (a *App) checkLibrarySite(ctx context.Context, site model.Resource) error {
 	if err != nil {
 		return err
 	}
-	if prepared || site.Status == "recycled" || site.Config.String("saasManagedRevision") != "" || site.Config.String("saasPrepareProof") != "" || site.Config.String("saasPrepareDomainGroup") != "" {
+	if prepared || site.Config.String("saasReplica") != "" || site.Status == "recycled" || site.Config.String("saasManagedRevision") != "" || site.Config.String("saasPrepareProof") != "" || site.Config.String("saasPrepareDomainGroup") != "" {
 		return errors.New("目标站点需要通过原 SaaS 运维流程管理证书")
 	}
 	return nil

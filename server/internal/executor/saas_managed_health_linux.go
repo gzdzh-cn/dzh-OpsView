@@ -50,7 +50,9 @@ func (e *Engine) saasManagedHealth(ctx context.Context, actual, ref model.Resour
 		return out, nil
 	}
 	domain := actual.Config.String("domains")
-	bound, cancel := context.WithTimeout(ctx, 3*time.Second)
+	// Leave room within the machine API's five-second deadline to return
+	// the report after checking the stored release and both authorities.
+	bound, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	registry, err := saasActivationSecondaryRegistry(root, active.Owner, domain)
 	if err != nil {
@@ -66,6 +68,9 @@ func (e *Engine) saasManagedHealth(ctx context.Context, actual, ref model.Resour
 		renderAddresses = append(slices.Clone(addresses), netip.IPv6Loopback())
 	}
 	secondary, err := e.saasSecondaryForRelease(bound, root, registry, active.Version, renderAddresses)
+	if bound.Err() != nil {
+		return model.Config{"installed_revision": current, "local_ingress": "unavailable"}, nil
+	}
 	info, statErr := root.Lstat("policy.json")
 	if err != nil || statErr != nil || !bytes.Equal(aliases, secondary.Conf) ||
 		saasCheckSecondaryGrant(root, secondary.Grant, int(info.Sys().(*syscall.Stat_t).Gid)) != nil {
@@ -88,6 +93,10 @@ func (e *Engine) saasManagedHealth(ctx context.Context, actual, ref model.Resour
 	// Choose the verification clock before probing. A normal HTTPS probe
 	// retries until its context expires when the installed leaf is expired.
 	proof, historical, provider := saasManagedHealthCertificate(e.Root, domain, active.Certificate, actual, ref)
+	aliasesVerified := make(chan error, 1)
+	go func() {
+		aliasesVerified <- e.saasProbeSecondaryPolicy(bound, root, registry, active.Version, addresses, diagnostic.Policy)
+	}()
 	var observed string
 	switch diagnostic.Policy {
 	case "disabled", "expired", "maintenance":
@@ -98,12 +107,12 @@ func (e *Engine) saasManagedHealth(ctx context.Context, actual, ref model.Resour
 		err = saasProbeManagedHTTPSAt(bound, active.Owner.Site, domain, 443, addresses, active.Certificate, nil, active.Version, layout, historical)
 		observed = "observed"
 	default:
-		return out, nil
+		err = errSaaSConflict
 	}
 	if err != nil {
-		return out, nil
+		cancel()
 	}
-	if err := e.saasProbeSecondaryPolicy(bound, root, registry, active.Version, addresses, diagnostic.Policy); err != nil {
+	if aliasErr := <-aliasesVerified; err != nil || aliasErr != nil {
 		return out, nil
 	}
 	if historical.IsZero() {

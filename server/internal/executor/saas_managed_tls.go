@@ -10,8 +10,11 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"opsview/internal/saasintegration"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"opsview/internal/logic"
@@ -223,6 +226,16 @@ func saasProbeManagedHTTPSAt(ctx context.Context, site, host string, port int, a
 		return errors.New("invalid managed ingress proof")
 	}
 	_, authority := saasIngressAuthority(host, port, 443)
+	if layout.livePages() {
+		// Live HTML requires SaaS to acknowledge the activated release. The
+		// private service already proved its identity and child health.
+		layout.Files = slices.DeleteFunc(slices.Clone(layout.Files), func(f saasintegration.StaticFile) bool {
+			return f.Device != "" || strings.HasPrefix(f.URL, "/uploads/")
+		})
+		if !slices.ContainsFunc(layout.Files, func(f saasintegration.StaticFile) bool { return f.URL == "/favicon.ico" }) {
+			return errors.New("managed site icon unavailable for HTTPS proof")
+		}
+	}
 	targetCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := make(chan error, len(addresses))

@@ -12,6 +12,8 @@ import (
 	"strings"
 )
 
+var inspectSitePackage func(*Engine, context.Context, model.Resource) model.Config
+
 var listenerPID = regexp.MustCompile(`pid=([1-9][0-9]*)`)
 
 func (e *Engine) saasEnvironmentProbe(ctx context.Context, ref model.Resource) (model.Config, error) {
@@ -22,6 +24,11 @@ func (e *Engine) saasEnvironmentProbe(ctx context.Context, ref model.Resource) (
 		return model.Config{"busy": true}, nil
 	}
 	defer e.siteMu.Unlock()
+	if inspectSitePackage != nil {
+		if result := inspectSitePackage(e, ctx, ref); result != nil {
+			return result, nil
+		}
+	}
 	data := model.Config{"runtime": saasDeploymentRuntimeAvailable(ctx)}
 	var unit string
 	if ref.ID != "" {

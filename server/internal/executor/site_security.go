@@ -13,6 +13,9 @@ import (
 
 func siteUpstream(r model.Resource) string {
 	if r.Config.String("type") == "managed" {
+		if socket := r.Config.String("socketPath"); socket != "" {
+			return "http://unix:" + socket + ":"
+		}
 		return "http://127.0.0.1:" + strconv.Itoa(r.Config.Int("port"))
 	}
 	return r.Config.String("upstream")

@@ -10,6 +10,7 @@ import (
 
 	"opsview/internal/model"
 	"opsview/internal/saasintegration"
+	"opsview/internal/saasruntime"
 	"opsview/internal/security"
 )
 
@@ -40,21 +41,22 @@ func (s *Store) migrateV8() error {
 
 func readActivation(ctx context.Context, q queryRower, key saasintegration.ActivationKey) (saasintegration.ActivationRecord, string, string, error) {
 	record := saasintegration.ActivationRecord{Node: key.Node, Site: key.Site, Request: key.Request}
-	var ownerSite, resource, digest string
+	var ownerSite, resource, digest, updated string
 	err := q.QueryRowContext(ctx, `SELECT a.site_id,a.resource_id,a.payload_sha256,a.task_id,COALESCE(t.state,'interrupted'),
 	  CASE WHEN a.result_version>0 THEN a.result_version ELSE a.base_version END,a.manifest_sha256,a.started,
 	  EXISTS(SELECT 1 FROM saas_domain_switches d WHERE d.task_id=a.task_id),
 	  COALESCE((SELECT h.receipt_id FROM saas_target_handoffs h WHERE h.node_id=a.node_id AND h.principal=a.principal
-	    AND h.site_id=a.site_id AND h.request_id=a.request_id AND h.resource_id=a.resource_id),'')
+	    AND h.site_id=a.site_id AND h.request_id=a.request_id AND h.resource_id=a.resource_id),''),COALESCE(t.updated_at,'')
   FROM saas_activations a LEFT JOIN tasks t ON t.id=a.task_id
   WHERE a.node_id=? AND a.principal=? AND a.request_id=?`, key.Node, key.Principal, key.Request).
-		Scan(&ownerSite, &resource, &digest, &record.Task, &record.State, &record.ResourceVersion, &record.Manifest, &record.Started, &record.DomainSwitch, &record.TargetHandoff)
+		Scan(&ownerSite, &resource, &digest, &record.Task, &record.State, &record.ResourceVersion, &record.Manifest, &record.Started, &record.DomainSwitch, &record.TargetHandoff, &updated)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && ownerSite != key.Site {
 		return saasintegration.ActivationRecord{}, "", "", saasintegration.ErrActivationMissing
 	}
 	if err == nil && record.State == "succeeded" {
 		record.State = "recorded"
 	}
+	record.Fault = saasintegration.NewTaskFault(record.Task, record.State, "activate", "ACTIVATION_FAILED", "", updated)
 	return record, resource, digest, err
 }
 
@@ -227,6 +229,17 @@ func (s *Store) activationResource(ctx context.Context, q queryRower, resource s
 // The worker must first verify the exact live ingress. This transaction
 // publishes the new resource revision and its matching task receipt together.
 func (s *Store) CompleteSaaSActivation(ctx context.Context, key saasintegration.ActivationKey, resource, task, manifest, configHash string, authorize func() bool, handoffProof ...string) error {
+	return s.completeSaaSActivation(ctx, key, resource, task, manifest, configHash, "", authorize, handoffProof...)
+}
+
+func (s *Store) CompleteSaaSSiteProject(ctx context.Context, key saasintegration.ActivationKey, resource, task, manifest, configHash, projectRoot string, authorize func() bool, handoffProof ...string) error {
+	if projectRoot != "" && !saasruntime.ValidSiteProjectRoot(projectRoot) {
+		return saasintegration.ErrActivationConflict
+	}
+	return s.completeSaaSActivation(ctx, key, resource, task, manifest, configHash, projectRoot, authorize, handoffProof...)
+}
+
+func (s *Store) completeSaaSActivation(ctx context.Context, key saasintegration.ActivationKey, resource, task, manifest, configHash, projectRoot string, authorize func() bool, handoffProof ...string) error {
 	if !key.Valid() || !activationDigest.MatchString(manifest) || !activationDigest.MatchString(configHash) || authorize == nil {
 		return saasintegration.ErrActivationConflict
 	}
@@ -294,6 +307,11 @@ func (s *Store) CompleteSaaSActivation(ctx context.Context, key saasintegration.
 	site.Config["runtimeStatus"] = "ready"
 	site.Config["configHash"] = configHash
 	site.Config["saasManagedRevision"] = key.Request
+	if projectRoot != "" {
+		site.Config["saasProjectRoot"] = projectRoot
+	} else {
+		delete(site.Config, "saasProjectRoot")
+	}
 	delete(site.Config, "renderedConfig")
 	now := Now()
 	if err := activationWriteOne(tx.ExecContext(ctx, `UPDATE resources SET status='ready',config=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`, s.encode(site.Config), now, ref, site.Revision)); err != nil {

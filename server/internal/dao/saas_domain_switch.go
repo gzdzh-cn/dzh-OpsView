@@ -43,14 +43,15 @@ PRAGMA user_version=20;`); err != nil {
 func readDomainSwitch(ctx context.Context, q queryRower, key saasintegration.ActivationKey, resource string) (saasintegration.DomainSwitchRecord, error) {
 	out := saasintegration.DomainSwitchRecord{Node: key.Node, Site: key.Site, Request: key.Request}
 	var started, reserved bool
+	var updated string
 	err := q.QueryRowContext(ctx, `SELECT a.task_id,COALESCE(t.state,'interrupted'),a.base_version,a.result_version,a.started,
- a.manifest_sha256,d.original_domain,d.new_domain,d.expected_revision,d.expected_manifest,d.candidate,d.phase,d.certificate,d.blocker,d.reserved
+ a.manifest_sha256,d.original_domain,d.new_domain,d.expected_revision,d.expected_manifest,d.candidate,d.phase,d.certificate,d.blocker,d.reserved,COALESCE(t.updated_at,'')
  FROM saas_activations a JOIN saas_domain_switches d ON d.task_id=a.task_id AND d.resource_id=a.resource_id
  LEFT JOIN tasks t ON t.id=a.task_id AND t.resource_id=a.resource_id AND t.operation=?
  WHERE a.node_id=? AND a.principal=? AND a.site_id=? AND a.request_id=? AND a.resource_id=?`,
 		saasActivationOperation, key.Node, key.Principal, key.Site, key.Request, resource).
 		Scan(&out.Task, &out.State, &out.Version, &out.ResultVersion, &started, &out.NewManifest, &out.Previous, &out.Domain,
-			&out.Active, &out.Manifest, &out.Candidate, &out.Phase, &out.Certificate, &out.Blocker, &reserved)
+			&out.Active, &out.Manifest, &out.Candidate, &out.Phase, &out.Certificate, &out.Blocker, &reserved, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, saasintegration.ErrActivationMissing
 	}
@@ -65,6 +66,7 @@ func readDomainSwitch(ctx context.Context, q queryRower, key saasintegration.Act
 			return out, saasintegration.ErrActivationConflict
 		}
 	}
+	out.Fault = saasintegration.NewTaskFault(out.Task, out.State, "domain_binding", "DOMAIN_BINDING_FAILED", out.Blocker, updated)
 	return out, nil
 }
 

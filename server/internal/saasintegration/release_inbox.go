@@ -58,7 +58,7 @@ type releaseInbox struct {
 	slots          chan struct{}
 	cachedManifest string
 	cachedBlobs    map[string]int64
-	cachedRuntime  string
+	cachedPrivate  privateBlobs
 }
 
 func openReleaseInbox(parent string) (*releaseInbox, error) {
@@ -192,7 +192,7 @@ func (s *releaseInbox) record(dir string) (releaseRecord, error) {
 	if err != nil || decodeJSON(b, &rec) != nil || requestKey(rec) != dir ||
 		!idPattern.MatchString(rec.Release) || !certPattern.MatchString(rec.Manifest) ||
 		rec.Namespace != "" && !certPattern.MatchString(rec.Namespace) || rec.Delta != "" && !certPattern.MatchString(rec.Delta) ||
-		rec.Bytes < 0 || rec.Bytes > maxPackageBytes+maxManifestBytes || rec.Blobs < 0 || rec.Blobs > maxReleaseFiles+1 ||
+		rec.Bytes < 0 || rec.Bytes > maxPackageBytes+maxManifestBytes || rec.Blobs < 0 || rec.Blobs > maxReleaseFiles+2 ||
 		(rec.State != "receiving" && rec.State != "verified" && rec.State != "canceled") {
 		return rec, errInbox
 	}
@@ -225,7 +225,7 @@ func (s *releaseInbox) reserve(dir string, rec releaseRecord) ([]string, error) 
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, errInbox
 	}
-	var bytes, principalBytes int64
+	var bytes, principalBytes, receivingBytes int64
 	var priorVerified []string
 	count, blobs, open := 0, 0, 0
 	for _, entry := range entries {
@@ -248,6 +248,12 @@ func (s *releaseInbox) reserve(dir string, rec releaseRecord) ([]string, error) 
 			continue
 		}
 		bytes += other.Bytes
+		// Verified packages and canceled uploads are already reflected in
+		// filesystem free space. Keep a conservative reservation for uploads
+		// that can still receive data.
+		if other.State == "receiving" {
+			receivingBytes += other.Bytes
+		}
 		blobs += other.Blobs
 		open++
 		if other.Principal == rec.Principal {
@@ -260,7 +266,7 @@ func (s *releaseInbox) reserve(dir string, rec releaseRecord) ([]string, error) 
 	space := AvailableDisk(s.root.Name())
 	if count >= inboxMaxReceipts || open >= inboxMaxOpen || bytes+rec.Bytes > inboxMaxBytes ||
 		principalBytes+rec.Bytes > principalMaxBytes || blobs+rec.Blobs > inboxMaxBlobs ||
-		space == nil || *space < uint64(inboxMinFree+bytes+rec.Bytes) {
+		space == nil || *space < uint64(inboxMinFree+receivingBytes+rec.Bytes) {
 		return nil, errCapacity
 	}
 	return priorVerified, nil
@@ -317,6 +323,9 @@ func (s *releaseInbox) beginWithDelta(rec releaseRecord, manifest releaseManifes
 	if manifest.Runtime != nil {
 		delete(blobs, manifest.Runtime.SHA256)
 	}
+	if manifest.SiteRuntime != nil {
+		delete(blobs, manifest.SiteRuntime.ArchiveSHA256)
+	}
 	if delta == nil {
 		s.reuseVerifiedBlobs(dir, priorVerified, blobs)
 	}
@@ -364,25 +373,34 @@ func (s *releaseInbox) reuseVerifiedBlobs(target string, sources []string, wante
 	_ = syncDir(s.root, target)
 }
 
-func (s *releaseInbox) blobList(dir, hash string) (map[string]int64, string, error) {
+type privateBlobs struct{ Runtime, Archive string }
+
+func (s *releaseInbox) blobList(dir, hash string) (map[string]int64, privateBlobs, error) {
 	var m releaseManifest
+	var private privateBlobs
 	b, err := loadInboxFile(s.root, dir+"/manifest.json", maxManifestBytes)
 	if err != nil || hashBytes(b) != hash || decodeJSON(b, &m) != nil {
-		return nil, "", errInbox
+		return nil, private, errInbox
 	}
 	blobs, _, ok := validateManifest(m)
 	if !ok {
-		return nil, "", errInbox
+		return nil, private, errInbox
 	}
 	if m.Runtime != nil {
-		return blobs, m.Runtime.SHA256, nil
+		private.Runtime = m.Runtime.SHA256
 	}
-	return blobs, "", nil
+	if m.SiteRuntime != nil {
+		private.Archive = m.SiteRuntime.ArchiveSHA256
+	}
+	return blobs, private, nil
 }
 
-func releaseBlobName(digest, runtimeDigest string) string {
-	if digest != "" && digest == runtimeDigest {
+func releaseBlobName(digest string, private privateBlobs) string {
+	if digest != "" && digest == private.Runtime {
 		return "runtime-" + digest
+	}
+	if digest != "" && digest == private.Archive {
+		return "engine-" + digest
 	}
 	return "blob-" + digest
 }
@@ -409,18 +427,18 @@ func (s *releaseInbox) blob(rec releaseRecord, digest string, expect int64, chun
 		return blobReceipt{}, errConflict
 	}
 	if rec.Manifest != s.cachedManifest {
-		blobs, runtime, err := s.blobList(dir, rec.Manifest)
+		blobs, private, err := s.blobList(dir, rec.Manifest)
 		if err != nil {
 			return blobReceipt{}, err
 		}
-		s.cachedManifest, s.cachedBlobs, s.cachedRuntime = rec.Manifest, blobs, runtime
+		s.cachedManifest, s.cachedBlobs, s.cachedPrivate = rec.Manifest, blobs, private
 	}
 	size, ok := s.cachedBlobs[digest]
 	if !ok {
 		return blobReceipt{}, errReleaseMissing
 	}
 	result := blobReceipt{releaseReceipt: rec.releaseReceipt, Digest: digest, Size: size}
-	path := dir + "/" + releaseBlobName(digest, s.cachedRuntime)
+	path := dir + "/" + releaseBlobName(digest, s.cachedPrivate)
 	st, err := s.root.Lstat(path)
 	if err == nil {
 		if !st.Mode().IsRegular() || st.Size() > size {
@@ -558,8 +576,8 @@ func (s *releaseInbox) cancel(key releaseRecord, authorize func() bool) (release
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if leader, digest, ok := strings.Cut(name, "-"); ok && (leader == "blob" || leader == "runtime") && certPattern.MatchString(digest) {
-			if entry.IsDir() || s.root.Remove(dir+"/"+name) != nil {
+		if leader, digest, ok := strings.Cut(name, "-"); ok && (leader == "blob" || leader == "runtime" || leader == "engine") && certPattern.MatchString(digest) {
+			if !entry.Type().IsRegular() || s.root.Remove(dir+"/"+name) != nil {
 				return releaseReceipt{}, errInbox
 			}
 		}

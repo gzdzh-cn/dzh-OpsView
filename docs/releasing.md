@@ -1,6 +1,6 @@
 # GitHub 发布与一键安装
 
-仓库：`gzdzh-cn/dzh-OpsView`，公开访问。部署机器从 GitHub Releases 下载编译好的 Linux amd64 包；不拉取源码编译，不需要 GitHub Token。
+仓库为公开的 `gzdzh-cn/dzh-OpsView`。部署机器从 GitHub Releases 下载对应 amd64 或 arm64 架构的 Linux 包，安装器按主机架构选择制品。
 
 ## 首次发布及后续版本
 
@@ -39,12 +39,12 @@ rc.10 起，常规检查、候选及发布流水线均运行 `scripts/test-secur
 每次发布包含：
 
 - `install.sh`：公开 bootstrap，可经 curl 或 wget 下载，支持 `--version`、`--update`。
-- `opsview-linux-amd64.tar.gz`：嵌入前端的面板、root 执行器、插件 worker、签名工具、systemd 单元、安装及更新脚本、文档。
+- `opsview-linux-amd64.tar.gz` 和 `opsview-linux-arm64.tar.gz`，包含对应架构的面板、root 执行器、插件 worker、签名工具、站点服务、嵌入前端、systemd 单元、安装及更新脚本和文档。
 - `SHA256SUMS`：发布包及 bootstrap 的 SHA-256 清单。
 
 ## 下载与验证流程
 
-1. root、发行版、amd64 和 systemd 预检，获取安装锁，拒绝覆盖已有安装。
+1. 核对 root、发行版、amd64 或 arm64 架构及 systemd，获取安装锁，检查已有安装。
 2. 未指定版本时，通过 GitHub API 解析最新正式 Release 的准确标签。随后两个资源均使用同一标签 URL，避免安装期间 latest 变化。
 3. 使用 HTTPS 下载到私有临时目录；HTTP 错误、网络失败、缺失或重复摘要、校验失败、归档路径或文件类型不合法时停止。
 4. 校验通过后解压，执行包内安装或更新程序，退出时清理临时目录。

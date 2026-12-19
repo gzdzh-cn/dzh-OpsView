@@ -569,7 +569,7 @@
 
 /* File menus use shared theme tokens even when teleported to body. */
 .file-context-menu{position:fixed;z-index:4500;width:208px;padding:4px;max-height:calc(100dvh - 16px);overflow-y:auto;border:1px solid var(--el-border-color);border-radius:var(--el-border-radius-base);background:var(--el-bg-color-overlay);box-shadow:var(--el-box-shadow-light)}
-.file-context-menu button{display:block;width:100%;min-height:32px;border:0;background:transparent;text-align:left;padding:4px 12px;font:inherit;color:var(--el-text-color-primary);border-radius:4px;cursor:pointer}.file-context-menu button:hover,.file-context-menu button:focus-visible{background:var(--el-fill-color-light);outline:2px solid var(--el-color-primary-light-7)}.file-context-menu button:disabled{color:var(--el-text-color-disabled);cursor:default}.file-context-menu button.danger{color:var(--el-color-danger)}.file-row-cut{opacity:.5}@media(max-width:767px){.file-context-menu button{min-height:44px}}
+.file-context-menu button{display:block;width:100%;min-height:32px;border:0;background:transparent;text-align:left;padding:4px 12px;font:inherit;color:var(--el-text-color-primary);border-radius:4px;cursor:pointer}.file-context-menu button:enabled:hover,.file-context-menu button:enabled:focus-visible{background:var(--el-fill-color-light);outline:2px solid var(--el-color-primary-light-7)}.file-context-menu button:disabled{color:var(--el-text-color-disabled);cursor:default}.file-context-menu button.danger:enabled{color:var(--el-color-danger)}.file-row-cut{opacity:.5}@media(max-width:767px){.file-context-menu button{min-height:44px}}
 
 .app-shell .toolbar-search,
 .software-settings .toolbar-search {
@@ -595,3 +595,35 @@
     min-width: 44px;
   }
 }
+
+/* Shared by the application shell and popups teleported to the document. */
+.el-button.is-disabled, .el-button:disabled {
+  --el-button-disabled-text-color: var(--ops-text-disabled);
+  --el-button-disabled-bg-color: var(--ops-subtle);
+  --el-button-disabled-border-color: var(--ops-border);
+  opacity: 1;
+  cursor: not-allowed;
+}
+.el-button--primary.is-disabled { --el-button-disabled-bg-color: var(--ops-hover); }
+.el-button.is-disabled:is(.is-link, .is-text),
+.el-dropdown-menu .el-dropdown-menu__item.is-disabled,
+.el-select-dropdown__item.is-disabled,
+.file-context-menu button:disabled,
+.el-checkbox.is-disabled .el-checkbox__label,
+.el-radio.is-disabled .el-radio__label {
+  color: var(--ops-text-disabled);
+  opacity: 1;
+  cursor: not-allowed;
+}
+.el-input.is-disabled .el-input__inner,
+.el-textarea.is-disabled .el-textarea__inner,
+.el-select__wrapper.is-disabled .el-select__selected-item {
+  color: var(--ops-text-regular);
+  -webkit-text-fill-color: var(--ops-text-regular);
+  user-select: text;
+}
+.el-button.is-loading, .el-button.is-loading:disabled { cursor: progress; }
+.file-permission-grid { width: 100%; margin-top: 12px; text-align: center; }
+.file-permission-grid th { font-weight: 500; }
+.file-permission-grid .is-disabled.is-checked .el-checkbox__inner::after { border-color: var(--ops-text-regular); }
+.file-digest { overflow-wrap: anywhere; }

@@ -26,7 +26,8 @@ import (
 // With Pebble enabled, map both fixture domains below to loopback.
 func TestLibraryCertificateAcrossWebServers(t *testing.T) {
 	nginx, caddy := os.Getenv("OPSVIEW_TEST_SYSTEM_NGINX"), os.Getenv("OPSVIEW_TEST_SYSTEM_CADDY")
-	if nginx == "" || caddy == "" {
+	nginxOnly := os.Getenv("OPSVIEW_TEST_NGINX_ONLY") == "1"
+	if nginx == "" || (!nginxOnly && caddy == "") {
 		t.Skip("set both systemd fixture binary paths")
 	}
 	base, err := os.MkdirTemp("/var/lib", "opsview-web-test-")
@@ -96,6 +97,9 @@ func TestLibraryCertificateAcrossWebServers(t *testing.T) {
 	engines := []string{"nginx", "caddy", "nginx"}
 	if deleteFixture {
 		engines = engines[:2]
+	}
+	if nginxOnly {
+		engines = engines[:1]
 	}
 	for index, engine := range engines {
 		instance := model.Resource{ID: security.ID(), Kind: "instance", Name: engine, Status: "ready",
@@ -261,7 +265,7 @@ func TestLibraryCertificateAcrossWebServers(t *testing.T) {
 				t.Fatal("the previous HTTPS listener did not recover with its version", err)
 			}
 		}
-		if useACME && engine == "caddy" {
+		if useACME && (engine == "caddy" || nginxOnly) {
 			second := model.Resource{ID: security.ID(), Kind: "site", Name: secondDomain,
 				Config: model.Config{"domains": secondDomain, "instanceId": instance.ID, "type": "static"}}
 			if _, err := e.Execute(ctx, model.Operation{Name: "site.apply", Resource: second}, log); err != nil {
@@ -289,7 +293,7 @@ func TestLibraryCertificateAcrossWebServers(t *testing.T) {
 			}
 			result, err := e.Execute(ctx, model.Operation{Name: "site.certificate", Resource: site, Params: model.Config{"certificateId": certificateID}}, log)
 			if err != nil || result.String("certificateFingerprint") != fingerprint {
-				t.Fatal("Caddy did not deploy the Pebble certificate", err)
+				t.Fatal(engine+" did not deploy the Pebble certificate", err)
 			}
 			deploySecond := model.Operation{Name: "site.certificate", Resource: second, Params: model.Config{"certificateId": certificateID}}
 			if _, err := e.Execute(ctx, deploySecond, log); err != nil {
@@ -381,6 +385,9 @@ func TestLibraryCertificateAcrossWebServers(t *testing.T) {
 				t.Fatal("certificate rejection did not preserve the live TLS leaf", err)
 			}
 
+		}
+		if useACME && engine == "caddy" {
+			var row libraryCertificate
 			// Use the same runtime with the isolated CA. No Caddy site may
 			// access the production CA during the fixture run.
 			caPath := filepath.Join(dir, "conf", "pebble-ca.pem")

@@ -343,7 +343,7 @@ func (e *Engine) copyFileTree(ctx context.Context, source, target string, log fu
 			directories = append(directories, directoryMetadata{dst, st.Mode().Perm(), uid, gid})
 			return nil
 		}
-		in, err := e.openFile(path, false)
+		in, err := e.exportFile(path, false)
 		if err != nil {
 			return err
 		}
@@ -453,7 +453,7 @@ func (e *Engine) fileBatch(ctx context.Context, action string, p model.Config, l
 		if err != nil {
 			return nil, err
 		}
-		if (action == "move" || action == "rename" || action == "delete" || action == "permissions") && e.criticalFilePath(actual) {
+		if siteProjectReadOnly(actual) || containsSiteProject(actual) || (action != "copy" && e.criticalFilePath(actual)) {
 			return nil, errors.New("禁止整体操作系统关键目录")
 		}
 		if hasNestedMount(actual) && (action == "move" || action == "rename" || action == "permissions") {
@@ -489,6 +489,10 @@ func (e *Engine) fileBatch(ctx context.Context, action string, p model.Config, l
 			}
 			dst, er := e.filePath(target, false)
 			if er != nil {
+				return nil, er
+			}
+			if er := e.checkFilePath(dst.path, true); er != nil {
+				dst.close()
 				return nil, er
 			}
 			if action == "move" || action == "rename" {
@@ -660,6 +664,9 @@ func (e *Engine) serverFiles(ctx context.Context, op model.Operation, log func(s
 			return nil, err
 		} else {
 			f.close()
+			if err := e.checkFilePath(f.path, true); err != nil {
+				return nil, err
+			}
 		}
 		notes[p.String("path")] = p.String("note")
 		return model.Config{}, e.writeFileMeta("notes", notes)
@@ -669,6 +676,9 @@ func (e *Engine) serverFiles(ctx context.Context, op model.Operation, log func(s
 			return nil, err
 		}
 		defer f.close()
+		if err := e.checkFilePath(f.path, true); err != nil {
+			return nil, err
+		}
 		return model.Config{}, f.root.Mkdir(f.name, 0755)
 	case "stat":
 		f, err := e.filePath(p.String("path"), false)
@@ -687,7 +697,13 @@ func (e *Engine) serverFiles(ctx context.Context, op model.Operation, log func(s
 		if !visibility.visible(f.path, st) {
 			return nil, errors.New("此路径不开放文件管理")
 		}
-		return fileInfo(f.path, st), nil
+		item := fileInfo(f.path, st)
+		if item.Bool("program") {
+			if err := e.projectProgramInfo(item); err != nil {
+				return nil, err
+			}
+		}
+		return item, nil
 	case "search":
 		return e.fileSearch(ctx, p, log)
 	case "size":

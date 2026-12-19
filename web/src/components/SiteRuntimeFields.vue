@@ -2,7 +2,7 @@
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { api, errorText, type Config, type Resource } from '../lib/api'
 const model = defineModel<Config>({ required: true })
-const props = defineProps<{ site?: Resource }>()
+const props = defineProps<{ site?: Resource; argumentsChanged?: boolean }>()
 const users = ref<Config[]>([]),
   error = ref(''),
   loading = ref(true),
@@ -31,12 +31,15 @@ const approvalKeys = [
   'arguments',
   'environment',
   'rootDirectory',
+  'runningDirectory',
   'runtimeIsolation',
 ]
 const needsApproval = computed(
   () =>
     model.value.user === 'root' &&
-    (!props.site || approvalKeys.some((k) => model.value[k] !== props.site?.config[k])),
+    (!props.site ||
+      props.argumentsChanged ||
+      approvalKeys.some((k) => model.value[k] !== props.site?.config[k])),
 )
 const userInfo = computed(() => users.value.find((v) => v.name === model.value.user))
 watch(
@@ -83,7 +86,7 @@ function clearCredentials() {
 defineExpose({ headers, clearCredentials })
 </script>
 <template>
-  <el-form-item label="运行端口" required>
+  <el-form-item v-if="!model.socketPath" label="运行端口" required>
     <div class="runtime-port-row">
       <el-input-number v-model="model.port" :min="1024" :max="65535" />
       <el-checkbox v-model="model.releasePort">放行端口</el-checkbox>

@@ -73,16 +73,17 @@ type ProvisionCheck struct {
 
 // A successful preparation deliberately does not claim a published version.
 type ProvisionReceipt struct {
-	Node            string `json:"node_id"`
-	Site            string `json:"site_id"`
-	Request         string `json:"request_id"`
-	Task            string `json:"task_id"`
-	State           string `json:"state"`
-	Revision        int    `json:"resource_version,omitempty"`
-	Reconcile       bool   `json:"reconciliation_required"`
-	CanResume       bool   `json:"can_resume"`
-	CanReconcile    bool   `json:"can_reconcile"`
-	DomainAdmission string `json:"admission_sha256,omitempty"`
+	Fault           *TaskFault `json:"fault,omitempty"`
+	Node            string     `json:"node_id"`
+	Site            string     `json:"site_id"`
+	Request         string     `json:"request_id"`
+	Task            string     `json:"task_id"`
+	State           string     `json:"state"`
+	Revision        int        `json:"resource_version,omitempty"`
+	Reconcile       bool       `json:"reconciliation_required"`
+	CanResume       bool       `json:"can_resume"`
+	CanReconcile    bool       `json:"can_reconcile"`
+	DomainAdmission string     `json:"admission_sha256,omitempty"`
 }
 
 type ProvisionAbandonReceipt struct {

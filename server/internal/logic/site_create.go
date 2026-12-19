@@ -58,7 +58,15 @@ func ValidateSiteCreate(c model.Config) error {
 	if c.String("type") != "managed" {
 		return nil
 	}
-	if c.Int("port") < 1024 || c.Int("port") > 65535 {
+	if socket := c.String("socketPath"); socket != "" {
+		root := c.String("documentRoot")
+		if root == "" {
+			root = c.String("rootDirectory")
+		}
+		if root == "" || path.Dir(socket) != root || path.Clean(socket) != socket || len(socket) > 107 || !regexp.MustCompile(`^/[a-zA-Z0-9_./-]+\.sock$`).MatchString(socket) || c.Int("port") != 0 || c.Bool("releasePort") {
+			return errors.New("Socket 必须位于本站根目录并使用 .sock 文件名")
+		}
+	} else if c.Int("port") < 1024 || c.Int("port") > 65535 {
 		return errors.New("应用端口须为 1024–65535")
 	}
 	exe := c.String("executable")

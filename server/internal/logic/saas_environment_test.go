@@ -7,6 +7,7 @@ import (
 	"opsview/internal/model"
 	"opsview/internal/saasintegration"
 	"testing"
+	"time"
 )
 
 func TestSaaSEnvironmentQueueCheckpointAndAuthorization(t *testing.T) {
@@ -108,5 +109,57 @@ func TestSaaSEnvironmentWebInstallMethods(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSaaSEnvironmentRetryVerificationAfterRecovery(t *testing.T) {
+	status := saasintegration.EnvironmentStatus{
+		Allowed: true, Ready: true, WebServer: "nginx",
+		HasEmail: true, TermsAccepted: true,
+		Receipt: &saasintegration.EnvironmentReceipt{State: "failed"},
+	}
+	if !validEnvironmentInput(status, saasintegration.EnvironmentInput{}) {
+		t.Fatal("ready environment could not retry a failed verification")
+	}
+	for _, in := range []saasintegration.EnvironmentInput{
+		{WebServer: "caddy"},
+		{Email: "other@example.com"},
+		{AcceptTerms: true},
+	} {
+		if validEnvironmentInput(status, in) {
+			t.Fatalf("verification accepted a settings change: %+v", in)
+		}
+	}
+	status.Receipt.State = "succeeded"
+	if validEnvironmentInput(status, saasintegration.EnvironmentInput{}) {
+		t.Fatal("already verified environment accepted another request")
+	}
+	status.Receipt.State, status.Allowed = "failed", false
+	if validEnvironmentInput(status, saasintegration.EnvironmentInput{}) {
+		t.Fatal("verification accepted a revoked configuration grant")
+	}
+}
+
+func TestSaaSEnvironmentDefersVerificationWhileExecutorBusy(t *testing.T) {
+	job := environmentJob{EnvironmentReceipt: saasintegration.EnvironmentReceipt{State: "running", Phase: "verify"}}
+	now := time.Now()
+	status := saasintegration.EnvironmentStatus{
+		Allowed: true, WebServer: "nginx", HasEmail: true, TermsAccepted: true,
+		Checks: []saasintegration.EnvironmentCheck{{Item: "web", State: "pending", Code: environmentProbeBusy}},
+	}
+	if validEnvironmentInput(status, saasintegration.EnvironmentInput{}) {
+		t.Fatal("busy node accepted a new configuration request")
+	}
+	for _, elapsed := range []time.Duration{0, 4 * time.Second, 89 * time.Second} {
+		if waiting, failure := job.waitForIdleProbes(status, now.Add(elapsed)); !waiting || failure != "" {
+			t.Fatalf("after %s: waiting=%v, failure=%q", elapsed, waiting, failure)
+		}
+	}
+	if waiting, failure := job.waitForIdleProbes(status, now.Add(90*time.Second)); !waiting || failure != "ENVIRONMENT_PROBE_BUSY_TIMEOUT" {
+		t.Fatalf("contention deadline: waiting=%v, failure=%q", waiting, failure)
+	}
+	status.Checks[0] = saasintegration.EnvironmentCheck{Item: "web", State: "ready"}
+	if waiting, failure := job.waitForIdleProbes(status, now.Add(91*time.Second)); waiting || failure != "" || job.ProbeBusySince != nil || job.Phase != "verify" {
+		t.Fatalf("recovered probe did not preserve the original phase: %+v", job)
 	}
 }

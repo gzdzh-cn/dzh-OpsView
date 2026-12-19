@@ -331,13 +331,21 @@ func (e *Engine) saasRunSecondaryChange(ctx context.Context, op model.Operation,
 		return nil, err
 	}
 	probe := func(ctx context.Context, useAfter bool) error {
-		if _, err := e.saasVerifyManagedLive(ctx, ref, active, addresses); err != nil {
+		web, stop := context.WithTimeout(ctx, saasSecondaryHTTPSBudget)
+		defer stop()
+		phase := "original"
+		if useAfter {
+			phase = "candidate"
+		}
+		if _, err := e.saasVerifyManagedLive(web, ref, active, addresses); err != nil {
+			log("SaaS secondary " + phase + " primary ingress verification failed")
 			return err
 		}
 		target, removed := plan.Before, spec.Domain
 		if useAfter {
 			if spec.Domain != "" {
-				if _, err := api.VerifyIngressDNS(ctx, net.DefaultResolver, spec.Domain, addresses); err != nil {
+				if _, err := api.VerifyIngressDNS(web, net.DefaultResolver, spec.Domain, addresses); err != nil {
+					log("SaaS secondary candidate DNS verification failed")
 					return api.ErrDomainDNS
 				}
 			}
@@ -347,14 +355,20 @@ func (e *Engine) saasRunSecondaryChange(ctx context.Context, op model.Operation,
 		if useAfter {
 			historical = ""
 		}
-		if err := e.saasProbeSecondaryPolicyWithPrevious(ctx, managed, target, active.Version, addresses, "enabled", spec.Previous, historical); err != nil {
+		if err := e.saasProbeSecondaryPolicyWithPrevious(web, managed, target, active.Version, addresses, "enabled", spec.Previous, historical); err != nil {
+			log("SaaS secondary " + phase + " alias ingress verification failed")
 			return err
 		}
+		stop()
 		if removed != "" && spec.Previous != spec.Domain {
-			if instance.Config.String("software") == "caddy" {
-				return e.saasDrainReclaimWeb(ctx, instance, []string{removed})
+			marker := removed
+			if instance.Config.String("software") != "caddy" {
+				marker = "server_name " + removed + ";"
 			}
-			return e.saasDrainReclaimWeb(ctx, instance, []string{"server_name " + removed + ";"})
+			if err := e.saasDrainReclaimWebWithin(ctx, instance, []string{marker}, saasSecondaryDrainBudget); err != nil {
+				log("SaaS secondary " + phase + " retired ingress drain verification failed")
+				return err
+			}
 		}
 		return nil
 	}

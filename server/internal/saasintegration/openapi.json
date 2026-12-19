@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "OpsView SaaS integration",
-    "version": "1.58.0",
+    "version": "1.61.0",
     "description": "Node inventory, disabled site preparation, scoped resumable intake, managed candidate verification, and opt-in managed HTTPS activation and rollback. Enabled capabilities are reported per machine identity. The loopback fixture is separate. Installed sites can be enabled, disabled or put in maintenance through an independently versioned, opt-in policy workflow. Opt-in online HTTP-01 renewal and certificate import preserve the installed release. Versioned primary-domain changes use only the current published content and require live HTTPS verification. Scoped database endpoints provide verified connection health and versioned note updates. Opt-in source handoff seals portable SQLite state of an already recycled site for one destination; it does not retire the source. Opt-in destination staging admits the signed private snapshot into a durable hold; only the original first activation can consume it. A separately authorized source retirement records the exact destination activation and removes only the sealed source ingress; a fresh observation is required to verify retirement. Target handoff installation requires an explicit keep_disabled request and confirms that neither desktop nor mobile visitors can access the restored site before a separate enable request. Optional v2 cross-node restore transfers a separately authorized dedicated MySQL database and SQLite companion with one destination-bound signature. Source and target require independent configuration and grants."
   },
   "servers": [
@@ -16,6 +16,2318 @@
     }
   ],
   "paths": {
+    "/metrics/system": {
+      "post": {
+        "operationId": "metricsSystem",
+        "summary": "metrics.read · 只读运行指标",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已授权的机器或项目指标"
+          },
+          "403": {
+            "description": "缺少只读授权或项目归属不匹配"
+          }
+        }
+      }
+    },
+    "/metrics/capabilities": {
+      "post": {
+        "operationId": "metricsCapabilities",
+        "summary": "metrics.read · 只读运行指标",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已授权的机器或项目指标"
+          },
+          "403": {
+            "description": "缺少只读授权或项目归属不匹配"
+          }
+        }
+      }
+    },
+    "/metrics/projects": {
+      "post": {
+        "operationId": "metricsProjects",
+        "summary": "metrics.read · 只读运行指标",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已授权的机器或项目指标"
+          },
+          "403": {
+            "description": "缺少只读授权或项目归属不匹配"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "Code",
+                    "Site",
+                    "Request"
+                  ],
+                  "properties": {
+                    "Code": {
+                      "type": "string"
+                    },
+                    "Site": {
+                      "type": "string"
+                    },
+                    "Request": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metrics/sites": {
+      "post": {
+        "operationId": "metricsSites",
+        "summary": "metrics.read · 只读运行指标",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已授权的机器或项目指标"
+          },
+          "403": {
+            "description": "缺少只读授权或项目归属不匹配"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "Code",
+                    "Site",
+                    "Request"
+                  ],
+                  "properties": {
+                    "Code": {
+                      "type": "string"
+                    },
+                    "Site": {
+                      "type": "string"
+                    },
+                    "Request": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/capabilities": {
+      "post": {
+        "operationId": "projectCapabilities",
+        "summary": "capabilities · site.read",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "查询目标 Linux 架构、CPU、内存、可用磁盘、外部 HTTPS 端口和项目协议版本。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "node",
+                    "os",
+                    "arch",
+                    "cpus",
+                    "protocol",
+                    "project_api",
+                    "public_https_port",
+                    "memory_bytes",
+                    "disk_free_bytes"
+                  ],
+                  "properties": {
+                    "node": {
+                      "type": "string"
+                    },
+                    "os": {
+                      "type": "string"
+                    },
+                    "arch": {
+                      "type": "string"
+                    },
+                    "cpus": {
+                      "type": "integer"
+                    },
+                    "protocol": {
+                      "type": "integer"
+                    },
+                    "project_api": {
+                      "type": "integer"
+                    },
+                    "public_https_port": {
+                      "type": "integer"
+                    },
+                    "memory_bytes": {
+                      "type": "integer"
+                    },
+                    "disk_free_bytes": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "查询目标 Linux 架构、CPU、内存、可用磁盘、外部 HTTPS 端口和项目协议版本。"
+      }
+    },
+    "/projects/reserve": {
+      "post": {
+        "operationId": "projectReserve",
+        "summary": "reserve · site.provision",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "在程序上传前按安装请求编号预留项目声明。重复提交须匹配原归属、域名和声明。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "node",
+                    "site_id",
+                    "request",
+                    "definition"
+                  ],
+                  "properties": {
+                    "node": {
+                      "type": "string"
+                    },
+                    "site_id": {
+                      "type": "string"
+                    },
+                    "request": {
+                      "type": "string"
+                    },
+                    "definition": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "在程序上传前按安装请求编号预留项目声明。重复提交须匹配原归属、域名和声明。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "domain": {
+                    "type": "string"
+                  },
+                  "application": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "profile": {
+                        "type": "string",
+                        "enum": ["", "service"],
+                        "description": "省略或空值使用兼容控制协议。service 为独立 ELF 服务，必须提供 healthy，禁止设置控制 Socket。"
+                      },
+                      "program": {
+                        "type": "string"
+                      },
+                      "visitor": {
+                        "type": "string"
+                      },
+                      "control": {
+                        "type": "string"
+                      },
+                      "index": {
+                        "type": "string"
+                      },
+                      "payload": {
+                        "type": "string"
+                      },
+                      "healthy": {
+                        "type": "string"
+                      },
+                      "suspended": {
+                        "type": "string"
+                      },
+                      "arguments": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "probe": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "private": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "writable": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "config": {
+                        "type": "object",
+                        "description": "JSON 配置模板，最多 4096 字节"
+                      }
+                    },
+                    "required": [
+                      "program",
+                      "visitor",
+                      "index",
+                      "payload",
+                      "config"
+                    ],
+                    "oneOf": [
+                      {"required": ["profile", "healthy"], "properties": {"profile": {"enum": ["service"]}, "healthy": {"minLength": 1}, "control": {"maxLength": 0}}},
+                      {"required": ["control"], "properties": {"profile": {"enum": [""]}, "control": {"minLength": 1}}}
+                    ]
+                  }
+                },
+                "required": [
+                  "domain",
+                  "application"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/reserve-restore": {
+      "post": {
+        "operationId": "projectReserveRestore",
+        "summary": "reserve-restore · site.restore",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "在恢复前按恢复任务号预留同版本的目标架构部署声明。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "node",
+                    "site_id",
+                    "request",
+                    "definition"
+                  ],
+                  "properties": {
+                    "node": {
+                      "type": "string"
+                    },
+                    "site_id": {
+                      "type": "string"
+                    },
+                    "request": {
+                      "type": "string"
+                    },
+                    "definition": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "在恢复前按恢复任务号预留同版本的目标架构部署声明。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "domain": {
+                    "type": "string"
+                  },
+                  "application": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "profile": {
+                        "type": "string",
+                        "enum": ["", "service"],
+                        "description": "省略或空值使用兼容控制协议。service 为独立 ELF 服务，必须提供 healthy，禁止设置控制 Socket。"
+                      },
+                      "program": {
+                        "type": "string"
+                      },
+                      "visitor": {
+                        "type": "string"
+                      },
+                      "control": {
+                        "type": "string"
+                      },
+                      "index": {
+                        "type": "string"
+                      },
+                      "payload": {
+                        "type": "string"
+                      },
+                      "healthy": {
+                        "type": "string"
+                      },
+                      "suspended": {
+                        "type": "string"
+                      },
+                      "arguments": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "probe": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "private": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "writable": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "config": {
+                        "type": "object",
+                        "description": "JSON 配置模板，最多 4096 字节"
+                      }
+                    },
+                    "required": [
+                      "program",
+                      "visitor",
+                      "index",
+                      "payload",
+                      "config"
+                    ],
+                    "oneOf": [
+                      {"required": ["profile", "healthy"], "properties": {"profile": {"enum": ["service"]}, "healthy": {"minLength": 1}, "control": {"maxLength": 0}}},
+                      {"required": ["control"], "properties": {"profile": {"enum": [""]}, "control": {"minLength": 1}}}
+                    ]
+                  }
+                },
+                "required": [
+                  "domain",
+                  "application"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/directories": {
+      "post": {
+        "operationId": "projectDirectories",
+        "summary": "directories · site.read",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "统计已登记项目相对目录内普通文件的逻辑字节数与文件数量。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "site_id",
+                    "request",
+                    "path",
+                    "size",
+                    "files"
+                  ],
+                  "properties": {
+                    "site_id": {
+                      "type": "string"
+                    },
+                    "request": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "size": {
+                      "type": "integer"
+                    },
+                    "files": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "统计已登记项目相对目录内普通文件的逻辑字节数与文件数量。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "description": "项目内相对目录，根目录用 ."
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/task": {
+      "post": {
+        "operationId": "projectTask",
+        "summary": "task · site.read",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "使用原安装或恢复编号查询最近记录的阶段与制品、声明的 SHA-256。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "node",
+                    "site_id",
+                    "request",
+                    "stage",
+                    "digest",
+                    "definition"
+                  ],
+                  "properties": {
+                    "node": {
+                      "type": "string"
+                    },
+                    "site_id": {
+                      "type": "string"
+                    },
+                    "request": {
+                      "type": "string"
+                    },
+                    "stage": {
+                      "type": "string",
+                      "enum": [
+                        "reserved",
+                        "directory",
+                        "program",
+                        "files",
+                        "service",
+                        "ready",
+                        "removing",
+                        "removed"
+                      ]
+                    },
+                    "digest": {
+                      "type": "string"
+                    },
+                    "definition": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "使用原安装或恢复编号查询最近记录的阶段与制品、声明的 SHA-256。"
+      }
+    },
+    "/projects/platform": {
+      "post": {
+        "operationId": "projectPlatform",
+        "summary": "platform · site.read",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回本站回执。backup 返回 tar 和 SaaS-Archive-SHA256，download 返回文件及 OpsView-SHA256。"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "机器身份通过双向 TLS、来源及域名授权。安装和恢复使用安装任务号，备份与删除使用回收任务号，其他操作使用当前安装号。"
+      }
+    },
+    "/projects/inspect": {
+      "post": {
+        "operationId": "projectInspect",
+        "summary": "inspect · site.read",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回本站回执。backup 返回 tar 和 SaaS-Archive-SHA256，download 返回文件及 OpsView-SHA256。"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "机器身份通过双向 TLS、来源及域名授权。安装和恢复使用安装任务号，备份与删除使用回收任务号，其他操作使用当前安装号。"
+      }
+    },
+    "/projects/files": {
+      "post": {
+        "operationId": "projectFiles",
+        "summary": "项目资源文件操作 · site.edit",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "完成回执",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "site_id": {
+                      "type": "string"
+                    },
+                    "installation": {
+                      "type": "string"
+                    },
+                    "task": {
+                      "type": "string"
+                    },
+                    "action": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "sha256": {
+                      "type": "string"
+                    },
+                    "request_digest": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "使用当前安装号和独立的 task。相同请求重放返回原回执，不同请求复用 task 返回 409。路径限于项目声明的 writable 顶级目录，旧版项目限 uploads/。mkdir 创建目录，upload 上传文件，extract 将普通文件 tar 解压到新目录。move 移动文件，delete 删除文件或空目录。文件属主由受管项目决定，文件 0600，目录 0700。新建及移动均要求目标不存在。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "action",
+                  "task",
+                  "path"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "mkdir",
+                      "upload",
+                      "extract",
+                      "move",
+                      "delete"
+                    ]
+                  },
+                  "task": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{32}$"
+                  },
+                  "path": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*/.+"
+                  },
+                  "target": {
+                    "type": "string",
+                    "description": "move 的目标相对路径"
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "description": "上传、解压提供原始字节的摘要。移动或删除文件提供现有文件摘要。目录操作省略。",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "data": {
+                    "type": "string",
+                    "contentEncoding": "base64",
+                    "description": "upload 或 extract 的原始数据，最多 16 MiB。tar 最多 2048 个普通文件。"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/checksum": {
+      "post": {
+        "operationId": "projectChecksum",
+        "summary": "checksum · site.read",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回本站回执。backup 返回 tar 和 SaaS-Archive-SHA256，download 返回文件及 OpsView-SHA256。"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "机器身份通过双向 TLS、来源及域名授权。安装和恢复使用安装任务号，备份与删除使用回收任务号，其他操作使用当前安装号。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "path"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/download": {
+      "post": {
+        "operationId": "projectDownload",
+        "summary": "download · site.recycle",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回本站回执。backup 返回 tar 和 SaaS-Archive-SHA256，download 返回文件及 OpsView-SHA256。"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "机器身份通过双向 TLS、来源及域名授权。安装和恢复使用安装任务号，备份与删除使用回收任务号，其他操作使用当前安装号。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "path"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/logs": {
+      "post": {
+        "operationId": "projectLogs",
+        "summary": "logs · site.diagnostics.read",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回本站回执。backup 返回 tar 和 SaaS-Archive-SHA256，download 返回文件及 OpsView-SHA256。"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "机器身份通过双向 TLS、来源及域名授权。安装和恢复使用安装任务号，备份与删除使用回收任务号，其他操作使用当前安装号。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "process",
+                      "access",
+                      "error"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/install": {
+      "post": {
+        "operationId": "projectInstall",
+        "summary": "install · site.provision",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回本站回执。backup 返回 tar 和 SaaS-Archive-SHA256，download 返回文件及 OpsView-SHA256。"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "机器身份通过双向 TLS、来源及域名授权。安装和恢复使用安装任务号，备份与删除使用回收任务号，其他操作使用当前安装号。",
+        "requestBody": {
+          "required": true,
+          "description": "Content-Type 参数 arch、size、digest 指定 Linux 架构、ELF 字节数和 SHA-256。project_api 2 的调用方同时传入预留回执中的 definition。先传 ELF，随后传 首项为声明的 index 文件的 tar 归档。",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/preflight": {
+      "post": {
+        "operationId": "projectPreflight",
+        "summary": "preflight · site.provision",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回本站回执。backup 返回 tar 和 SaaS-Archive-SHA256，download 返回文件及 OpsView-SHA256。"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "机器身份通过双向 TLS、来源及域名授权。安装和恢复使用安装任务号，备份与删除使用回收任务号，其他操作使用当前安装号。 Content-Type 附带 digest 参数。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "site_id",
+                  "site_code",
+                  "tenant_id",
+                  "tenant_code",
+                  "theme",
+                  "host"
+                ],
+                "properties": {
+                  "site_id": {
+                    "type": "string"
+                  },
+                  "site_code": {
+                    "type": "string"
+                  },
+                  "tenant_id": {
+                    "type": "string"
+                  },
+                  "tenant_code": {
+                    "type": "string"
+                  },
+                  "theme": {
+                    "type": "string"
+                  },
+                  "host": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/upgrade": {
+      "post": {
+        "operationId": "projectUpgrade",
+        "summary": "upgrade · site.provision",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回本站回执。backup 返回 tar 和 SaaS-Archive-SHA256，download 返回文件及 OpsView-SHA256。"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "机器身份通过双向 TLS、来源及域名授权。安装和恢复使用安装任务号，备份与删除使用回收任务号，其他操作使用当前安装号。",
+        "requestBody": {
+          "required": true,
+          "description": "Content-Type 参数 arch、size、digest 指定 Linux 架构、ELF 字节数和 SHA-256。project_api 2 的调用方同时传入预留回执中的 definition。先传 ELF，随后传 含 from、to 摘要的 JSON。",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/backup": {
+      "post": {
+        "operationId": "projectBackup",
+        "summary": "backup · site.recycle",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回本站回执。backup 返回 tar 和 SaaS-Archive-SHA256，download 返回文件及 OpsView-SHA256。"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "机器身份通过双向 TLS、来源及域名授权。安装和恢复使用安装任务号，备份与删除使用回收任务号，其他操作使用当前安装号。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "installation",
+                  "task"
+                ],
+                "properties": {
+                  "installation": {
+                    "type": "string"
+                  },
+                  "task": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/remove": {
+      "post": {
+        "operationId": "projectRemove",
+        "summary": "remove · site.recycle",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回本站回执。backup 返回 tar 和 SaaS-Archive-SHA256，download 返回文件及 OpsView-SHA256。"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "机器身份通过双向 TLS、来源及域名授权。安装和恢复使用安装任务号，备份与删除使用回收任务号，其他操作使用当前安装号。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "installation",
+                  "task"
+                ],
+                "properties": {
+                  "installation": {
+                    "type": "string"
+                  },
+                  "task": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/restore": {
+      "post": {
+        "operationId": "projectRestore",
+        "summary": "restore · site.restore",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回本站回执。backup 返回 tar 和 SaaS-Archive-SHA256，download 返回文件及 OpsView-SHA256。"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "机器身份通过双向 TLS、来源及域名授权。安装和恢复使用安装任务号，备份与删除使用回收任务号，其他操作使用当前安装号。",
+        "requestBody": {
+          "required": true,
+          "description": "Content-Type 参数 arch、size、digest 指定 Linux 架构、ELF 字节数和 SHA-256。project_api 2 的调用方同时传入预留回执中的 definition。先传 ELF，随后传 首项为声明的 index 文件的 tar 归档。",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/start": {
+      "post": {
+        "operationId": "projectStart",
+        "summary": "start · site.policy.write",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回本站回执。backup 返回 tar 和 SaaS-Archive-SHA256，download 返回文件及 OpsView-SHA256。"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "机器身份通过双向 TLS、来源及域名授权。安装和恢复使用安装任务号，备份与删除使用回收任务号，其他操作使用当前安装号。"
+      }
+    },
+    "/projects/stop": {
+      "post": {
+        "operationId": "projectStop",
+        "summary": "stop · site.policy.write",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回本站回执。backup 返回 tar 和 SaaS-Archive-SHA256，download 返回文件及 OpsView-SHA256。"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "机器身份通过双向 TLS、来源及域名授权。安装和恢复使用安装任务号，备份与删除使用回收任务号，其他操作使用当前安装号。"
+      }
+    },
+    "/projects/restart": {
+      "post": {
+        "operationId": "projectRestart",
+        "summary": "restart · site.policy.write",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回本站回执。backup 返回 tar 和 SaaS-Archive-SHA256，download 返回文件及 OpsView-SHA256。"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "机器身份通过双向 TLS、来源及域名授权。安装和恢复使用安装任务号，备份与删除使用回收任务号，其他操作使用当前安装号。"
+      }
+    },
+    "/projects/certificate": {
+      "post": {
+        "operationId": "projectCertificate",
+        "summary": "certificate · site.certificate.renew",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回本站回执。backup 返回 tar 和 SaaS-Archive-SHA256，download 返回文件及 OpsView-SHA256。"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "机器身份通过双向 TLS、来源及域名授权。安装和恢复使用安装任务号，备份与删除使用回收任务号，其他操作使用当前安装号。"
+      }
+    },
+    "/projects/control": {
+      "post": {
+        "operationId": "projectControl",
+        "summary": "control · 按 OpsView-Operation 逐项校验",
+        "parameters": [
+          {
+            "name": "SaaS-Node-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "X-Site-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Request-ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "SaaS-Site-Code",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z2-9]{6,20}$"
+            },
+            "in": "header"
+          },
+          {
+            "name": "OpsView-Operation",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "status",
+                "history",
+                "disable",
+                "clear",
+                "sync",
+                "preview",
+                "ack",
+                "prepare",
+                "commit",
+                "rollback"
+              ]
+            },
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "返回本站回执。backup 返回 tar 和 SaaS-Archive-SHA256，download 返回文件及 OpsView-SHA256。"
+          },
+          "400": {
+            "description": "参数无效"
+          },
+          "403": {
+            "description": "机器证书、来源、绑定或操作授权不匹配"
+          },
+          "409": {
+            "description": "项目归属、摘要、版本、入口或运行状态不匹配，按原请求核对"
+          },
+          "503": {
+            "description": "执行器不可用"
+          }
+        },
+        "description": "机器身份通过双向 TLS、来源及域名授权。安装和恢复使用安装任务号，备份与删除使用回收任务号，其他操作使用当前安装号。",
+        "x-operation-scopes": {
+          "status": "site.read",
+          "history": "site.read",
+          "disable": "site.policy.write",
+          "clear": "site.policy.write",
+          "sync": "release.write",
+          "preview": "release.write",
+          "ack": "release.write",
+          "prepare": "release.write",
+          "commit": "release.activate",
+          "rollback": "release.activate"
+        },
+        "requestBody": {
+          "required": false,
+          "description": "控制请求原样转发到已登记的私有 Socket。",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      }
+    },
     "/endpoint-check": {
       "get": {
         "operationId": "verifySaaSEndpoint",
@@ -13358,6 +15670,9 @@
           },
           "can_continue": {
             "type": "boolean"
+          },
+          "fault": {
+            "$ref": "#/components/schemas/TaskFault"
           }
         }
       },
@@ -13661,6 +15976,9 @@
           "can_reconcile": {
             "type": "boolean",
             "description": "A verify-only attempt is allowed for a claimed preparation without a dedicated database; not a promise that the resources can be reconciled."
+          },
+          "fault": {
+            "$ref": "#/components/schemas/TaskFault"
           }
         }
       },
@@ -13870,6 +16188,9 @@
           "mysql_content_sha256": {
             "$ref": "#/components/schemas/SHA256",
             "description": "Verified restored MySQL content for the v2 target handoff, while its independently read access policy still matches the installed disabled revision."
+          },
+          "fault": {
+            "$ref": "#/components/schemas/TaskFault"
           }
         }
       },
@@ -14023,6 +16344,9 @@
           "can_cancel": {
             "type": "boolean",
             "description": "The original task is queued and has never been claimed. It may be claimed before a cancel request is received."
+          },
+          "fault": {
+            "$ref": "#/components/schemas/TaskFault"
           }
         }
       },
@@ -14370,6 +16694,9 @@
           },
           "certificate_sha256": {
             "$ref": "#/components/schemas/SHA256"
+          },
+          "fault": {
+            "$ref": "#/components/schemas/TaskFault"
           }
         }
       },
@@ -14487,6 +16814,9 @@
           },
           "certificate_sha256": {
             "$ref": "#/components/schemas/SHA256"
+          },
+          "fault": {
+            "$ref": "#/components/schemas/TaskFault"
           }
         }
       },
@@ -18742,6 +21072,9 @@
           },
           "can_continue": {
             "type": "boolean"
+          },
+          "fault": {
+            "$ref": "#/components/schemas/TaskFault"
           }
         }
       },
@@ -19377,6 +21710,42 @@
           }
         },
         "additionalProperties": false
+      },
+      "TaskFault": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Optional structured failure of the bound task. The ID is stable for repeated reads of that attempt.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "provision",
+              "certificate",
+              "certificate_renewal",
+              "domain_binding",
+              "domain_alias",
+              "activate"
+            ]
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{1,63}$"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "stage",
+          "code",
+          "occurred_at"
+        ]
       }
     }
   }

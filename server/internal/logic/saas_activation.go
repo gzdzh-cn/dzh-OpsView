@@ -186,7 +186,7 @@ func (a *App) runSaaSActivation(ctx context.Context, task model.Task, op model.O
 	if digest := result.String("mysql_content_sha256"); digest != "" {
 		proof = append(proof, digest)
 	}
-	if err := a.Store.CompleteSaaSActivation(ctx, key, current.ID, task.ID, result.String("manifest_sha256"), result.String("configHash"), authorized, proof...); err != nil {
+	if err := a.Store.CompleteSaaSSiteProject(ctx, key, current.ID, task.ID, result.String("manifest_sha256"), result.String("configHash"), result.String("siteProjectRoot"), authorized, proof...); err != nil {
 		finish("interrupted", "实际入口待补写平台回执，请核对原请求")
 		return
 	}

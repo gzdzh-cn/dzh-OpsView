@@ -33,6 +33,8 @@ type Runtime struct {
 	hosts              map[string]bool
 	forms              *Forms
 	platform           *platformPublic
+	livePage           func(http.ResponseWriter, *http.Request, string) bool
+	offlineSearch      bool
 	counters           *Counters
 	search             *Search
 	static             http.Handler
@@ -86,6 +88,13 @@ func (s *Runtime) Serve(w http.ResponseWriter, r *http.Request, clientIP string)
 		http.NotFound(w, r)
 		return
 	}
+	// Keep private site files out of both the live renderer and the static handler.
+	route := r.URL.Path
+	if strings.Contains(route, "/.") || route == "/cms" || strings.HasPrefix(route, "/cms/") ||
+		route == "/runtime" || strings.HasPrefix(route, "/runtime/") {
+		http.NotFound(w, r)
+		return
+	}
 	isRead := r.Method == http.MethodGet || r.Method == http.MethodHead
 	isForm := strings.HasPrefix(r.URL.Path, "/__site/forms/")
 	isCounter := counterRoute(r.URL)
@@ -121,9 +130,12 @@ func (s *Runtime) Serve(w http.ResponseWriter, r *http.Request, clientIP string)
 		s.statusPage(w, r, "网站暂时关闭", text, 200)
 		return
 	}
+	if isRead && !isForm && !isCounter && s.livePage != nil && s.livePage(w, r, clientIP) {
+		return
+	}
 	if isRead && s.search != nil {
 		device := requestDevice(r)
-		if s.platform != nil {
+		if s.platform != nil && !s.offlineSearch {
 			if catalog, _ := s.search.lookup(r.URL); catalog != nil {
 				s.platform.serve(w, r, clientIP)
 				return

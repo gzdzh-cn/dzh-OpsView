@@ -441,6 +441,36 @@ func (s *Store) enqueueTxWithHolds(tx *sql.Tx, op model.Operation, restoreSite, 
 }
 
 func (s *Store) enqueueTxWithDomainPreparation(tx *sql.Tx, op model.Operation, restoreSite, restoreDatabase, lifecycleRestore, targetHandoff, domainResource string) (model.Task, error) {
+	return s.enqueueTxWithSiteDeletion(tx, op, restoreSite, restoreDatabase, lifecycleRestore, targetHandoff, domainResource, nil)
+}
+
+func (s *Store) EnqueueSiteDeletion(ctx context.Context, op model.Operation, retired map[string]string, allowlist string) (model.Task, error) {
+	if op.Name != "sites.delete" {
+		return model.Task{}, errors.New("无效的网站删除任务")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return model.Task{}, err
+	}
+	defer tx.Rollback()
+	for siteID, recycleTask := range retired {
+		site, err := s.activationResource(ctx, tx, siteID)
+		if err != nil {
+			return model.Task{}, err
+		}
+		baseline, err := retiredSiteRecycleForDelete(ctx, tx, site, allowlist)
+		if err != nil || baseline.row.Task != recycleTask {
+			return model.Task{}, errors.Join(saasintegration.ErrActivationConflict, err)
+		}
+	}
+	task, err := s.enqueueTxWithSiteDeletion(tx, op, "", "", "", "", "", retired)
+	if err != nil {
+		return task, err
+	}
+	return task, tx.Commit()
+}
+
+func (s *Store) enqueueTxWithSiteDeletion(tx *sql.Tx, op model.Operation, restoreSite, restoreDatabase, lifecycleRestore, targetHandoff, domainResource string, retired map[string]string) (model.Task, error) {
 	if (op.Name == saasintegration.TargetHandoffDomainCertificateOperation || op.Name == saasintegration.TargetHandoffDomainIngressOperation ||
 		op.Name == saasintegration.TargetHandoffDomainRuntimeInstall) != (domainResource != "") ||
 		domainResource != "" && (op.Resource.ID != domainResource || op.Resource.Kind != "site") {
@@ -514,7 +544,11 @@ func (s *Store) enqueueTxWithDomainPreparation(tx *sql.Tx, op model.Operation, r
 		if err := fenceSaaSSiteEdit(context.Background(), tx, key, ""); err != nil {
 			return t, err
 		}
-		if err := fenceSaaSSiteLifecycleWithTarget(context.Background(), tx, key, lifecycleRestore, targetHandoff); err != nil {
+		lifecycleResource := lifecycleRestore
+		if retired[key] != "" {
+			lifecycleResource = key
+		}
+		if err := fenceSaaSSiteLifecycleWithTarget(context.Background(), tx, key, lifecycleResource, targetHandoff); err != nil {
 			return t, err
 		}
 		allowedDomainPreparation := domainResource != "" && (key == domainResource || key == op.Resource.Config.String("databaseId"))

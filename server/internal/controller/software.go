@@ -56,6 +56,29 @@ func (c *Controller) softwareRead(w http.ResponseWriter, r *http.Request) {
 		fail(w, 422, err.Error())
 		return
 	}
+	// Independent SaaS projects are registered by the panel after the
+	// executor verifies HTTPS. They have no ordinary executor site record.
+	if operation == "inspect" && resource.Config.String("software") == "nginx" {
+		sites, err := c.App.Store.Resources("site")
+		if err != nil {
+			fail(w, 500, "无法读取关联网站")
+			return
+		}
+		for _, site := range sites {
+			if site.Config.String("saasReplica") == "" || site.Config.String("instanceId") != resource.ID {
+				continue
+			}
+			entry := model.Config{"id": site.ID, "name": site.Name, "kind": site.Kind}
+			switch list := data["associated"].(type) {
+			case []any:
+				data["associated"] = append(list, entry)
+			case []model.Config:
+				data["associated"] = append(list, entry)
+			case nil:
+				data["associated"] = []model.Config{entry}
+			}
+		}
+	}
 	send(w, 200, data)
 }
 

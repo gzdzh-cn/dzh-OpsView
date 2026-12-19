@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { copyOrSelect } from '../lib/clipboard'
 import { confirmAction } from '../lib/confirm'
 import { computed, ref, watch } from 'vue'
 import { errorText, type Config } from '../lib/api'
@@ -9,6 +10,8 @@ const props = defineProps<{
   port: number
   busy: boolean
   child?: boolean
+  managed?: boolean
+  sslLabel?: string
   directories: string[]
   apply: () => Promise<boolean>
 }>()
@@ -44,10 +47,31 @@ const rows = computed(() =>
         .filter(Boolean)
         .map((value, index) => ({ ...parse(value), value, key: value, primary: index === 0 })),
 )
+function secureBinding(row: Config) {
+  return !!props.committed.tls && (row.port === props.port || row.port === (props.committed.httpsPort || 443))
+}
+function publicPort(row: Config) {
+  return secureBinding(row) ? Number(props.committed.publicHTTPSPort || props.committed.httpsPort || 443) : Number(row.port)
+}
+function registeredHost(row: Config) {
+  const host = String(row.host || '').replace(/^\[(.+)\]$/, '$1')
+  if (!host.startsWith('*.')) return host
+  const suffix = host.slice(1).toLowerCase()
+  const match = rows.value.find((candidate: Config) => {
+    const name = String(candidate.host).toLowerCase()
+    return candidate.port === row.port && name.endsWith(suffix) && /^[a-z0-9-]+$/.test(name.slice(0, -suffix.length))
+  })
+  return String(match?.host || '')
+}
 function link(row: Config) {
-  const host = String(row.host).replace(/^\*\./, '')
-  const secure = !!props.committed.tls && row.port === props.port
-  return `${secure ? 'https' : 'http'}://${host.includes(':') ? '[' + host + ']' : host}${secure || row.port === 80 ? '' : ':' + row.port}/`
+  const host = registeredHost(row)
+  if (!host || /[\s*@/?#\\]/.test(host)) return ''
+  const secure = secureBinding(row)
+  const port = publicPort(row)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return ''
+  try {
+    return new URL(`${secure ? 'https' : 'http'}://${host.includes(':') ? '[' + host + ']' : host}:${port}/`).href
+  } catch { return '' }
 }
 async function add() {
   error.value = ''
@@ -100,6 +124,8 @@ async function remove(keys: string[]) {
 </script>
 <template>
   <div class="site-domain-manager">
+    <el-alert v-if="committed.disabled || committed.runtimeStatus === 'stopped'" title="站点已停用" type="info" :closable="false" />
+    <template v-if="!managed">
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <el-input
       v-model="input"
@@ -129,7 +155,20 @@ async function remove(keys: string[]) {
         }}
       </small>
     </div>
-    <el-table
+    </template>
+    <div v-if="managed" class="managed-domains">
+      <div v-for="row in rows" :key="row.key" class="managed-domain">
+        <div>
+          <a v-if="link(row)" :href="link(row)" target="_blank" rel="noopener noreferrer" :title="link(row)">{{ row.host }} ↗</a>
+          <span v-else>{{ row.host }}</span>
+          <el-tag v-if="row.primary" size="small" type="info">主域名</el-tag>
+        </div>
+        <span>端口 {{ publicPort(row) }}</span>
+        <span>SSL {{ sslLabel }}</span>
+        <el-button v-if="link(row)" link type="primary" @click="copyOrSelect(link(row))">复制地址</el-button>
+      </div>
+    </div>
+    <el-table v-else
       :data="rows"
       row-key="key"
       @selection-change="(items: Config[]) => (checked = items.map((r) => r.key))"
@@ -137,22 +176,12 @@ async function remove(keys: string[]) {
       <el-table-column type="selection" width="42" :selectable="(row: Config) => !row.primary" />
       <el-table-column label="域名" min-width="170" show-overflow-tooltip>
         <template #default="{ row }">
-          <a
-            :href="link(row)"
-            target="_blank"
-            rel="noopener noreferrer"
-            :title="
-              row.host.startsWith('*.')
-                ? '打开根域名；泛域名需要使用实际子域名访问'
-                : '在新标签页打开'
-            "
-          >
-            {{ row.host }}
-          </a>
+          <a v-if="link(row)" :href="link(row)" target="_blank" rel="noopener noreferrer" :title="link(row)">{{ row.host }} ↗</a>
+          <span v-else :title="'请使用实际绑定的子域名访问'">{{ row.host }}</span>
           <el-tag v-if="row.primary" size="small" type="info">主域名</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="端口" prop="port" width="78" />
+      <el-table-column label="端口" width="78"><template #default="{ row }">{{ publicPort(row) }}</template></el-table-column>
       <el-table-column
         v-if="child"
         label="目录"
@@ -160,15 +189,18 @@ async function remove(keys: string[]) {
         min-width="100"
         show-overflow-tooltip
       />
-      <el-table-column label="操作" width="94">
+      <el-table-column label="操作" width="150">
         <template #default="{ row }">
-          <span v-if="row.primary" class="form-help">主域名</span>
-          <el-button v-else link type="danger" :disabled="busy" @click="remove([row.key])">
+          <el-button v-if="link(row)" link type="primary" @click="copyOrSelect(link(row))">复制地址</el-button>
+          <template v-if="!row.primary">
+          <el-button link type="danger" :disabled="busy" @click="remove([row.key])">
             解除
           </el-button>
+          </template>
         </template>
       </el-table-column>
     </el-table>
+    <small v-if="managed" class="form-help">域名由 SaaS 平台统一管理。</small>
   </div>
 </template>
 <style scoped>
@@ -183,5 +215,19 @@ async function remove(keys: string[]) {
 }
 .site-domain-manager .el-tag {
   margin-left: 6px;
+}
+.managed-domain {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  overflow-wrap: anywhere;
+}
+.site-domain-manager a:hover { text-decoration: underline; }
+@media (max-width: 767px) {
+  .managed-domain { grid-template-columns: minmax(0, 1fr); gap: 4px; justify-items: start; }
+  .managed-domain a { display: inline-block; min-height: 44px; padding-block: 10px; }
 }
 </style>

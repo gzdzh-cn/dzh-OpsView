@@ -55,8 +55,8 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 		if !ok {
 			return nil, errors.New("执行器未信任此软件版本")
 		}
-		if runtime.GOARCH != "amd64" {
-			return nil, errors.New("首版安装配方仅支持 Linux amd64")
+		if !catalog.SupportsNative(entry, r.Config.String("installMethod"), hostSystem(), runtime.GOARCH) {
+			return nil, errors.New("此安装方式未适配当前处理器架构")
 		}
 		if err := checkOS(); err != nil {
 			return nil, err
@@ -66,6 +66,9 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 			// The install branch does not hold any site or database resource lock.
 			e.siteMu.Lock()
 			defer e.siteMu.Unlock()
+			if name := externalWebService(ctx); name != "" {
+				return nil, fmt.Errorf("系统已启用外部管理的 %s，请先完成入口迁移", name)
+			}
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -230,6 +233,12 @@ func (e *Engine) instance(ctx context.Context, op model.Operation, log func(stri
 		if r.Config.String("software") == "nodejs" {
 			log("运行时文件保留，以免影响已部署的应用")
 			return model.Config{}, e.forget(r.ID)
+		}
+		if r.Config.String("software") == "nginx" {
+			paths, err := filepath.Glob(filepath.Join(e.Root, "instances", r.ID, "conf/sites/saas-*.conf"))
+			if err != nil || len(paths) > 0 {
+				return nil, errors.New("此 Nginx 实例仍有 SaaS 网站入口，请先迁移或回收网站")
+			}
 		}
 		var dependents []string
 		for _, other := range e.states() {

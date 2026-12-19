@@ -51,6 +51,9 @@ func (s saasService) installWithAuthority(ctx context.Context, candidate *os.Roo
 	if err != nil {
 		return def, err
 	}
+	if layout.SiteRuntime != nil && !def.PlatformPublic {
+		return def, errors.New("site engine requires an authenticated platform site")
+	}
 	if _, err := saasruntime.NewRuntime(policy.Policy, nil, nil, nil, nil); err != nil {
 		return def, err
 	}
@@ -96,7 +99,7 @@ func (s saasService) installWithAuthority(ctx context.Context, candidate *os.Roo
 	if err != nil {
 		return def, err
 	}
-	if err := s.installVersion(ctx, workspace, candidate, layout, routes, dynamic); err != nil {
+	if err := s.installVersion(ctx, workspace, candidate, layout, routes, dynamic, siteID); err != nil {
 		return def, err
 	}
 	registration := saasruntime.LocalRegistration{Schema: 1, Site: siteID, Release: layout.Release, Manifest: s.Manifest, Routes: saasHash(routes), Definition: layout.Runtime.SHA256, PublicScheme: scheme, Authority: authority}
@@ -124,7 +127,7 @@ func (s saasService) installWithAuthority(ctx context.Context, candidate *os.Roo
 	return def, nil
 }
 
-func (s saasService) installVersion(ctx context.Context, workspace, candidate *os.Root, layout saasLayout, routes, dynamic []byte) error {
+func (s saasService) installVersion(ctx context.Context, workspace, candidate *os.Root, layout saasLayout, routes, dynamic []byte, siteID string) error {
 	dir := "versions/" + s.Manifest
 	if err := saasCheckManagedDir(workspace, dir, 0, s.GID, 0751); err == nil {
 		current, err := saasRead(workspace, dir+"/routes.json", 8<<20)
@@ -159,6 +162,11 @@ func (s saasService) installVersion(ctx context.Context, workspace, candidate *o
 			return err
 		}
 		copied[f.SHA256] = true
+	}
+	if layout.SiteRuntime != nil {
+		if err := s.installSiteEngine(ctx, workspace, candidate, dir, pending, siteID, layout.Release, *layout.SiteRuntime); err != nil {
+			return err
+		}
 	}
 	if err := saasRegisterManagedFile(workspace, pending+"/routes.json", routes, s.GID); err != nil {
 		return err

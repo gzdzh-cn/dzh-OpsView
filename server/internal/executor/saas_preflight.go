@@ -87,21 +87,24 @@ func (e *Engine) saasWebServerRuntime(ctx context.Context, ref model.Resource) (
 	if inst.Config.String("software") == "caddy" {
 		if err := e.webConfig(check, inst, func(string) {}, false); err != nil {
 			if check.Err() != nil {
-				return state("busy")
+				return nil, check.Err()
 			}
 			return state("configuration_invalid")
 		}
 		if err := probeCaddyRuntime(check, inst); err != nil {
-			if check.Err() != nil {
-				return state("busy")
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
 			}
 			return state("unavailable")
 		}
 		return state("ready")
 	}
 	blocker := e.saasNginxRuntimeBlocker(check, inst)
-	if check.Err() != nil {
-		return state("busy")
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if check.Err() != nil && blocker != "NGINX_HEALTH_UNAVAILABLE" {
+		return nil, check.Err()
 	}
 	switch blocker {
 	case "":

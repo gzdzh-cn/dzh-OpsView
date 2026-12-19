@@ -169,6 +169,9 @@ func (c *Controller) retrySite(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "站点不存在")
 		return
 	}
+	if c.denyProjectWrite(w, r, site) {
+		return
+	}
 	var candidate struct {
 		Name     string       `json:"name"`
 		Config   model.Config `json:"config"`
@@ -222,6 +225,9 @@ func (c *Controller) saveSiteSettings(w http.ResponseWriter, r *http.Request) {
 	site, err := c.App.Store.Resource(r.PathValue("id"))
 	if err != nil || site.Kind != "site" {
 		fail(w, 404, "站点不存在")
+		return
+	}
+	if c.denyProjectWrite(w, r, site) {
 		return
 	}
 	var p struct {

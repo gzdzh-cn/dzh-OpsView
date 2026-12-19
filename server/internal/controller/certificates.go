@@ -144,6 +144,9 @@ func (c *Controller) certificates(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "请选择证书与当前站点")
 			return
 		}
+		if site, err := c.App.Store.Resource(body.SiteID); err == nil && c.denyProjectWrite(w, r, site) {
+			return
+		}
 		task, err := c.App.QueueLibraryDeployment(r.Context(), id, body.SiteID, body.Revision)
 		if err != nil {
 			if errors.Is(err, dao.ErrRevision) {
@@ -179,6 +182,11 @@ func (c *Controller) queueCertificate(w http.ResponseWriter, r *http.Request) {
 		}
 		if !decode(w, r, &body) {
 			return
+		}
+		if body.SiteID != "" {
+			if site, err := c.App.Store.Resource(body.SiteID); err == nil && c.denyProjectWrite(w, r, site) {
+				return
+			}
 		}
 		if r.Pattern == "POST /api/v1/ssl/{id}/renew" && body.SiteID != "" {
 			if !body.AcceptTerms || body.SiteRevision <= 0 || !libraryRevision.MatchString(body.Fingerprint) {

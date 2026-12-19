@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -27,6 +29,8 @@ type LocalRelease struct {
 	store                 *MessageStore
 	messages              *MessageStore
 	platform              *platformPublic
+	engine                *siteEngine
+	pageMode              string
 	base                  string
 	manifest              string
 	scheme                string
@@ -119,6 +123,7 @@ type localFileList struct {
 	ExplicitAssetDelivery bool `json:",omitempty"`
 	Files                 []localFile
 	Release               string
+	SiteRuntime           *SiteEngineArchive
 	Runtime               *struct {
 		SHA256 string
 		Size   int64
@@ -203,6 +208,12 @@ func OpenLocalReleaseWithPlatform(ctx context.Context, siteDirectory, manifest s
 	if err != nil {
 		return fail(err)
 	}
+	if list.SiteRuntime != nil {
+		if !list.SiteRuntime.Valid() || !r.definition.PlatformPublic {
+			return fail(errors.New("invalid signed site engine binding"))
+		}
+		r.pageMode = list.SiteRuntime.PageMode
+	}
 	if r.definition.PlatformPublic {
 		if relay == nil || open != nil || r.scheme != "https" {
 			return fail(errors.New("missing dedicated platform site relay configuration"))
@@ -229,6 +240,12 @@ func OpenLocalReleaseWithPlatform(ctx context.Context, siteDirectory, manifest s
 	}
 	if err := r.ReloadPolicy(); err != nil {
 		return fail(err)
+	}
+	if r.pageMode == "pseudostatic" {
+		r.engine, err = startSiteEngine(ctx, r.root, registration, *list.SiteRuntime, r.primaryPolicy.Authorities[0])
+		if err != nil {
+			return fail(err)
+		}
 	}
 	return r, nil
 }
@@ -299,6 +316,10 @@ func (r *LocalRelease) ReloadPolicy() error {
 		return err
 	}
 	runtime.platform = r.platform
+	if r.pageMode == "pseudostatic" {
+		runtime.livePage = r.serveSiteEngine
+	}
+	runtime.offlineSearch = r.pageMode == "static"
 	runtime.localPolicyVersion, runtime.localPolicyDigest, runtime.localAliasDigest = version, digest, aliasDigest
 	r.active.Store(runtime)
 	r.policyVersion, r.policyDigest, r.aliasDigest, r.primaryPolicy = version, digest, aliasDigest, primary
@@ -306,9 +327,14 @@ func (r *LocalRelease) ReloadPolicy() error {
 }
 
 func (r *LocalRelease) Close() error {
+	if r.engine != nil {
+		r.engine.close()
+	}
+
 	var e error
 	if r.platform != nil {
 		r.platform.client.CloseIdleConnections()
+		r.platform.projection.CloseIdleConnections()
 	}
 	if r.store != nil {
 		e = r.store.Close()
@@ -440,4 +466,134 @@ func (r *LocalRelease) serveStatic(w http.ResponseWriter, req *http.Request, exp
 	w.Header().Set("Content-Type", content)
 	w.Header().Set("Vary", "User-Agent")
 	http.ServeContent(w, req, path.Base(f.URL), time.Time{}, bytes.NewReader(raw))
+}
+
+func (r *LocalRelease) serveSiteEngine(w http.ResponseWriter, req *http.Request, clientIP string) bool {
+	route := req.URL.Path
+	for _, prefix := range []string{"/__site", "/api", "/platform", "/tenant", "/site", "/__opsview", "/runtime", "/state", "/versions", "/registrations"} {
+		if route == prefix || strings.HasPrefix(route, prefix+"/") {
+			return false
+		}
+	}
+	if strings.HasPrefix(route, "/uploads/images/") {
+		if r.files[":"+route].CDN {
+			return false // use the sealed CDN binding in serveStatic
+		}
+		r.platform.serve(w, req, clientIP)
+		return true
+	}
+	if route == "/sitemap.html" || r.files[":"+route].URL != "" || strings.HasPrefix(route, "/template/") || strings.HasPrefix(route, "/uploads/") {
+		return false
+	}
+	if route == "/index.php" && !strings.EqualFold(req.URL.Query().Get("m"), "home") && !strings.EqualFold(req.URL.Query().Get("c"), "search") {
+		return false
+	}
+	if r.engine == nil || r.engine.ensure(req.Context()) != nil {
+		http.Error(w, "SITE_RENDER_UNAVAILABLE", http.StatusServiceUnavailable)
+		return true
+	}
+	r.engine.renderer.serve(w, req, clientIP, r.platform, func() bool {
+		return r.permitsDynamicHost(req.Host)
+	})
+	return true
+}
+
+func (r *LocalRelease) permitsDynamicHost(host string) bool {
+	if err := r.ReloadPolicy(); err != nil {
+		return false
+	}
+	active := r.active.Load()
+	return active != nil && active.hosts[host] && active.policy.Enabled && active.policy.ContentEnabled &&
+		!active.policy.Closed && active.policy.Expires.After(active.now())
+}
+
+// PrepareHome visits the primary home on the private serving path. A candidate
+// may have started before SaaS commits it, so retry with a bounded backoff.
+// The site and platform policy checks are identical to those for visitors.
+func (r *LocalRelease) PrepareHome(ctx context.Context) {
+	if r.pageMode != "pseudostatic" || r.engine == nil || r.platform == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+
+	r.mu.Lock()
+	authorities := r.primaryPolicy.Authorities
+	r.mu.Unlock()
+	if len(authorities) != 1 {
+		return
+	}
+	host := authorities[0]
+	devices := []string{"desktop", "mobile"}
+	defer func() {
+		if ctx.Err() == context.DeadlineExceeded && len(devices) > 0 {
+			log.Printf("site home preparation timed out host=%s pending=%s", host, strings.Join(devices, ","))
+		}
+	}()
+	for attempt := 0; attempt < 24; attempt++ {
+		delay := min(time.Duration(attempt)*time.Second, 4*time.Second)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		if !r.permitsDynamicHost(host) {
+			log.Printf("site home preparation skipped host=%s reason=local_policy", host)
+			return
+		}
+		retry := devices[:0]
+		for _, device := range devices {
+			if ctx.Err() != nil {
+				return
+			}
+			probe, stop := context.WithTimeout(ctx, 8*time.Second)
+			req := (&http.Request{
+				Method: http.MethodHead,
+				URL:    &url.URL{Path: "/"},
+				Host:   host,
+				Header: http.Header{"User-Agent": {device}},
+			}).WithContext(probe)
+			out := &homePreparationResponse{header: make(http.Header)}
+			handled := r.serveSiteEngine(out, req, "127.0.0.1")
+			stop()
+			if !handled {
+				log.Printf("site home preparation skipped host=%s reason=route", host)
+				return
+			}
+			if out.status == http.StatusOK {
+				log.Printf("site home prepared host=%s device=%s", host, device)
+			} else {
+				// The private relay may reject the candidate while the platform
+				// commits its active release and deployment slot. Retry through
+				// the normal authorization path while local access is still allowed.
+				log.Printf("site home preparation pending host=%s device=%s status=%d", host, device, out.status)
+				retry = append(retry, device)
+			}
+		}
+		devices = retry
+		if len(devices) == 0 {
+			return
+		}
+	}
+	log.Printf("site home preparation exhausted host=%s pending=%s", host, strings.Join(devices, ","))
+}
+
+type homePreparationResponse struct {
+	header http.Header
+	status int
+}
+
+func (w *homePreparationResponse) Header() http.Header { return w.header }
+
+func (w *homePreparationResponse) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+}
+
+func (w *homePreparationResponse) Write(data []byte) (int, error) {
+	w.WriteHeader(http.StatusOK)
+	return len(data), nil
 }

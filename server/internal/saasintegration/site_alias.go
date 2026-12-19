@@ -64,15 +64,16 @@ func (s SiteAliasChange) AcceptsRenewal(oldEnd, nextHash, nextEnd string) bool {
 // SiteAliasReservation conveys only the authority and original revision. It
 // is not evidence of an installed certificate or a live Nginx entry.
 type SiteAliasReservation struct {
-	Task          string `json:"task_id"`
-	CanCancel     bool   `json:"can_cancel"`
-	CanContinue   bool   `json:"can_continue"`
-	ResultVersion int    `json:"result_binding_version,omitempty"`
-	Node          string `json:"node_id"`
-	Site          string `json:"site_id"`
-	Request       string `json:"request_id"`
-	Canonical     string `json:"canonical_domain"`
-	State         string `json:"state"`
+	Fault         *TaskFault `json:"fault,omitempty"`
+	Task          string     `json:"task_id"`
+	CanCancel     bool       `json:"can_cancel"`
+	CanContinue   bool       `json:"can_continue"`
+	ResultVersion int        `json:"result_binding_version,omitempty"`
+	Node          string     `json:"node_id"`
+	Site          string     `json:"site_id"`
+	Request       string     `json:"request_id"`
+	Canonical     string     `json:"canonical_domain"`
+	State         string     `json:"state"`
 	SiteAliasChange
 }
 

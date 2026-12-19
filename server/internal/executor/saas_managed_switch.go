@@ -29,6 +29,10 @@ const saasManagedProbeComplete = "SaaS managed ingress verified; committing swit
 // TLS and the runtime are checked by the caller; probe verifies what is loaded
 // on the actual listener. It can never use a successful candidate as a probe.
 func (e *Engine) saasSwitchManagedIngress(ctx context.Context, site, ingress *os.Root, inst model.Resource, change saasManagedChange, before, after []byte, probe func(context.Context, saasActivated) error, log func(string)) (string, error) {
+	return e.saasSwitchManagedIngressWithProbeBudget(ctx, site, ingress, inst, change, before, after, 4*time.Second, probe, log)
+}
+
+func (e *Engine) saasSwitchManagedIngressWithProbeBudget(ctx context.Context, site, ingress *os.Root, inst model.Resource, change saasManagedChange, before, after []byte, probeBudget time.Duration, probe func(context.Context, saasActivated) error, log func(string)) (string, error) {
 	validVersion := func(v saasActivated) bool {
 		return saasID.MatchString(v.Revision) && saasDigest.MatchString(v.Manifest)
 	}
@@ -58,7 +62,7 @@ func (e *Engine) saasSwitchManagedIngress(ctx context.Context, site, ingress *os
 	}
 
 	runProbe := func(parent context.Context, version saasActivated) error {
-		bound, cancel := context.WithTimeout(parent, 4*time.Second)
+		bound, cancel := context.WithTimeout(parent, probeBudget)
 		defer cancel()
 		return probe(bound, version)
 	}
@@ -109,8 +113,11 @@ func (e *Engine) saasSwitchManagedIngress(ctx context.Context, site, ingress *os
 		return receipt.Phase, nil
 	}
 	if !hasPending {
-		if actual != change.Before || runProbe(ctx, change.Old) != nil {
+		if actual != change.Before {
 			return "drift", errSaaSConflict
+		}
+		if err := runProbe(ctx, change.Old); err != nil {
+			return "drift", errors.Join(errSaaSConflict, err)
 		}
 		for name, data := range map[string][]byte{".before": before, ".after": after} {
 			if err := saasStoreIngressProof(site, "switches/"+change.Request+name, data); err != nil {
@@ -176,7 +183,7 @@ func (e *Engine) saasSwitchManagedIngress(ctx context.Context, site, ingress *os
 	// permission to leave an uncommitted replacement running. Finish only the
 	// verified rollback with a fresh bounded context. A crash in this phase
 	// resumes restoration and cannot reactivate the abandoned candidate.
-	restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), 16*time.Second)
+	restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second+2*probeBudget)
 	defer cancel()
 	actual, err = readConfig()
 	if err != nil || (actual != change.Before && actual != change.After) {

@@ -9,6 +9,9 @@ import (
 // Publish only after staging and validation. A failed rename restores a displaced
 // destination; successful overwrites retain the previous entry in the recycle bin.
 func (e *Engine) publishFileEntry(source *os.Root, name string, dst *managedFile, policy string) error {
+	if err := e.checkFilePath(dst.path, true); err != nil {
+		return err
+	}
 	var displaced *trashEntry
 	if _, err := dst.root.Lstat(dst.name); err == nil {
 		if policy != "overwrite" {

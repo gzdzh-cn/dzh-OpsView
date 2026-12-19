@@ -1,8 +1,21 @@
 package catalog
 
-import "strings"
+import (
+	"runtime"
+	"slices"
+	"strings"
+)
 
 var targetSystems = map[string]bool{"ubuntu:22.04": true, "ubuntu:24.04": true, "debian:12": true, "debian:13": true}
+
+// Binary archives in the existing catalog are AMD64 only. ARM64 validation
+// covers the native Nginx source recipe on Debian 13.
+func SupportsNative(e Entry, method, system, arch string) bool {
+	if arch == "amd64" {
+		return true
+	}
+	return arch == "arm64" && system == "debian:13" && e.Software == "nginx" && method == "source" && slices.Contains(e.Platforms, "linux/arm64")
+}
 
 // Availability belongs to the trusted recipe, never to request parameters.
 // Old entries retain their existing behavior; newly versioned recipes require
@@ -29,6 +42,9 @@ func InstallationReason(e Entry, mode, method, system string) string {
 		} else {
 			method = "source"
 		}
+	}
+	if runtime.GOOS == "linux" && !SupportsNative(e, method, system, runtime.GOARCH) {
+		return "此安装方式未适配当前处理器架构"
 	}
 	if method != "source" && method != "binary" {
 		return "安装方式无效"

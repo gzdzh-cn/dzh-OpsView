@@ -8,6 +8,7 @@ import (
 	"opsview/internal/logic"
 	"opsview/internal/model"
 	"opsview/internal/saasintegration"
+	"opsview/internal/saasruntime"
 	"opsview/internal/version"
 	"path/filepath"
 	"runtime"
@@ -16,6 +17,7 @@ import (
 
 func startSaaSIntegration(app *logic.App, cfg saasintegration.Config, panelData string) (*saasintegration.Listener, func(), error) {
 	cfg.InboxParent = panelData
+	cfg.Project = projectHandler(app.Store)
 	cfg.IsSiteDetached = app.Store.IsSaaSSiteDetached
 	cfg.AuditRelease = func(action, site, request, principal, ip string) {
 		app.Store.Audit("saas.release."+action, site, ip)
@@ -216,6 +218,10 @@ func startSaaSIntegration(app *logic.App, cfg saasintegration.Config, panelData 
 		}
 		activation := &logic.SaaSActivation{App: app}
 		cfg.Activation = activation
+		if _, err := saasruntime.ReadSiteEngineKey(); err == nil {
+			cfg.SiteEngineArchitecture = runtime.GOARCH
+			cfg.SiteBuild, _ = app.Executor.(saasintegration.SiteBuildTransport)
+		}
 		if cfg.EnableSiteTargetHandoff {
 			if _, ok := app.Executor.(logic.SaaSTargetHandoffTransport); !ok {
 				return nil, nil, errors.New("SaaS target handoff requires the Linux Unix executor")

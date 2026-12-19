@@ -17,6 +17,9 @@ import (
 const (
 	saasSecondaryProbeComplete = "SaaS secondary ingress verified; committing switch receipt"
 	saasSecondaryPending       = "pending-secondary.json"
+	saasSecondaryHTTPSBudget   = 14 * time.Second
+	saasSecondaryDrainBudget   = 25 * time.Second
+	saasSecondaryProofBudget   = saasSecondaryHTTPSBudget + 30*time.Second
 )
 
 type saasSecondarySnapshot struct {
@@ -108,7 +111,7 @@ func (e *Engine) saasSwitchSecondaryIngress(ctx context.Context, managed, work, 
 		return actual, nil
 	}
 	boundedProbe := func(ctx context.Context, current bool) error {
-		bound, stop := context.WithTimeout(ctx, 14*time.Second)
+		bound, stop := context.WithTimeout(ctx, saasSecondaryProofBudget)
 		defer stop()
 		return probe(bound, current)
 	}
@@ -250,7 +253,7 @@ func (e *Engine) saasSwitchSecondaryIngress(ctx context.Context, managed, work, 
 			return "reconcile", err
 		}
 	}
-	restore, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	restore, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*saasSecondaryProofBudget+8*time.Second)
 	defer stop()
 	actual, err = readLive()
 	if err != nil {

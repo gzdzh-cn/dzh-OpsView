@@ -41,7 +41,11 @@ older_release() {
 check_host() {
   [ "$(uname -s)" = Linux ] || die '仅支持 Linux。'
   [ "$(id -u)" -eq 0 ] || die '请使用 root 或 sudo bash install.sh 执行。'
-  [ "$(uname -m)" = x86_64 ] || die '当前发布包仅支持 x86_64 / amd64。'
+  case "$(uname -m)" in
+    x86_64|amd64) OPSVIEW_ASSET=opsview-linux-amd64.tar.gz ;;
+    aarch64|arm64) OPSVIEW_ASSET=opsview-linux-arm64.tar.gz ;;
+    *) die '仅支持 Linux amd64 和 arm64。' ;;
+  esac
   [ -r /etc/os-release ] || die '缺少 /etc/os-release。'
   # shellcheck source=/dev/null
   . /etc/os-release
@@ -118,7 +122,7 @@ verify_package() {
   while IFS= read -r entry; do
     entry=${entry%/}
     case "$entry" in
-      opsview-linux-amd64|opsview-linux-amd64/|opsview-linux-amd64/*) ;;
+      "${OPSVIEW_ASSET%.tar.gz}"|"${OPSVIEW_ASSET%.tar.gz}"/*) ;;
       *) die '发布归档包含非法路径。' ;;
     esac
     case "/$entry/" in */../*|*/./*|*//*) die '发布归档包含越界路径。' ;; esac
@@ -201,14 +205,14 @@ bootstrap_main() {
   [ -z "$public_host" ] || deploy_args+=(--public-host "$public_host")
   OPSVIEW_STAGE="5–8/8 安装服务"
   if [ "$mode" = repair ]; then
-    local release="$directory/opsview-linux-amd64"
+    local release="$directory/${OPSVIEW_ASSET%.tar.gz}"
     [ "$(grep -c '^repair=false$' "$release/deploy/update.sh" || true)" = 1 ] ||
       die "$version 的发布包不支持同版本修复。"
     [ "v$("$release/bin/opsview" version)" = "$version" ] || die '发布包内版本与请求不一致。'
     deploy_args+=(--repair)
     mode=update
   fi
-  bash "$directory/opsview-linux-amd64/deploy/$mode.sh" "${deploy_args[@]}"
+  bash "$directory/${OPSVIEW_ASSET%.tar.gz}/deploy/$mode.sh" "${deploy_args[@]}"
 }
 
 if [[ "${BASH_SOURCE[0]}" = "$0" ]]; then

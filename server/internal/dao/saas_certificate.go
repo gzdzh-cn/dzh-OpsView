@@ -35,13 +35,13 @@ func (s *Store) migrateV9() error {
 
 func readCertificate(ctx context.Context, q queryRower, key saasintegration.ActivationKey) (saasintegration.CertificateReceipt, string, error) {
 	out := saasintegration.CertificateReceipt{Node: key.Node, Site: key.Site, Request: key.Request}
-	var site, resource string
+	var site, resource, updated string
 	var result int
 	var rawState sql.NullString
-	err := q.QueryRowContext(ctx, `SELECT c.site_id,c.resource_id,c.task_id,t.state,c.base_version,c.result_version,c.started,c.not_after,c.blocker,c.installed_revision,c.previous_sha256,c.leaf_sha256,c.import_digest
+	err := q.QueryRowContext(ctx, `SELECT c.site_id,c.resource_id,c.task_id,t.state,c.base_version,c.result_version,c.started,c.not_after,c.blocker,c.installed_revision,c.previous_sha256,c.leaf_sha256,c.import_digest,COALESCE(t.updated_at,'')
  FROM saas_certificates c LEFT JOIN tasks t ON t.id=c.task_id AND t.resource_id=c.resource_id AND t.operation=CASE WHEN c.installed_revision='' THEN ? ELSE ? END
  WHERE c.node_id=? AND c.principal=? AND c.request_id=?`, saasCertificateOperation, saasRenewCertificateOperation, key.Node, key.Principal, key.Request).
-		Scan(&site, &resource, &out.Task, &rawState, &out.BaselineVersion, &result, &out.Claimed, &out.Expires, &out.Blocker, &out.Installed, &out.PreviousSHA, &out.LeafSHA, &out.ImportDigest)
+		Scan(&site, &resource, &out.Task, &rawState, &out.BaselineVersion, &result, &out.Claimed, &out.Expires, &out.Blocker, &out.Installed, &out.PreviousSHA, &out.LeafSHA, &out.ImportDigest, &updated)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && site != key.Site {
 		return saasintegration.CertificateReceipt{}, "", saasintegration.ErrActivationMissing
 	}
@@ -58,6 +58,11 @@ func readCertificate(ctx context.Context, q queryRower, key saasintegration.Acti
 	} else if preparedCertificatePreflightFailed(out) {
 		out.CanContinue = true
 	}
+	stage := "certificate"
+	if out.Installed != "" {
+		stage = "certificate_renewal"
+	}
+	out.Fault = saasintegration.NewTaskFault(out.Task, out.State, stage, "CERTIFICATE_FAILED", out.Blocker, updated)
 	return out, resource, nil
 }
 

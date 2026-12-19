@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -36,18 +37,25 @@ type saasRecycleRecord struct {
 // Recycled sites keep their reserved authority, certificate, and private
 // files. Only the matching restore may remount the original disabled entry.
 // The immutable backup remains independent of the retained files.
-func (e *Engine) saasSiteLifecycle(ctx context.Context, op model.Operation, emit func(string)) (model.Config, error) {
+func (e *Engine) saasSiteLifecycle(ctx context.Context, op model.Operation, emit func(string)) (_ model.Config, resultErr error) {
 	e.siteMu.Lock()
 	defer e.siteMu.Unlock()
 
 	p, ref := op.Params, op.Resource
 	request := p.String("saasRequest")
+	stage := "validate_binding"
+	defer func() {
+		if resultErr != nil && saasID.MatchString(ref.ID) && saasID.MatchString(request) {
+			log.Printf("SaaS site lifecycle resource=%s request=%s operation=%s stage=%s: %v", ref.ID, request, op.Name, stage, resultErr)
+		}
+	}()
 	retiring := op.Name == saasSourceHandoffRetire || op.Name == saasSourceRetireObserve
+	deleting := op.Name == saasSiteDeleteRetired
 	handoff := op.Name == saasSourceHandoffSeal || op.Name == saasSourceHandoffObserve || retiring
 	sourceDomains := op.Name == saasSourceDomainObserve
 	sourcePreflight := op.Name == saasSourceRecycleObserve || sourceDomains
-	recycle := handoff || sourcePreflight || op.Name == saasSiteRecycle || op.Name == saasSiteRecycleObserve
-	observe := handoff || sourcePreflight || op.Name == saasSiteRecycleObserve || op.Name == saasSiteRecoverObserve
+	recycle := handoff || sourcePreflight || deleting || op.Name == saasSiteRecycle || op.Name == saasSiteRecycleObserve
+	observe := handoff || sourcePreflight || deleting || op.Name == saasSiteRecycleObserve || op.Name == saasSiteRecoverObserve
 	original := request
 	if !recycle || handoff {
 		original = p.String("saasRecycleRequest")
@@ -59,7 +67,7 @@ func (e *Engine) saasSiteLifecycle(ctx context.Context, op model.Operation, emit
 		return nil, errSaaSConflict
 	}
 	var control *os.Root
-	if !recycle || handoff {
+	if !recycle || handoff || deleting {
 		var unlock func()
 		var err error
 		control, unlock, err = e.lockSaaSHandoff(ctx, ref.ID, !retiring && op.Name != saasSourceHandoffObserve)
@@ -94,7 +102,7 @@ func (e *Engine) saasSiteLifecycle(ctx context.Context, op model.Operation, emit
 		return nil, err
 	}
 	managed, err := os.OpenRoot(path)
-	if errors.Is(err, os.ErrNotExist) && !handoff && !sourcePreflight && (recycle && observe || !recycle && !observe) {
+	if errors.Is(err, os.ErrNotExist) && !handoff && !sourcePreflight && !deleting && (recycle && observe || !recycle && !observe) {
 		// The archive is stored outside the runtime directory. Rebuild
 		// only from an independently recorded, live recycled entrance.
 		expected := p.String("saasArchiveSHA")
@@ -287,12 +295,14 @@ func (e *Engine) saasSiteLifecycle(ctx context.Context, op model.Operation, emit
 	}
 
 	// Do not create a durable operation with a foreign or drifted unit.
+	stage = "verify_runtime_units"
 	services, err := e.saasOwnedRuntimeServices(ctx, managed, b)
 	if err != nil {
 		return nil, err
 	}
 
 	if recycle && lookup != nil {
+		stage = "verify_stopped_site"
 		if err := checkStopped(ctx); err != nil {
 			return nil, err
 		}
@@ -300,6 +310,7 @@ func (e *Engine) saasSiteLifecycle(ctx context.Context, op model.Operation, emit
 		if err != nil {
 			return nil, err
 		}
+		stage = "seal_site_archive"
 		backup, err := archive()
 		if err != nil {
 			return nil, err
@@ -325,6 +336,7 @@ func (e *Engine) saasSiteLifecycle(ctx context.Context, op model.Operation, emit
 		}
 		current.Request = original
 	}
+	stage = "validate_site_archive"
 	backup, err := validateArchive()
 	if err != nil {
 		return nil, err
@@ -368,6 +380,16 @@ func (e *Engine) saasSiteLifecycle(ctx context.Context, op model.Operation, emit
 		return nil, errSaaSConflict
 	}
 	if recycle && record.Phase == "recycled" {
+		if deleting {
+			stage = "remove_retired_ingress"
+			local := target.Site.Config
+			if len(endpoints) != 1 || p.String("saasExpectedArchive") != backup.SHA256 || p.String("saasExpectedTombstone") != tombHash ||
+				ref.Config.String("databaseId") != "" || ref.Config.Bool("saasMySQLMessages") ||
+				local.String("databaseId") != "" || local.Bool("saasMySQLMessages") {
+				return nil, errSaaSConflict
+			}
+			return e.deleteRetiredSaaSIngress(ctx, root, ingress, target, services, record, proveRecycled, emit)
+		}
 		if retiring {
 			return e.saasRetireHandoffSource(ctx, op, control, managed, ingress, target, endpoints, services, b, backup, tombHash, proveRecycled, emit)
 		}
@@ -471,10 +493,14 @@ func (e *Engine) saasSiteLifecycle(ctx context.Context, op model.Operation, emit
 		// The original install revision and disabled policy never change.
 		return retrySaaSLifecycleProbe(ctx, checkStopped)
 	}
-	state, err := e.saasSwitchManagedIngress(ctx, root, ingress, target.Instance, switching, prior, tombstone, probe, emit)
+	// Lifecycle probes revalidate the release and every bound authority as
+	// well as the socket. Give that complete proof time on slower disks.
+	stage = "switch_ingress"
+	state, err := e.saasSwitchManagedIngressWithProbeBudget(ctx, root, ingress, target.Instance, switching, prior, tombstone, 12*time.Second, probe, emit)
 	if err != nil || (state != "active" && state != "rolled_back") {
 		return report("reconcile", "", backup), errors.Join(errSaaSConflict, err)
 	}
+	stage = "commit_lifecycle"
 	switch {
 	case recycle && state == "active":
 		if err := saasSuspendOwnedServices(ctx, services); err != nil {

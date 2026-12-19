@@ -43,7 +43,7 @@ func (e *Engine) setupManagedSite(ctx context.Context, r model.Resource, log fun
 	}
 	r.Config["runtimeUser"], r.Config["runtimeGroup"] = account.Username, group.Name
 	r.Config["runtimeUID"], r.Config["runtimeGID"] = account.Uid, account.Gid
-	if err != nil || old.Config.Int("port") != proc.Config.Int("port") {
+	if proc.Config.String("socketPath") == "" && (err != nil || old.Config.Int("port") != proc.Config.Int("port")) {
 		listener, er := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(proc.Config.Int("port"))))
 		if er != nil {
 			return nil, errors.New("应用端口已被占用")

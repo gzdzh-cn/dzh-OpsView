@@ -15,6 +15,23 @@ import (
 	"time"
 )
 
+// Distribution units have fixed names. Managed instances use opsview-instance-<id>.
+func externalWebService(ctx context.Context) string {
+	for _, name := range []string{"nginx", "caddy"} {
+		state, err := output(ctx, "systemctl", "show", "-p", "ActiveState,UnitFileState", "--value", name+".service")
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Fields(state) {
+			switch line {
+			case "active", "activating", "reloading", "enabled", "enabled-runtime":
+				return name
+			}
+		}
+	}
+	return ""
+}
+
 func (e *Engine) system(ctx context.Context, op model.Operation, log func(string)) (model.Config, error) {
 	if op.Name == "system.site-runtime-users" {
 		return e.siteRuntimeUsers()
@@ -56,13 +73,13 @@ func (e *Engine) system(ctx context.Context, op model.Operation, log func(string
 		dockerRules, _ := output(ctx, "iptables", "-S", "DOCKER-USER")
 		services, _ := output(ctx, "systemctl", "list-units", "--type=service", "--all", "--no-pager", "--plain")
 		existing := []model.Config{}
-		for _, s := range []string{"nginx", "mysql", "postgresql", "docker", "node"} {
+		for _, s := range []string{"nginx", "caddy", "mysql", "postgresql", "docker", "node"} {
 			path, err := exec.LookPath(s)
 			if err == nil {
 				existing = append(existing, model.Config{"name": s, "path": path, "managed": false})
 			}
 		}
-		return model.Config{"portItems": parseListeningPorts(ports), "serviceItems": parseSystemServices(services), "osRelease": readText("/etc/os-release"), "ports": ports, "firewall": firewall, "dockerRules": dockerRules, "services": services, "existing": existing, "externalRestrictions": "云厂商安全组需要在云控制台单独检查"}, nil
+		return model.Config{"externalWebService": externalWebService(ctx), "portItems": parseListeningPorts(ports), "serviceItems": parseSystemServices(services), "osRelease": readText("/etc/os-release"), "ports": ports, "firewall": firewall, "dockerRules": dockerRules, "services": services, "existing": existing, "externalRestrictions": "云厂商安全组需要在云控制台单独检查"}, nil
 	case "system.logs":
 		unit := op.Params.String("unit")
 		if !logic.Name.MatchString(strings.TrimSuffix(unit, ".service")) {

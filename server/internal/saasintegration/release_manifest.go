@@ -16,11 +16,12 @@ import (
 )
 
 const (
-	maxPackageBytes  = 512 << 20
-	maxBlobBytes     = 8 << 20
-	maxChunkBytes    = 1 << 20
-	maxManifestBytes = 8 << 20
-	maxReleaseFiles  = 10000
+	maxPackageBytes       = 512 << 20
+	maxBlobBytes          = 8 << 20
+	maxSiteRuntimeArchive = saasruntime.MaxSiteEngineArchive
+	maxChunkBytes         = 1 << 20
+	maxManifestBytes      = 8 << 20
+	maxReleaseFiles       = 10000
 )
 
 type releaseFile struct {
@@ -33,12 +34,15 @@ type releaseFile struct {
 }
 
 type releaseManifest struct {
-	Schema       int           `json:"schema"`
-	ReleaseID    string        `json:"release_id"`
-	SourceSHA256 string        `json:"source_sha256"`
-	Files        []releaseFile `json:"files"`
-	Runtime      *RuntimeFile  `json:"runtime,omitempty"`
+	Schema       int                 `json:"schema"`
+	ReleaseID    string              `json:"release_id"`
+	SourceSHA256 string              `json:"source_sha256"`
+	Files        []releaseFile       `json:"files"`
+	Runtime      *RuntimeFile        `json:"runtime,omitempty"`
+	SiteRuntime  *SiteRuntimeArchive `json:"site_runtime,omitempty"`
 }
+
+type SiteRuntimeArchive = saasruntime.SiteEngineArchive
 
 // RuntimeFile has no route and cannot be returned as a static file. It shares
 // only the transport's digest, size and resumable blob verification.
@@ -78,7 +82,8 @@ func validReleaseURL(s string) bool {
 }
 
 func validateManifest(m releaseManifest) (map[string]int64, int64, bool) {
-	if (m.Schema < 1 || m.Schema > 4) || (m.Schema >= 2) != (m.Runtime != nil) || !idPattern.MatchString(m.ReleaseID) || !certPattern.MatchString(m.SourceSHA256) || len(m.Files) < 2 || len(m.Files) > maxReleaseFiles {
+	if (m.Schema < 1 || m.Schema > 5) || (m.Schema >= 2) != (m.Runtime != nil) || (m.Schema == 5) != (m.SiteRuntime != nil) ||
+		!idPattern.MatchString(m.ReleaseID) || !certPattern.MatchString(m.SourceSHA256) || len(m.Files) < 2 || len(m.Files) > maxReleaseFiles {
 		return nil, 0, false
 	}
 	blobs := make(map[string]int64, len(m.Files))
@@ -96,11 +101,11 @@ func validateManifest(m releaseManifest) (map[string]int64, int64, bool) {
 		}
 		last = key
 		total += f.Size
-		if f.CDNBinding != "" && (!f.CDN || m.Schema != 4 || !certPattern.MatchString(f.CDNBinding)) {
+		if f.CDNBinding != "" && (!f.CDN || m.Schema < 4 || !certPattern.MatchString(f.CDNBinding)) {
 			return nil, 0, false
 		}
 		if f.CDN {
-			if m.Schema < 3 || m.Schema == 4 && f.CDNBinding == "" || f.Device != "" || f.Size == 0 || !saasruntime.CDNAssetPath(f.URL) {
+			if m.Schema < 3 || m.Schema >= 4 && f.CDNBinding == "" || f.Device != "" || f.Size == 0 || !saasruntime.CDNAssetPath(f.URL) {
 				return nil, 0, false
 			}
 			cdn = true
@@ -127,6 +132,19 @@ func validateManifest(m releaseManifest) (map[string]int64, int64, bool) {
 		blobs[rt.SHA256] = rt.Size
 		total += rt.Size
 		unique += rt.Size
+	}
+	if archive := m.SiteRuntime; archive != nil {
+		if !archive.Valid() || m.Runtime.SHA256 == archive.ArchiveSHA256 {
+			return nil, 0, false
+		}
+		for _, file := range m.Files {
+			if file.SHA256 == archive.ArchiveSHA256 {
+				return nil, 0, false
+			}
+		}
+		blobs[archive.ArchiveSHA256] = archive.ArchiveBytes
+		total += archive.ArchiveBytes
+		unique += archive.ArchiveBytes
 	}
 	return blobs, unique, pc && mobile && (m.Schema != 3 || cdn) && total <= maxPackageBytes
 }

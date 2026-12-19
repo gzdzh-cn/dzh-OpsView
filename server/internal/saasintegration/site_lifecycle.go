@@ -333,6 +333,11 @@ func serveSiteLifecycle(cfg Config, node string, w http.ResponseWriter, r *http.
 		return
 	}
 	slots, timeout := cfg.siteRecycleSlots, 15*time.Second
+	if r.Method == http.MethodGet && suffix == "" && (scope == SiteRecycleScope || scope == SiteRestoreScope) {
+		// Reconcile a recorded result by hashing its entire sealed archive.
+		// Keep the budget below the caller's 32-second response-header timeout.
+		timeout = 29 * time.Second
+	}
 	if suffix == "download" {
 		slots, timeout = cfg.siteSourceHandoffSlots, 10*time.Minute
 	}

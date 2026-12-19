@@ -58,6 +58,7 @@ jobs:
           name: opsview-candidate-${{ github.sha }}
           path: |
             dist/opsview-linux-amd64.tar.gz
+            dist/opsview-linux-arm64.tar.gz
             dist/SHA256SUMS
             dist/install.sh
           if-no-files-found: error

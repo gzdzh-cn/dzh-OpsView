@@ -31,7 +31,7 @@ func (e *Engine) siteSandbox(ctx context.Context, r model.Resource) (string, err
 	if _, err := exec.LookPath("setfacl"); err != nil {
 		return "", errors.New("运行隔离需要 acl 工具，请安装 acl 软件包")
 	}
-	out, err := output(ctx, "systemd", "--version")
+	out, err := output(ctx, "systemctl", "--version")
 	if err != nil {
 		return "", errors.New("无法检测 systemd 运行隔离能力")
 	}

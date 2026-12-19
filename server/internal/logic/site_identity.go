@@ -13,10 +13,13 @@ func SiteRootDigest(r model.Resource) string {
 	for _, key := range []string{"user", "executable", "arguments", "environment", "rootDirectory", "runtimeIsolation"} {
 		c[key] = r.Config[key]
 	}
+	if dir := r.Config.String("runningDirectory"); dir != "" {
+		c["runningDirectory"] = dir
+	}
 	b, _ := json.Marshal(c)
 	return security.Hash(string(b))
 }
 
 func SitePrivateFields() []string {
-	return []string{"siteRootApproval", "runtimeUser", "runtimeGroup", "runtimeUID", "runtimeGID", "runtimeIsolationApplied", "permissionRevision", "runtimeTransaction", "siteFirewallRules"}
+	return []string{"siteRootApproval", "runtimeUser", "runtimeGroup", "runtimeUID", "runtimeGID", "runtimeIsolationApplied", "permissionRevision", "runtimeTransaction", "siteFirewallRules", "saasReplica", "saasProjectRoot", "projectOwner", "projectBinding", "projectRequest", "projectNode"}
 }

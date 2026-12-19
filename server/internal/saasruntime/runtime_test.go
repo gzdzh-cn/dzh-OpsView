@@ -43,6 +43,14 @@ func TestRuntimeAccessAndCounterVersions(t *testing.T) {
 	if out := send(site, "GET", "public.test", "/", 200); out.Body.String() != "site content" {
 		t.Fatal("static handler not reached on active site")
 	}
+	site.livePage = func(http.ResponseWriter, *http.Request, string) bool {
+		t.Fatal("private path reached the live renderer")
+		return false
+	}
+	for _, path := range []string{"/.engine/", "/.engine/site.json", "/.opsview-site.json", "/cms", "/cms/", "/runtime", "/runtime/templates/page.php"} {
+		send(site, "GET", "public.test", path, 404)
+	}
+	site.livePage = nil
 	send(site, "GET", "public.test", "/index.php?m=api&c=Ajax&a=unsupported", 404)
 	send(site, "GET", "public.test", counter+"&aid=24", 400)
 	send(site, "GET", "public.test", counter+"&aid=17&aid=19", 400)

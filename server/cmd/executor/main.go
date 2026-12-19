@@ -14,7 +14,18 @@ import (
 	"time"
 )
 
+var projectMigration func(context.Context, string, string, bool) error
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "migrate-project" {
+		if len(os.Args) != 5 || projectMigration == nil || (os.Args[4] != "preview" && os.Args[4] != "apply") {
+			log.Fatal("usage: executor migrate-project CODE NGINX_ID preview|apply")
+		}
+		if err := projectMigration(context.Background(), os.Args[2], os.Args[3], os.Args[4] == "apply"); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "saas-handoff-public-key" {
 		flags := flag.NewFlagSet("saas-handoff-public-key", flag.ExitOnError)
 		root := flags.String("root", "/var/lib/opsview/managed", "节点受管数据目录")

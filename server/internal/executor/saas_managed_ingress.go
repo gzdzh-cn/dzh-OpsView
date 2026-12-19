@@ -19,12 +19,13 @@ type saasManagedIngress struct {
 	authority, certDir string
 	ipv6Port           int
 	cdnRoutes          bool
+	http2              bool
 }
 
 // The HTTP variant is reserved for isolated validation. A public switch uses
 // the TLS variant and separately proves DNS, certificate and live ingress.
 func (l saasLayout) managedHTTPConfig(base, host string, port int, revision, runtimeSocket string, def saasruntime.Definition) ([]byte, error) {
-	return l.managedConfig(base, host, port, 80, revision, runtimeSocket, def, "", false)
+	return l.managedConfig(base, host, port, 80, revision, runtimeSocket, def, "", false, false)
 }
 
 func (l saasLayout) managedWebHTTPSConfig(inst model.Resource, base, host string, httpPort, tlsPort int, revision, runtimeSocket string, def saasruntime.Definition, certDir string, redirect, ipv6 bool) ([]byte, error) {
@@ -32,16 +33,21 @@ func (l saasLayout) managedWebHTTPSConfig(inst model.Resource, base, host string
 		config, err := l.managedCaddyHTTPSConfig(host, httpPort, tlsPort, revision, runtimeSocket, def, certDir, redirect)
 		return saasCaddyMirrorTLS(config, filepath.Join(certDir, "cert")), err
 	}
-	return l.managedHTTPSConfig(base, host, httpPort, tlsPort, revision, runtimeSocket, def, certDir, redirect, ipv6)
+	// The per-server directive is available from Nginx 1.25.1. Older
+	// instances keep their current listener protocol settings.
+	var major, minor, patch int
+	_, _ = fmt.Sscanf(inst.Config.String("version"), "%d.%d.%d", &major, &minor, &patch)
+	http2 := inst.Config.String("software") == "nginx" && (major > 1 || major == 1 && (minor > 25 || minor == 25 && patch >= 1))
+	return l.managedHTTPSConfig(base, host, httpPort, tlsPort, revision, runtimeSocket, def, certDir, redirect, ipv6, http2)
 }
 
 // certDir is the executor-owned base for the site resource. HTTP-01 uses only
 // the dedicated challenge directory, and never exposes private versions.
-func (l saasLayout) managedHTTPSConfig(base, host string, httpPort, tlsPort int, revision, runtimeSocket string, def saasruntime.Definition, certDir string, redirect, ipv6 bool) ([]byte, error) {
+func (l saasLayout) managedHTTPSConfig(base, host string, httpPort, tlsPort int, revision, runtimeSocket string, def saasruntime.Definition, certDir string, redirect, ipv6, http2 bool) ([]byte, error) {
 	if httpPort < 1 || httpPort > 65535 || httpPort == tlsPort || !saasConfigRoot.MatchString(certDir) || filepath.Clean(certDir) != certDir {
 		return nil, errors.New("invalid managed TLS configuration")
 	}
-	config, err := l.managedConfig(base, host, tlsPort, 443, revision, runtimeSocket, def, certDir, ipv6)
+	config, err := l.managedConfig(base, host, tlsPort, 443, revision, runtimeSocket, def, certDir, ipv6, http2)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +70,7 @@ location / { %s }
 `, httpPort, extra, host, httpAuthority, host, certDir, fallback), nil
 }
 
-func (l saasLayout) managedConfig(base, host string, port, defaultPort int, revision, runtimeSocket string, def saasruntime.Definition, certDir string, ipv6 bool) ([]byte, error) {
+func (l saasLayout) managedConfig(base, host string, port, defaultPort int, revision, runtimeSocket string, def saasruntime.Definition, certDir string, ipv6, http2 bool) ([]byte, error) {
 	binding, err := logic.SiteBindingValue(host, port)
 	if err != nil || binding.Host != host || !logic.Domain.MatchString(host) || net.ParseIP(host) != nil || !strings.Contains(host, ".") ||
 		!saasConfigRoot.MatchString(base) || filepath.Clean(base) != base || !saasID.MatchString(revision) || port < 1 || port > 65535 ||
@@ -81,7 +87,7 @@ func (l saasLayout) managedConfig(base, host string, port, defaultPort int, revi
 	if ipv6 {
 		ipv6Port = port
 	}
-	return l.staticIngress(base, host, listen, authority, revision, runtimeSocket, saasRuntimeRoutes(def), &saasManagedIngress{authority: hostHeader, certDir: certDir, ipv6Port: ipv6Port, cdnRoutes: true})
+	return l.staticIngress(base, host, listen, authority, revision, runtimeSocket, saasRuntimeRoutes(def), &saasManagedIngress{authority: hostHeader, certDir: certDir, ipv6Port: ipv6Port, cdnRoutes: true, http2: http2})
 }
 
 func saasIngressAuthority(host string, port, defaultPort int) (string, string) {
@@ -112,5 +118,5 @@ func (l saasLayout) managedSecondaryHTTPSConfig(base, primary, host string, revi
 	if !proof.Valid() {
 		return nil, errors.New("invalid managed secondary authority")
 	}
-	return l.managedHTTPSConfig(base, host, 80, 443, revision, runtimeSocket, def, certDir, redirect, ipv6)
+	return l.managedHTTPSConfig(base, host, 80, 443, revision, runtimeSocket, def, certDir, redirect, ipv6, false)
 }

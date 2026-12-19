@@ -187,7 +187,7 @@ func (e *Engine) handleFileTransfer(w http.ResponseWriter, r *http.Request) {
 	e.fileMu.Lock()
 	defer e.fileMu.Unlock()
 	if r.Method == "GET" || r.Method == "HEAD" {
-		f, err := e.openFile(r.URL.Query().Get("path"), true)
+		f, err := e.exportFile(r.URL.Query().Get("path"), true)
 		if err != nil {
 			fileHTTPError(w, err)
 			return

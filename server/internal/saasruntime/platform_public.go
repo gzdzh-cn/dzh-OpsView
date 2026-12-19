@@ -10,11 +10,13 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"time"
 )
 
 type platformPublic struct {
-	origin url.URL
-	client *http.Client
+	origin     url.URL
+	client     *http.Client
+	projection *http.Client
 }
 
 // The mTLS destination comes from the node's protected site credentials,
@@ -28,7 +30,15 @@ func newPlatformPublic(cfg MessageRelayConfig, site, release string) (*platformP
 		return nil, err
 	}
 	origin.Path = messageSyncPath + site + "/public/" + release
-	return &platformPublic{origin: *origin, client: client}, nil
+	transport := client.Transport.(*http.Transport).Clone()
+	transport.MaxConnsPerHost = 4
+	transport.MaxIdleConnsPerHost = 4
+	transport.IdleConnTimeout = 2 * time.Minute
+	transport.ResponseHeaderTimeout = 24 * time.Second
+	transport.DisableCompression = false
+	projection := *client
+	projection.Transport, projection.Timeout = transport, 27*time.Second
+	return &platformPublic{origin: *origin, client: client, projection: &projection}, nil
 }
 
 // CheckPlatformPublic verifies the configured origin and the platform's
@@ -85,7 +95,7 @@ func (p *platformPublic) serve(w http.ResponseWriter, r *http.Request, ip string
 		fail(400, "SITE_RELAY_INVALID")
 		return
 	}
-	for _, key := range []string{"Content-Type", "Origin", "Sec-Fetch-Site", "User-Agent"} {
+	for _, key := range []string{"Content-Type", "Origin", "Sec-Fetch-Site", "User-Agent", "Range", "If-Range"} {
 		for _, value := range r.Header.Values(key) {
 			request.Header.Add(key, value)
 		}
@@ -113,7 +123,7 @@ func (p *platformPublic) serve(w http.ResponseWriter, r *http.Request, ip string
 		fail(503, "SITE_RELAY_UNAVAILABLE")
 		return
 	}
-	for _, key := range []string{"Content-Type", "Retry-After"} {
+	for _, key := range []string{"Content-Type", "Retry-After", "ETag", "Accept-Ranges", "Content-Range"} {
 		if value := response.Header.Get(key); value != "" {
 			w.Header().Set(key, value)
 		}

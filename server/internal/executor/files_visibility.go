@@ -59,7 +59,10 @@ func (v *fileVisibility) visible(path string, st os.FileInfo) bool {
 		return false
 	}
 	target, err := os.Stat(actual)
-	return err == nil && !v.identities[fileIdentity(target)] && (target.IsDir() || target.Mode().IsRegular())
+	if err != nil || v.identities[fileIdentity(target)] || siteProjectRoot(actual) != siteProjectRoot(path) {
+		return false
+	}
+	return target.IsDir() || target.Mode().IsRegular() || (target.Mode()&os.ModeSocket != 0 && siteProjectReadOnly(actual))
 }
 func (e *Engine) fileMetadata(ctx context.Context, p model.Config) (model.Config, error) {
 	v, err := e.fileVisibility(ctx)

@@ -31,12 +31,15 @@ type SaaSEnvironment struct {
 
 type environmentJob struct {
 	saasintegration.EnvironmentReceipt
-	Identity      saasintegration.EnvironmentIdentity
-	Input         saasintegration.EnvironmentInput
-	Digest        string
-	Child         string
-	ProbeAttempts int
+	Identity       saasintegration.EnvironmentIdentity
+	Input          saasintegration.EnvironmentInput
+	Digest         string
+	Child          string
+	ProbeAttempts  int
+	ProbeBusySince *time.Time
 }
+
+const environmentProbeBusy = "ENVIRONMENT_PROBE_BUSY"
 
 type environmentInventory struct {
 	web model.Resource
@@ -76,6 +79,25 @@ func (e *SaaSEnvironment) inspect(ctx context.Context, id saasintegration.Enviro
 		}
 	}
 
+	var probe model.Config
+	var probeErr error
+	if runtime.GOOS == "linux" {
+		probe, probeErr = e.App.Executor.Execute(ctx, model.Operation{Name: "system.saas-environment", Resource: found.web}, func(string) {})
+		if probeErr == nil && webCount <= 1 && id.Principal != "" && probe.Bool("projectAPI") {
+			out.WebServer = "nginx"
+			out.Ready = allowed
+			out.ManagedProject = true
+			for _, item := range []struct{ key, name, detail string }{{"nginx", "web", "Nginx"}, {"systemd", "deployment", "systemd"}, {"runtime", "deployment", "Project API"}, {"https", "ssl", "HTTPS"}} {
+				if probe.Bool(item.key) {
+					check(item.name, "ready", "", item.detail)
+				} else {
+					out.Ready = false
+					check(item.name, "blocked", "SITE_RUNTIME_NOT_READY", item.detail)
+				}
+			}
+			return out, found, nil
+		}
+	}
 	if webCount > 1 {
 		check("web", "blocked", "WEB_SERVER_MULTIPLE", "")
 	} else if found.web.ID != "" {
@@ -97,8 +119,10 @@ func (e *SaaSEnvironment) inspect(ctx context.Context, id saasintegration.Enviro
 		default:
 			result, probeErr := e.App.Executor.Execute(ctx, model.Operation{Name: "instance.saas-web-server-runtime", Resource: r}, func(string) {})
 			switch {
-			case probeErr != nil || result.String("state") == "busy":
+			case probeErr != nil:
 				check("web", "error", "WEB_SERVER_PROBE_FAILED", detail)
+			case result.String("state") == "busy":
+				check("web", "pending", environmentProbeBusy, detail)
 			case result.String("state") == "ready":
 				check("web", "ready", "", detail)
 			case result.String("state") == "module_missing":
@@ -159,14 +183,15 @@ func (e *SaaSEnvironment) inspect(ctx context.Context, id saasintegration.Enviro
 	} else {
 		available := saasintegration.AvailableDisk(e.App.Root)
 		staging := saasintegration.AvailableDisk(e.Data)
-		probe, probeErr := e.App.Executor.Execute(ctx, model.Operation{Name: "system.saas-environment", Resource: found.web}, func(string) {})
 		installDiskLow := available != nil && *available < model.NativeInstallMinFreeBytes
 		webNeedsInstall := slices.ContainsFunc(out.Checks, func(c saasintegration.EnvironmentCheck) bool {
 			return c.Item == "web" && c.Code == "WEB_SERVER_INSTALL_REQUIRED"
 		})
 		switch {
-		case probeErr != nil || probe.Bool("busy"):
+		case probeErr != nil:
 			check("deployment", "error", "EXECUTOR_UNAVAILABLE", "")
+		case probe.Bool("busy"):
+			check("deployment", "pending", environmentProbeBusy, "")
 		case !probe.Bool("runtime"):
 			check("deployment", "blocked", "SITE_RUNTIME_NOT_READY", "")
 		case available == nil || *available < 128<<20 || staging == nil || *staging < 128<<20:
@@ -264,6 +289,9 @@ func (e *SaaSEnvironment) EnvironmentRequest(ctx context.Context, id saasintegra
 	if !validEnvironmentInput(status, *in) {
 		return receipt, saasintegration.ErrEnvironmentBlocked
 	}
+	if status.Ready {
+		job.Phase = "verify"
+	}
 	job.Input, job.Digest = *in, environmentDigest(*in)
 	if err := e.Enrollment.WithEnvironmentAuthorization(id, func() error {
 		return e.App.Store.SaveSaaSEnvironmentJob(job.key(), job, job.latest(), job.key(), "saas.environment.queue", id.Binding)
@@ -284,10 +312,15 @@ func validEnvironmentEmail(email string) bool {
 }
 
 func validEnvironmentInput(status saasintegration.EnvironmentStatus, in saasintegration.EnvironmentInput) bool {
-	if !status.Allowed || status.Ready || slices.ContainsFunc(status.Checks, func(c saasintegration.EnvironmentCheck) bool {
-		return c.State == "blocked" || c.State == "error"
+	if !status.Allowed || slices.ContainsFunc(status.Checks, func(c saasintegration.EnvironmentCheck) bool {
+		return c.State == "blocked" || c.State == "error" || c.Code == environmentProbeBusy
 	}) {
 		return false
+	}
+	if status.Ready {
+		return status.Receipt != nil && status.Receipt.State == "failed" &&
+			in.Email == "" && (in.WebServer == "" || in.WebServer == status.WebServer) &&
+			!in.AcceptTerms && in.LegacyMySQL == ""
 	}
 	if status.HasEmail && in.Email != "" || !status.HasEmail && !validEnvironmentEmail(in.Email) || !status.TermsAccepted && !in.AcceptTerms {
 		return false
@@ -373,6 +406,9 @@ func (e *SaaSEnvironment) advance(ctx context.Context) error {
 		}
 	}
 	job.ProbeAttempts = 0
+	if waiting, failure := job.waitForIdleProbes(status, time.Now()); waiting {
+		return save(failure)
+	}
 	switch job.Phase {
 	case "web":
 		if status.WebServer != "" && job.Input.WebServer != "" && status.WebServer != job.Input.WebServer {
@@ -404,12 +440,31 @@ func (e *SaaSEnvironment) advance(ctx context.Context) error {
 			job.State = "succeeded"
 			return save("")
 		}
+		for _, check := range status.Checks {
+			if check.State != "ready" && check.Code != "" {
+				return save(check.Code)
+			}
+		}
 		return save("ENVIRONMENT_VERIFICATION_FAILED")
 	}
 	if err != nil {
 		return save("ENVIRONMENT_QUEUE_FAILED")
 	}
 	return nil
+}
+
+func (j *environmentJob) waitForIdleProbes(status saasintegration.EnvironmentStatus, now time.Time) (waiting bool, failure string) {
+	if !slices.ContainsFunc(status.Checks, func(c saasintegration.EnvironmentCheck) bool { return c.Code == environmentProbeBusy }) {
+		j.ProbeBusySince = nil
+		return false, ""
+	}
+	if j.ProbeBusySince == nil {
+		j.ProbeBusySince = &now
+	}
+	if now.Sub(*j.ProbeBusySince) >= 90*time.Second {
+		return true, "ENVIRONMENT_PROBE_BUSY_TIMEOUT"
+	}
+	return true, ""
 }
 
 func hasEnvironmentCheck(status saasintegration.EnvironmentStatus, item string) bool {
@@ -475,7 +530,7 @@ func environmentEntry(software string) (catalog.Entry, bool) {
 }
 
 func environmentMethod(e catalog.Entry) string {
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || !slices.Contains(e.Platforms, "linux/amd64") {
+	if runtime.GOOS != "linux" || !slices.Contains(e.Platforms, "linux/"+runtime.GOARCH) {
 		return ""
 	}
 	raw, _ := os.ReadFile("/etc/os-release")

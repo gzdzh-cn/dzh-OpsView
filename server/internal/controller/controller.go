@@ -248,6 +248,9 @@ func (c *Controller) resources(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range rs {
 		rs[i].Config = publicResourceConfig(rs[i])
+		if rs[i].Kind == "site" && (protectedProject(rs[i]) || rs[i].Config.String("type") == "managed") {
+			observeProject(r.Context(), &rs[i])
+		}
 	}
 	send(w, 200, rs)
 }
@@ -382,6 +385,9 @@ func (c *Controller) updateResource(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "资源不存在")
 		return
 	}
+	if c.denyProjectWrite(w, r, res) {
+		return
+	}
 	if res.Kind == "backup" && res.Config.Bool("recycleOnly") {
 		fail(w, 409, "回收站专属备份仅能通过数据库回收站操作")
 		return
@@ -456,6 +462,7 @@ func (c *Controller) updateResource(w http.ResponseWriter, r *http.Request) {
 	if res.Kind == "site" {
 		candidate := res
 		candidate.Config = b.Config
+		candidate.Name = b.Name
 		if !c.prepareSiteRuntime(w, r, &candidate, res.Config) {
 			return
 		}
@@ -498,6 +505,9 @@ func (c *Controller) deleteResource(w http.ResponseWriter, r *http.Request) {
 	res, e := c.App.Store.Resource(r.PathValue("id"))
 	if e != nil {
 		fail(w, 404, "资源不存在")
+		return
+	}
+	if c.denyProjectWrite(w, r, res) {
 		return
 	}
 	if res.Kind == "site" {
@@ -556,6 +566,9 @@ func (c *Controller) action(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "资源不存在")
 		return
 	}
+	if r.PathValue("action") != "project-restart" && c.denyProjectWrite(w, r, res) {
+		return
+	}
 	if res.Kind == "backup" && res.Config.Bool("recycleOnly") {
 		fail(w, 409, "回收站专属备份仅能通过数据库回收站操作")
 		return
@@ -580,6 +593,23 @@ func (c *Controller) action(w http.ResponseWriter, r *http.Request) {
 	}
 	var p model.Config
 	if !decode(w, r, &p) {
+		return
+	}
+	if res.Kind == "site" && res.Config.String("type") == "managed" {
+		switch act := r.PathValue("action"); act {
+		case "process-start", "process-stop", "process-restart":
+			c.App.Store.Audit("site."+act, res.ID, clientIP(r))
+			c.exec(w, r, model.Operation{Name: "site." + act, Resource: res})
+			return
+		}
+	}
+	if res.Kind == "site" && r.PathValue("action") == "project-restart" {
+		if res.Config.String("saasReplica") == "" || res.Config.String("saasProjectRoot") == "" {
+			fail(w, 409, "独立站点登记不存在")
+			return
+		}
+		c.App.Store.Audit("site.project-restart", res.ID, clientIP(r))
+		c.exec(w, r, model.Operation{Name: "site.project-restart", Resource: res})
 		return
 	}
 	if res.Kind == "site" && r.PathValue("action") == "delete" {

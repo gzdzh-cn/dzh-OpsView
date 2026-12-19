@@ -29,11 +29,18 @@ var (
 	saasConfigRoot = regexp.MustCompile(`^/[A-Za-z0-9_./-]+$`)
 )
 
+const siteEngineArchiveName = "site-engine.tar"
+
 type saasLayout struct {
 	ExplicitAssetDelivery bool `json:",omitempty"`
 	Files                 []saasintegration.StaticFile
-	Runtime               *saasintegration.RuntimeFile `json:",omitempty"`
-	Release               string                       `json:",omitempty"`
+	Runtime               *saasintegration.RuntimeFile        `json:",omitempty"`
+	Release               string                              `json:",omitempty"`
+	SiteRuntime           *saasintegration.SiteRuntimeArchive `json:",omitempty"`
+}
+
+func (layout saasLayout) livePages() bool {
+	return layout.SiteRuntime != nil && layout.SiteRuntime.PageMode == "pseudostatic"
 }
 
 func saasHash(b []byte) string {
@@ -61,6 +68,9 @@ func saasContentType(file saasintegration.StaticFile) (string, bool) {
 }
 
 func validateSaaSLayout(layout saasLayout) bool {
+	if layout.SiteRuntime != nil && (layout.Runtime == nil || !layout.SiteRuntime.Valid()) {
+		return false
+	}
 	if layout.Runtime != nil {
 		if !saasID.MatchString(layout.Release) || !saasDigest.MatchString(layout.Runtime.SHA256) || layout.Runtime.Size < 1 || layout.Runtime.Size > 8<<20 {
 			return false
@@ -195,6 +205,8 @@ func saasCheckVersion(ctx context.Context, site *os.Root, manifest string, layou
 	}
 	defer dir.Close()
 	seen := make(map[string]int64)
+	buffer := make([]byte, 64<<10)
+	digest := sha256.New()
 	for _, f := range layout.Files {
 		if f.CDN {
 			continue
@@ -208,12 +220,24 @@ func saasCheckVersion(ctx context.Context, site *os.Root, manifest string, layou
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		// The workspace keeps a hard bound on individual file sizes.
-		b, err := saasRead(dir, f.SHA256, f.Size)
-		if err != nil || int64(len(b)) != f.Size || saasHash(b) != f.SHA256 {
+		digest.Reset()
+		if err := saasCopyStoredFile(ctx, dir, f.SHA256, f.Size, digest, buffer); err != nil {
+			return errors.Join(errors.New("stored release blob changed"), err)
+		}
+		if hex.EncodeToString(digest.Sum(nil)) != f.SHA256 {
 			return errors.New("stored release blob changed")
 		}
 		seen[f.SHA256] = f.Size
+	}
+	if layout.SiteRuntime != nil {
+		scope := *layout.SiteRuntime
+		digest.Reset()
+		if err := saasCopyStoredFile(ctx, dir, siteEngineArchiveName, scope.ArchiveBytes, digest, buffer); err != nil {
+			return err
+		}
+		if hex.EncodeToString(digest.Sum(nil)) != scope.ArchiveSHA256 {
+			return errors.New("stored site engine archive digest mismatch")
+		}
 	}
 	if layout.Runtime != nil {
 		raw, err := saasRead(dir, "runtime.json", layout.Runtime.Size)
@@ -224,13 +248,38 @@ func saasCheckVersion(ctx context.Context, site *os.Root, manifest string, layou
 	return nil
 }
 
+func saasCopyStoredFile(ctx context.Context, root *os.Root, name string, size int64, destination io.Writer, buffer []byte) error {
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != size {
+		return errors.New("invalid stored release file")
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return errors.New("stored release file changed")
+	}
+	reader := &contextReader{ctx: ctx, r: io.LimitReader(file, size+1)}
+	n, err := io.CopyBuffer(destination, reader, buffer)
+	if err != nil {
+		return err
+	}
+	if n != size {
+		return errors.New("stored release file size changed")
+	}
+	return nil
+}
+
 func saasBuildLayout(ctx context.Context, site *os.Root, panelPath string, ref saasintegration.LocalPackage, acceptRuntime bool) (saasLayout, error) {
 	pkg, inbox, err := saasintegration.OpenLocalPackage(panelPath, ref)
 	if err != nil {
 		return saasLayout{}, err
 	}
 	defer inbox.Close()
-	layout := saasLayout{Files: pkg.Files, Runtime: pkg.Runtime, ExplicitAssetDelivery: pkg.ExplicitAssetDelivery}
+	layout := saasLayout{Files: pkg.Files, Runtime: pkg.Runtime, SiteRuntime: pkg.SiteRuntime, ExplicitAssetDelivery: pkg.ExplicitAssetDelivery}
 	if pkg.Runtime != nil {
 		if !acceptRuntime {
 			return saasLayout{}, errors.New("test activation does not support the managed runtime package")
@@ -291,6 +340,13 @@ func saasBuildLayout(ctx context.Context, site *os.Root, panelPath string, ref s
 			return saasLayout{}, errors.New("candidate runtime bundle changed")
 		}
 		if _, err := layout.decodeRuntime(raw, ref.Site); err != nil {
+			return saasLayout{}, err
+		}
+	}
+	if engine := pkg.SiteRuntime; engine != nil {
+		if err := saasWriteNew(dir, siteEngineArchiveName, 0600, func(w io.Writer) error {
+			return saasintegration.CopyVerifiedSiteRuntime(inbox, w, *engine)
+		}); err != nil {
 			return saasLayout{}, err
 		}
 	}
@@ -364,13 +420,17 @@ func (l saasLayout) staticIngress(base, host, listen, authority, revision, runti
 	// instance's variables_hash settings. The map selects between two
 	// digests set in the location; no location-level 'if' changes modules.
 	selectFile := "$sr_" + saasHash([]byte(host))[:26]
-	fmt.Fprintf(&out, "map $http_user_agent %s { default $saas_pc; ~*(mobile|android|iphone) $saas_mobile; }\n", selectFile)
+	deviceFiles := false
 	fmt.Fprintf(&out, "server { listen %s; server_name %s;\n", listen, host)
 	if managed != nil && managed.certDir != "" {
 		if managed.ipv6Port != 0 {
 			fmt.Fprintf(&out, "listen [::]:%d ssl;\n", managed.ipv6Port)
 		}
 		fmt.Fprintf(&out, "ssl_certificate %s/cert/fullchain.pem;\nssl_certificate_key %s/cert/key.pem;\nssl_protocols TLSv1.2 TLSv1.3;\n", managed.certDir, managed.certDir)
+		if managed.http2 {
+			out.WriteString("http2 on;\n")
+		}
+		out.WriteString("gzip on;\ngzip_vary on;\ngzip_min_length 1024;\ngzip_types text/css text/javascript application/javascript;\n")
 	}
 	// $host alone falls back to the first server name for HTTP/1.0
 	// requests without Host and may prefer the request-line authority.
@@ -379,7 +439,11 @@ func (l saasLayout) staticIngress(base, host, listen, authority, revision, runti
 	out.WriteString("if ($request_uri ~ \"^(?:[^?]*%|[^?]*/[.][.]?(?:/|[?]|$))\") { return 404; }\n")
 
 	fmt.Fprintf(&out, "add_header X-OpsView-Revision %s;\nadd_header Cache-Control no-store always;\nadd_header Vary User-Agent always;\nadd_header X-Content-Type-Options nosniff always;\n", revision)
-	out.WriteString("merge_slashes off;\nautoindex off;\ntypes {}\nlocation / { return 404; }\n")
+	out.WriteString("merge_slashes off;\nautoindex off;\ntypes {}\n")
+	livePages := l.livePages() && runtimeSocket != "" && managed != nil && managed.cdnRoutes
+	if !livePages {
+		out.WriteString("location / { return 404; }\n")
+	}
 	var assetProxy string
 	if runtimeSocket != "" {
 		upstreamHost := "$http_host"
@@ -389,6 +453,10 @@ func (l saasLayout) staticIngress(base, host, listen, authority, revision, runti
 		proxyBase := " client_max_body_size 96k; proxy_pass http://unix:" + runtimeSocket + "; proxy_set_header Host " + upstreamHost + "; proxy_set_header X-OpsView-Visitor-IP $remote_addr; proxy_set_header Connection close;"
 		proxy := proxyBase + ` proxy_set_header X-OpsView-CDN-Route ""; `
 		assetProxy = proxyBase + " proxy_set_header X-OpsView-CDN-Route 1;"
+		if livePages {
+			fmt.Fprintf(&out, "location / {%s }\n", proxy)
+			fmt.Fprintf(&out, "location ^~ /uploads/images/ {%s }\n", assetProxy)
+		}
 		fmt.Fprintf(&out, "location ^~ /__site/forms/ {%s }\n", proxy)
 		for _, u := range runtimeRoutes {
 			fmt.Fprintf(&out, "location = %q {%s }\n", u, proxy)
@@ -409,6 +477,9 @@ func (l saasLayout) staticIngress(base, host, listen, authority, revision, runti
 		}
 		entries := byRoute[u]
 		f, asset := entries[""]
+		if livePages && (!asset || strings.HasPrefix(u, "/uploads/images/")) {
+			continue
+		}
 		if !asset {
 			f = entries["pc"]
 			if f.Device == "" {
@@ -423,7 +494,11 @@ func (l saasLayout) staticIngress(base, host, listen, authority, revision, runti
 			continue
 		}
 		kind, _ := saasContentType(f)
-		fmt.Fprintf(&out, "location = %q { default_type %q; ", u, kind)
+		media, utf8 := strings.CutSuffix(kind, "; charset=utf-8")
+		fmt.Fprintf(&out, "location = %q { default_type %q; ", u, media)
+		if utf8 {
+			out.WriteString("charset utf-8; charset_types *; ")
+		}
 		if managed != nil {
 			out.WriteString("if ($request_method !~ \"^(GET|HEAD)$\") { return 405; } auth_request /__opsview/permit; error_page 403 = @saas_policy; ")
 		}
@@ -432,6 +507,7 @@ func (l saasLayout) staticIngress(base, host, listen, authority, revision, runti
 		} else {
 			// The map only chooses a fixed digest or yields a 404. There is no
 			// user input in the filesystem location and no fallback to disk.
+			deviceFiles = true
 			pc, mobile := "none", "none"
 			if entry, ok := entries["pc"]; ok {
 				pc = entry.SHA256
@@ -444,6 +520,9 @@ func (l saasLayout) staticIngress(base, host, listen, authority, revision, runti
 		out.WriteString("limit_except GET { deny all; } }\n")
 	}
 	out.WriteString("}\n")
+	if deviceFiles {
+		fmt.Fprintf(&out, "map $http_user_agent %s { default $saas_pc; ~*(mobile|android|iphone) $saas_mobile; }\n", selectFile)
+	}
 	return []byte(out.String()), nil
 }
 
@@ -464,4 +543,15 @@ func saasCheckCDN(ctx context.Context, site string, layout saasLayout) error {
 		}
 	}
 	return saasruntime.CheckCDNReferences(ctx, site, refs)
+}
+
+func copyStoredSiteEngine(ctx context.Context, root *os.Root, destination io.Writer, scope saasintegration.SiteRuntimeArchive) error {
+	digest := sha256.New()
+	if err := saasCopyStoredFile(ctx, root, siteEngineArchiveName, scope.ArchiveBytes, io.MultiWriter(destination, digest), nil); err != nil {
+		return err
+	}
+	if hex.EncodeToString(digest.Sum(nil)) != scope.ArchiveSHA256 {
+		return errors.New("stored site engine archive digest mismatch")
+	}
+	return nil
 }

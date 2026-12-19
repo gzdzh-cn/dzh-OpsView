@@ -6,6 +6,7 @@ import FilePermissionFields from '../components/FilePermissionFields.vue'
 import { usePageState } from '../composables/pageState'
 import { isAbort } from '../lib/query'
 import { cachedDirectorySizes } from '../lib/fileSizes'
+import { copyOrSelect } from '../lib/clipboard'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox, type InputInstance } from 'element-plus'
@@ -64,6 +65,7 @@ const breadcrumb = computed(() =>
 )
 const editOpen = ref(false),
   editPath = ref(''),
+  editReadOnly = ref(false),
   original = ref(''),
   content = ref(''),
   revision = ref(''),
@@ -175,10 +177,7 @@ async function refreshMeta() {
   }
 }
 async function open(row: Config) {
-  if (row.protected || row.special) {
-    ElMessage.warning('该项仅展示基础信息或受到保护')
-    return
-  }
+  if (row.special || row.attributesOnly) return fileAction('properties', [row])
   try {
     if (row.directory || (row.symlink && row.targetDirectory)) {
       await navigate(row.path)
@@ -194,6 +193,7 @@ async function edit(p: string) {
     const data = await op('read', { path: p })
     error.value = ''
     editPath.value = p
+    editReadOnly.value = !!data.readOnly
     content.value = data.text
     original.value = data.text
     revision.value = data.revision
@@ -203,6 +203,7 @@ async function edit(p: string) {
   }
 }
 async function save() {
+  if (editReadOnly.value) return
   saving.value = true
   try {
     const data = await op('write', {
@@ -225,6 +226,7 @@ async function save() {
   }
 }
 async function create(directory: boolean) {
+  if (readOnly.value) return
   try {
     const answer = await ElMessageBox.prompt(
       '输入名称，可使用中文及空格；不能包含 /、换行或空字节',
@@ -243,6 +245,7 @@ async function create(directory: boolean) {
       await load()
     } else {
       editPath.value = full
+      editReadOnly.value = false
       revision.value = ''
       original.value = ''
       content.value = ''
@@ -319,7 +322,7 @@ async function conflict() {
   return answer.value
 }
 async function paste() {
-  if (!clipboard.value) return
+  if (readOnly.value || !clipboard.value) return
   try {
     const current = clipboard.value
     const policy = await conflict()
@@ -567,9 +570,18 @@ watch(
   ],
   () => (permissionCount.value = ''),
 )
+const viewingPermissions = computed(() => permissionRows.value.some(row => row.readOnly || row.special || row.protected))
+const permissionBits = [4, 2, 1]
+function hasPermission(mode: string, index: number, bit: number) {
+  return !!(Number(mode.slice(-3)[index]) & bit)
+}
 async function permissions(rows = selection.value) {
   if (!rows.length) return
   permissionRows.value = rows
+  if (viewingPermissions.value) {
+    permissionOpen.value = true
+    return
+  }
   permission.value = {
     mode: '',
     owner: '',
@@ -601,6 +613,7 @@ async function permissionPreview() {
   }
 }
 async function savePermissions() {
+  if (viewingPermissions.value) return
   try {
     if (
       permission.value.modeDraft !== undefined &&
@@ -774,15 +787,23 @@ const table = ref<any>(),
   property = ref<Config>(),
   propertyOpen = ref(false)
 type FileAction = { key: string; label: string; disabled?: boolean; danger?: boolean }
+function mutationBlocked(rows: Config[]) {
+  return readOnly.value || rows.some(row => row.protected || row.special || row.canModify === false)
+}
+const selectionBlocked = computed(() => mutationBlocked(selection.value))
 function actionsFor(rows: Config[]): FileAction[] {
   const row = rows[0],
     one = rows.length === 1,
-    blocked = readOnly.value || rows.some((r) => r.protected || r.special),
+    blocked = mutationBlocked(rows),
     has = !!rows.length
   return [
     ...(one
       ? [
-          { key: 'open', label: row?.directory ? '打开目录' : '打开文件', disabled: blocked },
+          { key: 'open', label: row?.directory ? '打开目录' : '打开文件', disabled: row?.special || row?.attributesOnly },
+          { key: 'properties', label: '属性' },
+          { key: 'permissions', label: blocked ? '查看权限及所有者' : '权限' },
+          ...(row?.directory ? [{ key: 'size', label: '计算大小', disabled: directorySizes.value[row.path]?.loading }] : []),
+          { key: 'path', label: '复制路径' },
           { key: 'download', label: '下载', disabled: blocked || row?.directory || row?.symlink },
         ]
       : []),
@@ -790,13 +811,12 @@ function actionsFor(rows: Config[]): FileAction[] {
     { key: 'cut', label: '剪切', disabled: !has || blocked },
     { key: 'paste', label: '粘贴', disabled: !clipboard.value || blocked || taskBusy.value },
     { key: 'rename', label: '重命名', disabled: !one || blocked },
-    { key: 'permissions', label: '权限', disabled: !has || blocked },
+    ...(!one ? [{ key: 'permissions', label: '权限', disabled: !has || blocked }] : []),
     { key: 'compress', label: '压缩', disabled: !has || blocked || taskBusy.value },
     ...(one && /\.(zip|tar\.gz)$/i.test(row?.name || '')
       ? [{ key: 'extract', label: '解压', disabled: blocked || taskBusy.value }]
       : []),
-    { key: 'favorite', label: '收藏目录', disabled: !one || !row?.directory || blocked },
-    { key: 'properties', label: '属性', disabled: !one || blocked },
+    { key: 'favorite', label: '收藏目录', disabled: !one || !row?.directory },
     { key: 'delete', label: '移入回收站', disabled: !has || blocked, danger: true },
     ...(!has
       ? [
@@ -848,6 +868,12 @@ async function fileAction(key: string, rows = [...selection.value]) {
         break
       case 'delete':
         await batch('delete', rows)
+        break
+      case 'size':
+        await calculate(row)
+        break
+      case 'path':
+        await copyOrSelect(row!.path)
         break
       case 'properties':
         property.value = await op('stat', { path: row!.path })
@@ -996,16 +1022,17 @@ onUnmounted(() => {
           取消收藏
         </el-button>
       </div>
-      <div class="file-actions">
+      <div class="file-actions" :title="readOnly ? 'SaaS 托管目录，仅支持查看' : undefined">
+        <el-tag v-if="readOnly" type="info" effect="plain">托管目录 · 只读</el-tag>
         <el-button :disabled="readOnly || uploadBusy" type="primary" @click="uploadInput?.click()">
           上传文件
         </el-button>
         <el-button :disabled="readOnly" @click="create(false)">新建文件</el-button>
         <el-button :disabled="readOnly" @click="create(true)">新建目录</el-button>
-        <el-button :disabled="!selection.length || readOnly" @click="fileAction('copy')">
+        <el-button :disabled="!selection.length || selectionBlocked" @click="fileAction('copy')">
           复制
         </el-button>
-        <el-button :disabled="!selection.length || readOnly" @click="fileAction('cut')">
+        <el-button :disabled="!selection.length || selectionBlocked" @click="fileAction('cut')">
           剪切
         </el-button>
         <el-button :disabled="!clipboard || readOnly || taskBusy" @click="paste">
@@ -1015,17 +1042,17 @@ onUnmounted(() => {
           <el-button>更多操作</el-button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item :disabled="!selection.length || readOnly" @click="permissions()">
-                修改权限
+              <el-dropdown-item :disabled="!selection.length || (selectionBlocked && selection.length !== 1)" @click="permissions()">
+                {{ selectionBlocked ? '查看权限及所有者' : '修改权限' }}
               </el-dropdown-item>
               <el-dropdown-item
-                :disabled="!selection.length || readOnly || taskBusy"
+                :disabled="!selection.length || selectionBlocked || taskBusy"
                 @click="archive('compress')"
               >
                 压缩
               </el-dropdown-item>
               <el-dropdown-item
-                :disabled="directorySizes[path]?.loading || readOnly"
+                :disabled="directorySizes[path]?.loading"
                 @click="calculate()"
               >
                 计算大小
@@ -1033,7 +1060,7 @@ onUnmounted(() => {
               <el-dropdown-item @click="favorite(path)">收藏当前目录</el-dropdown-item>
               <el-dropdown-item @click="loadTrash">回收站</el-dropdown-item>
               <el-dropdown-item
-                :disabled="!selection.length || readOnly"
+                :disabled="!selection.length || selectionBlocked"
                 divided
                 @click="batch('delete')"
               >
@@ -1077,8 +1104,8 @@ onUnmounted(() => {
         >
           搜索本目录
         </el-button>
-        <el-button :disabled="taskBusy || readOnly" @click="search(false)">搜索子目录</el-button>
-        <el-button :disabled="taskBusy || readOnly" @click="search(true)">内容搜索</el-button>
+        <el-button :disabled="taskBusy" @click="search(false)">搜索子目录</el-button>
+        <el-button :disabled="taskBusy" @click="search(true)">内容搜索</el-button>
         <el-checkbox
           v-model="hidden"
           @change="
@@ -1135,7 +1162,7 @@ onUnmounted(() => {
         <el-table-column
           type="selection"
           width="48"
-          :selectable="(r: Config) => !r.protected && !r.special"
+          :selectable="(r: Config) => !r.special || r.readOnly"
         />
         <el-table-column label="文件名称" prop="name" min-width="250" sortable="custom">
           <template #default="{ row }">
@@ -1150,7 +1177,7 @@ onUnmounted(() => {
         </el-table-column>
         <el-table-column label="权限 / 所有者" min-width="170">
           <template #default="{ row }">
-            <el-button link :disabled="row.protected" @click="permissions([row])">
+            <el-button link @click="permissions([row])">
               {{ row.mode }} / {{ row.owner }}:{{ row.group }}
             </el-button>
           </template>
@@ -1160,7 +1187,7 @@ onUnmounted(() => {
             <el-button
               v-if="row.directory"
               link
-              :disabled="row.protected || directorySizes[row.path]?.loading"
+              :disabled="directorySizes[row.path]?.loading"
               :title="
                 directorySizes[row.path]?.error ||
                 (directorySizes[row.path]?.bytes !== undefined ? '重新计算' : '计算目录大小')
@@ -1234,10 +1261,10 @@ onUnmounted(() => {
               v-if="!row.directory && !row.symlink"
               link
               type="primary"
-              :disabled="row.protected || row.special"
-              @click="edit(row.path)"
+              :title="row.attributesOnly || row.special ? '查看属性' : undefined"
+              @click="open(row)"
             >
-              编辑
+              {{ row.readOnly || row.special ? '查看' : '编辑' }}
             </el-button>
             <el-button
               v-if="!row.directory"
@@ -1251,7 +1278,6 @@ onUnmounted(() => {
             <el-dropdown @command="(key: string) => fileAction(key, [row])">
               <el-button
                 link
-                :disabled="row.protected || row.special"
                 :aria-label="row.name + ' 更多操作'"
               >
                 更多
@@ -1294,7 +1320,7 @@ onUnmounted(() => {
         />
       </div>
       <div class="file-path-note">
-        <span>{{ path }} · 上传上限 2 GiB · 删除默认保留 30 天</span>
+        <span>{{ path }}<template v-if="!readOnly"> · 上传上限 2 GiB · 删除默认保留 30 天</template></span>
         <span v-if="directorySizes[path]" class="file-directory-total">
           目录大小：
           <el-button
@@ -1382,7 +1408,7 @@ onUnmounted(() => {
     <el-descriptions v-if="property" :column="1" border>
       <el-descriptions-item label="路径">{{ property.path }}</el-descriptions-item>
       <el-descriptions-item label="类型">
-        {{ property.symlink ? '符号链接' : property.directory ? '文件夹' : '文件' }}
+        {{ property.fileType || (property.symlink ? '符号链接' : property.directory ? '文件夹' : '文件') }}
       </el-descriptions-item>
       <el-descriptions-item v-if="property.target" label="链接目标">
         {{ property.target }}
@@ -1390,6 +1416,9 @@ onUnmounted(() => {
       <el-descriptions-item label="大小">
         {{ property.directory ? '请在列表中计算' : size(property.size) }}
       </el-descriptions-item>
+      <el-descriptions-item v-if="property.architecture" label="架构">{{ property.architecture }}</el-descriptions-item>
+      <el-descriptions-item v-if="property.version" label="版本">{{ property.version }}</el-descriptions-item>
+      <el-descriptions-item v-if="property.sha256" label="SHA-256"><code class="file-digest">{{ property.sha256 }}</code></el-descriptions-item>
       <el-descriptions-item label="修改时间">{{ date(property.modifiedAt) }}</el-descriptions-item>
       <el-descriptions-item label="权限">{{ property.mode }}</el-descriptions-item>
       <el-descriptions-item label="所有者 / 用户组">
@@ -1399,17 +1428,19 @@ onUnmounted(() => {
   </AppDialog>
   <AppDialog
     v-model="editOpen"
-    :title="'编辑 ' + editPath"
+    :title="(editReadOnly ? '查看 ' : '编辑 ') + editPath"
     width="85%"
     :close-on-click-modal="false"
     destroy-on-close
   >
-    <p class="form-help">UTF-8 文本 · Ctrl/⌘ F 搜索 · 保存时检查外部修改</p>
-    <CodeEditor v-model="content" />
+    <p class="form-help">
+      UTF-8 文本 · Ctrl/⌘ F 搜索{{ editReadOnly ? ' · 只读' : ' · 保存时检查外部修改' }}
+    </p>
+    <CodeEditor :key="String(editReadOnly)" v-model="content" :readonly="editReadOnly" label="文件内容" />
     <template #footer>
       <el-button @click="edit(editPath)">重新载入</el-button>
-      <el-button @click="editOpen = false">取消</el-button>
-      <el-button type="primary" @click="diffOpen = true">查看差异并保存</el-button>
+      <el-button @click="editOpen = false">{{ editReadOnly ? '关闭' : '取消' }}</el-button>
+      <el-button v-if="!editReadOnly" type="primary" @click="diffOpen = true">查看差异并保存</el-button>
     </template>
   </AppDialog>
   <AppDialog v-model="diffOpen" title="确认文件修改" width="75%">
@@ -1420,6 +1451,24 @@ onUnmounted(() => {
     </template>
   </AppDialog>
   <AppDialog size="small" v-model="permissionOpen" title="权限与所有者" width="540px">
+    <template v-if="viewingPermissions">
+      <div v-for="row in permissionRows" :key="row.path">
+        <el-descriptions :column="1" border>
+          <el-descriptions-item label="名称">{{ row.name }}</el-descriptions-item>
+          <el-descriptions-item label="所有者 / 所属组">{{ row.owner }} / {{ row.group }}</el-descriptions-item>
+          <el-descriptions-item label="权限数值">{{ row.mode }}</el-descriptions-item>
+        </el-descriptions>
+        <table class="file-permission-grid">
+          <thead><tr><th></th><th>读取</th><th>写入</th><th>执行</th></tr></thead>
+          <tbody><tr v-for="(label, index) in ['所有者', '用户组', '其他用户']" :key="label">
+            <th>{{ label }}</th>
+            <td v-for="bit in permissionBits" :key="bit"><el-checkbox :model-value="hasPermission(row.mode, index, bit)" disabled /></td>
+          </tr></tbody>
+        </table>
+        <p v-if="row.readOnly" class="form-help">SaaS 托管项目，权限由平台统一管理。</p>
+      </div>
+    </template>
+    <template v-else>
     <p class="form-help">已选择 {{ permissionRows.length }} 项；混合值及空白字段保持不变。</p>
     <FilePermissionFields
       v-model="permission"
@@ -1431,9 +1480,10 @@ onUnmounted(() => {
       计算影响范围
     </el-button>
     <p>{{ permissionCount }}</p>
+    </template>
     <template #footer>
-      <el-button @click="permissionOpen = false">取消</el-button>
-      <el-button type="primary" @click="savePermissions">应用</el-button>
+      <el-button @click="permissionOpen = false">{{ viewingPermissions ? '关闭' : '取消' }}</el-button>
+      <el-button v-if="!viewingPermissions" type="primary" @click="savePermissions">应用</el-button>
     </template>
   </AppDialog>
   <AppDialog v-model="trashOpen" title="文件回收站" width="85%">

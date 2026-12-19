@@ -230,6 +230,9 @@ func (e *Engine) saasActivateManagedRelease(ctx context.Context, ref model.Resou
 			return nil, err
 		}
 	}
+	if err := service.prepareSiteDirectory(ctx, layout, owner.Site); err != nil {
+		return nil, fmt.Errorf("prepare site project: %w", err)
+	}
 	if err := service.start(ctx, definition, target.Domain); err != nil {
 		return nil, err
 	}
@@ -349,6 +352,12 @@ func (e *Engine) saasActivateManagedRelease(ctx context.Context, ref model.Resou
 			}
 		}
 	}
+	if err := service.publishSiteDirectory(ctx, layout, owner.Site); err != nil {
+		return model.Config{"state": "reconcile"}, err
+	}
+	if err := service.retireSiteVersions(ctx, workspace, layout, owner.Site); err != nil {
+		return model.Config{"state": "reconcile"}, err
+	}
 	if err := saasJSON(workspace, "active.json", owned); err != nil {
 		return model.Config{"state": "reconcile"}, err
 	}
@@ -457,6 +466,18 @@ func (e *Engine) saasSaveManagedActive(site model.Resource, active saasManagedAc
 		return model.Config{"state": "reconcile"}, err
 	}
 	result := model.Config{"state": "active", "configHash": active.ConfigHash, "manifest_sha256": active.Version.Manifest, "active_revision": active.Version.Revision}
+	location, err := os.OpenRoot(filepath.Join(e.Root, "saas-managed", site.ID))
+	if err != nil {
+		return nil, err
+	}
+	defer location.Close()
+	layout, err := saasLoadLayout(location, active.Version.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	if layout.SiteRuntime != nil && layout.SiteRuntime.Directory != nil {
+		result["siteProjectRoot"] = layout.SiteRuntime.Directory.Root()
+	}
 	if active.Spec.TargetHandoff != "" {
 		result["target_handoff_receipt_id"] = active.Spec.TargetHandoff
 		result["access_mode"] = dao.SitePolicyMode(site)

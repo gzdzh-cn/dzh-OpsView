@@ -72,6 +72,14 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 
 	r := op.Resource
 	switch op.Name {
+	case "site.process-stop", "site.process-start", "site.process-restart":
+		stored, err := e.load(r.ID)
+		if err != nil || stored.Config.String("type") != "managed" || stored.Config.String("saasReplica") != "" {
+			return nil, errors.New("项目未登记")
+		}
+		return e.app(ctx, model.Operation{Name: "app." + strings.TrimPrefix(op.Name, "site.process-"), Resource: managedSiteProcess(stored)}, log)
+	}
+	switch op.Name {
 	case "site.delete", "site.apply", "site.stop", "site.resume", "site.certificate", "site.renew", "site.saas-prepare":
 		if prepared, err := e.load(r.ID); err == nil && prepared.Config.String("saasPrepareDomainGroup") != "" {
 			return nil, errors.New("域名组准备入口须通过原迁移任务处理")
@@ -304,6 +312,13 @@ func (e *Engine) site(ctx context.Context, op model.Operation, log func(string))
 		}
 	}
 	for _, other := range e.states() {
+		if other.Kind == "project" && strings.HasPrefix(other.ID, "project-") {
+			for _, host := range logic.SiteDomainNames(r.Config) {
+				if other.Name == host {
+					return nil, errors.New("域名已由托管项目使用")
+				}
+			}
+		}
 		if other.Kind != "site" || other.ID == r.ID || other.Config.String("instanceId") != inst.ID {
 			continue
 		}
@@ -911,7 +926,10 @@ func (e *Engine) renderSiteServer(r, inst model.Resource, base string, tlsOnly b
 	if r.Config.String("type") == "proxy" || r.Config.String("type") == "app" || r.Config.String("type") == "managed" {
 		if routes, _ := logic.SiteProxyRoutes(r.Config); len(routes) > 0 {
 			_, locations := renderProxyRoutes(r, redirect)
-			return conf + locations + "}\n"
+			if r.Config.String("type") != "managed" {
+				return conf + locations + "}\n"
+			}
+			conf += locations
 		}
 		conf += siteDefaultLocation(r, redirect+"  proxy_pass "+siteUpstream(r)+";\n  proxy_http_version 1.1;\n  proxy_set_header Host "+siteProxyHost(r)+";\n  proxy_set_header Upgrade $http_upgrade;\n  proxy_set_header Connection $opsview_connection;\n  proxy_set_header X-Real-IP $remote_addr;\n  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n  proxy_set_header X-Forwarded-Proto $scheme;\n")
 	} else {
@@ -1172,4 +1190,30 @@ func (e *Engine) certificateClientConfig(ctx context.Context, r model.Resource) 
 		}
 	}
 	return cfg, client, nil
+}
+
+func (e *Engine) projectRead(ctx context.Context, op model.Operation) (model.Config, error) {
+	r := op.Resource
+	code := filepath.Base(r.Config.String("saasProjectRoot"))
+	if !logic.Name.MatchString(code) || !logic.Name.MatchString(r.Config.String("instanceId")) {
+		return nil, errors.New("无效的项目登记")
+	}
+	var text string
+	var err error
+	switch op.Name {
+	case "site.process-logs":
+		text, err = output(ctx, "journalctl", "-u", "opsview-saas-"+code+".service", "-n", "200", "--no-pager")
+	case "site.logs":
+		file := "access.log"
+		if op.Params.String("kind") == "error" {
+			file = "error.log"
+		}
+		text, err = tail(filepath.Join(e.Root, "sites", "project-"+code, "logs", file), 200)
+	case "site.configuration":
+		data, readErr := os.ReadFile(filepath.Join(e.Root, "instances", r.Config.String("instanceId"), "conf/sites", "saas-"+code+".conf"))
+		return model.Config{"current": string(data)}, readErr
+	default:
+		return nil, errors.New("SaaS 托管项目只允许查看和重启")
+	}
+	return model.Config{"content": projectSafeText(text)}, err
 }

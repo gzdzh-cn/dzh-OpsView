@@ -264,7 +264,7 @@ func (e *Engine) saasLocalRelease(ctx context.Context, op model.Operation, log f
 			if disk := saasintegration.AvailableDisk(root.Name()); disk == nil || *disk < 640<<20 {
 				return saasReply("disk_insufficient", active)
 			}
-			if err := saasLayoutBudget(root, next.Manifest); err != nil {
+			if err := saasLayoutBudget(root, next.Manifest, 8); err != nil {
 				return saasReply("disk_insufficient", active)
 			}
 			if _, err := saasBuildLayout(ctx, root, p.String("panel_dir"), ref, false); err != nil {
@@ -395,29 +395,35 @@ func validSaaSJournal(j saasJournal, owner saasOwner, request string) bool {
 		(j.Old == (saasActivated{}) || saasID.MatchString(j.Old.Revision) && saasDigest.MatchString(j.Old.Manifest))
 }
 
-func saasLayoutBudget(root *os.Root, hash string) error {
+func saasLayoutBudget(root *os.Root, hash string, limit int) error {
 	f, err := root.Open("versions")
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	items, err := f.ReadDir(18)
-	if err != nil && !errors.Is(err, io.EOF) {
+	if _, err := root.Lstat("versions/" + hash); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	n := 0
-	for _, item := range items {
-		if item.Name() == hash {
+	count := 0
+	for {
+		items, err := f.ReadDir(32)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		for _, item := range items {
+			if saasDigest.MatchString(item.Name()) {
+				count++
+			}
+		}
+		if count >= limit {
+			return errors.New("immutable version budget reached")
+		}
+		if errors.Is(err, io.EOF) {
 			return nil
 		}
-		if saasDigest.MatchString(item.Name()) {
-			n++
-		}
 	}
-	if n >= 8 {
-		return errors.New("immutable version budget reached")
-	}
-	return nil
 }
 
 func saasCommit(root *os.Root, j saasJournal) (model.Config, error) {

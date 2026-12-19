@@ -330,7 +330,13 @@ func (a *App) runSaaSSiteLifecycle(ctx context.Context, task model.Task, op mode
 	}
 	p["aliasPlan"] = aliases
 	p["saasNodeAddresses"] = policy.Addresses
-	worker, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	// Recycle reads, compresses and verifies retained releases before any
+	// ingress change. A site with several releases can exceed five minutes.
+	budget := 5 * time.Minute
+	if scope == api.SiteRecycleScope || scope == api.SiteRestoreScope {
+		budget = 15 * time.Minute
+	}
+	worker, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	done := make(chan struct{})
 	go func() {

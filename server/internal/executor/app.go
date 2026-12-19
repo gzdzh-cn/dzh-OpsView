@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"gopkg.in/yaml.v3"
+	"net"
 	"opsview/internal/logic"
 	"opsview/internal/model"
 	"opsview/internal/security"
@@ -15,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -120,12 +122,31 @@ func (e *Engine) app(ctx context.Context, op model.Operation, log func(string)) 
 		if err = security.WriteAtomic(envPath, []byte(b.String()), 0600); err != nil {
 			return nil, err
 		}
-		body := fmt.Sprintf("User=%s\nGroup=%s\nSupplementaryGroups=\nWorkingDirectory=%s\nEnvironmentFile=%s\nExecStart=%s\nNoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\nProtectHome=true\nReadWritePaths=%s\n", r.Config.String("user"), u.Gid, strings.ReplaceAll(base, "%", "%%"), strings.ReplaceAll(envPath, "%", "%%"), strings.Join(parts, " "), unitQuote(base))
+		workingDir := base
+		if r.Kind == "site-process" {
+			if err := logic.ValidateSiteOptions(model.Config{"runningDirectory": r.Config.String("runningDirectory")}); err != nil {
+				return nil, err
+			}
+			workingDir = filepath.Join(base, r.Config.String("runningDirectory"))
+			if real, err := filepath.EvalSymlinks(workingDir); err != nil || real != workingDir {
+				return nil, errors.New("项目工作目录无效")
+			}
+		}
+		body := fmt.Sprintf("User=%s\nGroup=%s\nSupplementaryGroups=\nWorkingDirectory=%s\nEnvironmentFile=%s\nExecStart=%s\nNoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\nProtectHome=true\nReadWritePaths=%s\n", r.Config.String("user"), u.Gid, strings.ReplaceAll(workingDir, "%", "%%"), strings.ReplaceAll(envPath, "%", "%%"), strings.Join(parts, " "), unitQuote(base))
 		sandbox, err := e.siteSandbox(ctx, r)
 		if err != nil {
 			return nil, err
 		}
 		body += sandbox
+		if socket := r.Config.String("socketPath"); socket != "" {
+			if r.Kind != "site-process" || filepath.Dir(socket) != base || !r.Config.Bool("runtimeIsolation") {
+				return nil, errors.New("Socket 需要本站根目录和运行隔离")
+			}
+			// Run as the application user inside the service sandbox after every
+			// restart. Pass the validated path as argv, never as script source.
+			const grantSocket = `until test -S "$1"; do sleep 0.1; done; test -O "$1" && test ! -L "$1" && exec /usr/bin/setfacl -m u:www-data:rw-,o:--- -- "$1"`
+			body += "ExecStartPost=/usr/bin/timeout 10 /bin/sh -c " + unitQuote(grantSocket) + " socket-acl " + unitQuote(socket) + "\n"
+		}
 		if !r.Config.Bool("runtimeIsolation") {
 			if err = run(ctx, log, "", nil, nil, "chown", "--no-dereference", r.Config.String("user"), base); err != nil {
 				return nil, err
@@ -137,6 +158,28 @@ func (e *Engine) app(ctx context.Context, op model.Operation, log func(string)) 
 		if r.Config.Int("port") > 0 {
 			if err = waitPort(ctx, r.Config.Int("port")); err != nil {
 				return nil, err
+			}
+		}
+		if socket := r.Config.String("socketPath"); socket != "" {
+			if r.Kind != "site-process" || filepath.Dir(socket) != base {
+				return nil, errors.New("Socket 超出项目范围")
+			}
+			ready := false
+			deadline := time.Now().Add(10 * time.Second)
+			for ctx.Err() == nil && time.Now().Before(deadline) {
+				info, err := os.Lstat(socket)
+				if err == nil && info.Mode()&os.ModeSocket != 0 && strconv.Itoa(int(info.Sys().(*syscall.Stat_t).Uid)) == u.Uid {
+					conn, err := net.DialTimeout("unix", socket, time.Second)
+					if err == nil {
+						conn.Close()
+						ready = true
+						break
+					}
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			if !ready {
+				return nil, errors.New("项目 Socket 归属或连接核验失败")
 			}
 		}
 		if health := r.Config.String("healthURL"); health != "" {

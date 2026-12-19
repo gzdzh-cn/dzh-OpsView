@@ -21,6 +21,9 @@ func (c *Controller) files(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "文件操作无效")
 		return
 	}
+	if c.denyProjectFiles(w, r, p) {
+		return
+	}
 	op := model.Operation{Name: "files." + action, Params: p}
 	if p.String("scope") != "server" {
 		res, err := c.App.Store.Resource(p.String("resourceId"))
@@ -84,6 +87,9 @@ func (c *Controller) fileTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == "PUT" {
 		r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
+	}
+	if (r.Method == "GET" || r.Method == "HEAD") && c.denyProjectFiles(w, r, model.Config{"action": "download", "path": r.URL.Query().Get("path")}) {
+		return
 	}
 	if r.Method == "GET" {
 		c.App.Store.Audit("files.download:"+r.URL.Query().Get("path"), "", clientIP(r))

@@ -23,6 +23,9 @@ func (c *Controller) siteDeletePreview(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &p) {
 		return
 	}
+	if c.denyProjectDeletion(w, r, p.Items) {
+		return
+	}
 	plan, err := c.App.SiteDeletePlan(r.Context(), p.Items)
 	if err != nil {
 		fail(w, 409, err.Error())
@@ -51,6 +54,9 @@ func (c *Controller) applySiteDelete(w http.ResponseWriter, r *http.Request, id 
 	var preview model.SiteDeletePreview
 	if !confirmed || c.App.Store.Setting("site-delete-preview:"+id, &preview) != nil || preview.Session == "" || preview.Session != siteDeleteSession(r) {
 		fail(w, 409, "请先预览并确认删除影响")
+		return
+	}
+	if c.denyProjectDeletion(w, r, preview.Items) {
 		return
 	}
 	for _, item := range preview.Items {

@@ -102,6 +102,55 @@ test('sidebar navigates all embedded management pages without missing assets', a
   expect(missingAssets).toEqual([])
   expect(errors).toEqual([])
 })
+test('managed SaaS project opens its published theme in the read-only file manager', async ({ page }) => {
+  const root = '/www/wwwroot/nnkfc5/kslg5j'
+  const theme = `${root}/template/webman-default`
+  const name = 'managed.example.test'
+  const site = {
+    id: 'saas-project-fixture', kind: 'site', name, revision: 1, status: 'ready',
+    config: { type: 'proxy', domains: name, instanceId: nginxFixture.id, saasProjectRoot: root, saasReplica: "fixture", executable: `${root}/site-state/bin/current/cms-site`, arguments: `["serve"]` },
+  }
+  const directories = new Map([
+    [`${root}/template`, ['webman-default']],
+    [theme, ['pc', 'mobile']],
+    [`${theme}/pc`, ['index.htm']],
+  ])
+  const source = `${theme}/pc/index.htm`
+  await page.route('**/api/v1/resources', (route) => route.fulfill({ json: [nginxFixture, site] }))
+  await page.route('**/api/v1/files', (route) => {
+    const { action, path } = route.request().postDataJSON()
+    if (action === 'metadata') return route.fulfill({ json: { favorites: [], shortcuts: [] } })
+    if (action === 'read') {
+      expect(path).toBe(source)
+      return route.fulfill({ json: { readOnly: true, text: '{eyou:include file="header.htm" /}', revision: 'active' } })
+    }
+    expect(action).toBe('list')
+    const names = directories.get(path) || []
+    const items = names.map((entry) => ({
+      name: entry, path: `${path}/${entry}`, directory: directories.has(`${path}/${entry}`) || entry === 'mobile',
+      readOnly: true, protected: true, mode: '0750', owner: 'root', group: 'site',
+    }))
+    return route.fulfill({ json: { path, items, total: items.length, readOnly: true } })
+  })
+  await page.goto('/sites')
+  await page.getByText('其他项目', { exact: true }).click()
+  await page.getByRole('row').filter({ hasText: name }).getByRole('button', { name: '设置', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: /通用项目管理/ })
+  await expect(settings.getByRole('button', { name: '保存配置' })).toBeDisabled()
+  await expect(settings).toContainText(`${root}/site-state/bin/current/cms-site`)
+  await expect(settings).toContainText('serve')
+  await settings.getByRole('button', { name: '网站目录' }).click()
+  await expect(settings.locator('input[readonly]')).toHaveValue(root)
+  await settings.getByRole('button', { name: '打开主题目录' }).click()
+  await page.getByRole('button', { name: 'webman-default', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'mobile', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'pc', exact: true }).click()
+  await page.getByRole('button', { name: 'index.htm', exact: true }).click()
+  const viewer = page.getByRole('dialog', { name: `查看 ${source}` })
+  await expect(viewer).toContainText('只读')
+  await expect(viewer.getByRole('button', { name: '查看差异并保存' })).toHaveCount(0)
+})
+
 test('SSL library and website settings deploy only a covering certificate', async ({ page }) => {
   const site = {
     id: 'ssl-site', kind: 'site', name: 'ssl.example.test', status: 'ready', revision: 4,
@@ -563,6 +612,19 @@ const nginxFixture = {
   revision: 1,
   config: { software: 'nginx', version: '1.30.6', mode: 'native', port: 80 },
 }
+test('active external Nginx prevents installing another web server', async ({ page }) => {
+  await page.route('**/api/v1/resources', route => route.fulfill({ json: [] }))
+  await page.route('**/api/v1/system', route => route.fulfill({ json: { externalWebService: 'nginx' } }))
+  await page.goto('/sites')
+  await expect(page.getByText('Nginx 已由系统管理')).toBeVisible()
+  await expect(page.getByRole('button', { name: '安装 Nginx' })).toHaveCount(0)
+  await page.goto('/software')
+  for (const name of ['Nginx', 'Caddy']) {
+    const row = page.getByRole('row').filter({ hasText: name }).first()
+    if (name === 'Nginx') await expect(row.getByText('外部管理', { exact: true })).toBeVisible()
+    await expect(row.getByRole('button', { name: '安装', exact: true })).toBeDisabled()
+  }
+})
 test('websites offer both Web engines and expose exact tab columns', async ({ page }) => {
   await page.route('**/api/v1/resources', (route) => route.fulfill({ json: [] }))
   await page.goto('/sites')
@@ -591,7 +653,7 @@ test('websites offer both Web engines and expose exact tab columns', async ({ pa
     ['反向代理', ['', '域名', '状态', '代理地址', '日流量', '备注', 'SSL', '操作']],
     [
       '其他项目',
-      ['', '项目名称', '状态', '运行端口', '根目录', '到期时间', '备注', 'SSL', '操作'],
+      ['', '项目名称', '状态', '运行入口', '根目录', '到期时间', '备注', 'SSL', '操作'],
     ],
   ] as const) {
     await page.getByRole('tab', { name: tab, exact: true }).click()

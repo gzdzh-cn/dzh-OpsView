@@ -29,6 +29,10 @@ type saasCandidateProof struct {
 	State   string
 }
 
+// Managed sites can publish automatically on content changes. Keep enough
+// revisions for routine builds without silently retiring rollback targets.
+const saasManagedVersionLimit = 32
+
 // A candidate receipt attests only to private static validation. It does not
 // create, enable or reload the site's configured public virtual host.
 func (e *Engine) saasCandidate(ctx context.Context, op model.Operation) (model.Config, error) {
@@ -185,7 +189,7 @@ func (e *Engine) saasCandidate(ctx context.Context, op model.Operation) (model.C
 	if action == "status" {
 		return status("pending_verification", saved)
 	}
-	if disk := saasintegration.AvailableDisk(workspace.Name()); disk == nil || *disk < 640<<20 || saasLayoutBudget(workspace, saved.Manifest) != nil {
+	if disk := saasintegration.AvailableDisk(workspace.Name()); disk == nil || *disk < 640<<20 || saasLayoutBudget(workspace, saved.Manifest, saasManagedVersionLimit) != nil {
 		return status("disk_insufficient", saved)
 	}
 	pkg := saasintegration.LocalPackage{Node: owner.Node, Principal: owner.Principal, Site: owner.Site, Upload: saved.Upload, Manifest: saved.Manifest, Namespace: saved.Namespace}

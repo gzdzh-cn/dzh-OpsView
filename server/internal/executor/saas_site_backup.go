@@ -337,7 +337,10 @@ func readSaaSSiteBackup(ctx context.Context, base *os.Root, binding saasSiteBack
 		return saasSiteBackupReceipt{}, errSaaSConflict
 	}
 	sum, n, err := saasSiteArchiveDigest(ctx, base, dir+"/"+saasSiteArchive)
-	if err != nil || sum != receipt.SHA256 || n != receipt.Bytes {
+	if err != nil {
+		return saasSiteBackupReceipt{}, err
+	}
+	if sum != receipt.SHA256 || n != receipt.Bytes {
 		return saasSiteBackupReceipt{}, errSaaSConflict
 	}
 	return receipt, saasSyncDir(base, ".")
@@ -358,8 +361,11 @@ func saasSiteArchiveDigest(ctx context.Context, root *os.Root, name string) (str
 		return "", 0, errSaaSConflict
 	}
 	h := sha256.New()
-	n, err := io.Copy(h, &contextReader{ctx: ctx, r: io.LimitReader(f, st.Size()+1)})
-	if err != nil || n != st.Size() {
+	n, err := io.CopyBuffer(h, &contextReader{ctx: ctx, r: io.LimitReader(f, st.Size()+1)}, make([]byte, 1<<20))
+	if err != nil {
+		return "", 0, errors.Join(errSaaSConflict, err)
+	}
+	if n != st.Size() {
 		return "", 0, errSaaSConflict
 	}
 	return hex.EncodeToString(h.Sum(nil)), n, ctx.Err()

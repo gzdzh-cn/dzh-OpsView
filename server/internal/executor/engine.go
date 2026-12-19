@@ -32,6 +32,7 @@ type Engine struct {
 	TrustDir               string
 	SocketGID              int
 	socketPath             string
+	budgetUsage            func() (int, int)
 	Vault                  *security.Vault
 	fileMu                 sync.Mutex
 	mu                     sync.Mutex
@@ -95,6 +96,15 @@ func (e *Engine) Serve(ctx context.Context, socket string) error {
 	if err := e.Initialize(); err != nil {
 		return err
 	}
+	if enabled := os.Getenv("OPSVIEW_SAAS_BUDGET_PROJECTS"); enabled != "" && projectBudget != nil {
+		stop, err := projectBudget(e, ctx, enabled)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "SaaS 节点协调不可用", err)
+		} else {
+			defer stop()
+		}
+	}
+
 	if err := os.MkdirAll(filepath.Dir(socket), 0750); err != nil {
 		return err
 	}
@@ -146,7 +156,20 @@ func (e *Engine) Serve(ctx context.Context, socket string) error {
 	}
 	return err
 }
+
+var projectBudget func(*Engine, context.Context, string) (func(), error)
+var projectHandler func(*Engine, http.ResponseWriter, *http.Request)
+var restartProject func(*Engine, context.Context, model.Resource) (model.Config, error)
+
 func (e *Engine) handle(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/saas-project" && projectHandler != nil {
+		projectHandler(e, w, r)
+		return
+	}
+	if r.URL.Path == saasSiteBuildPath {
+		e.handleSaaSSiteBuild(w, r)
+		return
+	}
 	if r.URL.Path == saasTargetHandoffUploadPath || r.URL.Path == saasTargetHandoffStatusPath {
 		e.handleSaaSTargetHandoff(w, r)
 		return
@@ -219,6 +242,20 @@ func (e *Engine) Execute(ctx context.Context, op model.Operation, log func(strin
 	}
 	if strings.HasPrefix(op.Name, "ssl.") {
 		return e.certificateLibrary(ctx, op, log)
+	}
+	if op.Name == "site.project-restart" && restartProject != nil {
+		return restartProject(e, ctx, op.Resource)
+	}
+	if op.Resource.Kind == "site" && op.Resource.Config.String("saasReplica") != "" {
+		project, err := e.load("project-" + filepath.Base(op.Resource.Config.String("saasProjectRoot")))
+		var entry struct{ Root, Site string }
+		if err != nil || project.Kind != "project" || project.Name != op.Resource.Name || json.Unmarshal([]byte(project.Config.String("registration")), &entry) != nil || entry.Site != op.Resource.Config.String("saasReplica") || entry.Root != op.Resource.Config.String("saasProjectRoot") {
+			return nil, errors.New("项目归属校验失败")
+		}
+		if op.Name == "site.project-registration" {
+			return model.Config{"registration": projectRegistration([]byte(project.Config.String("registration")))}, nil
+		}
+		return e.projectRead(ctx, op)
 	}
 	storedDatabase := strings.HasPrefix(op.Name, "database.") && op.Name != "database.create"
 	if storedDatabase {
@@ -304,7 +341,7 @@ func (e *Engine) Execute(ctx context.Context, op model.Operation, log func(strin
 		return e.saasSitePolicy(ctx, op, log)
 	case op.Name == saasSiteBackupSeal:
 		return e.saasSiteBackup(ctx, op, log)
-	case op.Name == saasSiteRecycle || op.Name == saasSiteRecycleObserve || op.Name == saasSiteRecover || op.Name == saasSiteRecoverObserve ||
+	case op.Name == saasSiteRecycle || op.Name == saasSiteRecycleObserve || op.Name == saasSiteRecover || op.Name == saasSiteRecoverObserve || op.Name == saasSiteDeleteRetired ||
 		op.Name == saasSourceHandoffSeal || op.Name == saasSourceHandoffObserve || op.Name == saasSourceRecycleObserve ||
 		op.Name == saasSourceDomainObserve || op.Name == saasSourceHandoffRetire || op.Name == saasSourceRetireObserve:
 		return e.saasSiteLifecycle(ctx, op, log)

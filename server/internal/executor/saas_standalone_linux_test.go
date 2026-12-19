@@ -389,7 +389,7 @@ func testSaaSStandaloneRuntimeNativeNginx(t *testing.T, withAlias bool) {
 	}
 	use := func(service saasService, folder, request string, layout saasLayout, definition saasruntime.Definition, outcome string) {
 		t.Helper()
-		conf, err := layout.managedHTTPSConfig(folder, host, port, tlsPort, request, service.socket(), definition, certDir, true, false)
+		conf, err := layout.managedHTTPSConfig(folder, host, port, tlsPort, request, service.socket(), definition, certDir, true, false, false)
 		if err != nil {
 			t.Fatal(err)
 		}

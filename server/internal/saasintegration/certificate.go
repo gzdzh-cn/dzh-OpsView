@@ -74,23 +74,24 @@ func AuthorizeRenewCertificate(path string, key ActivationKey, resource, domain 
 }
 
 type CertificateReceipt struct {
-	Node            string `json:"node_id"`
-	Site            string `json:"site_id"`
-	Request         string `json:"request_id"`
-	Task            string `json:"task_id"`
-	State           string `json:"state"`
-	Version         int    `json:"resource_version"`
-	Expires         string `json:"certificate_not_after,omitempty"`
-	Blocker         string `json:"blocker,omitempty"`
-	Reconcile       bool   `json:"reconciliation_required"`
-	CanContinue     bool   `json:"can_continue"`
-	CanCancel       bool   `json:"can_cancel"`
-	Claimed         bool   `json:"-"`
-	BaselineVersion int    `json:"-"`
-	Installed       string `json:"installed_revision,omitempty"`
-	PreviousSHA     string `json:"-"`
-	ImportDigest    string `json:"-"`
-	LeafSHA         string `json:"certificate_sha256,omitempty"`
+	Fault           *TaskFault `json:"fault,omitempty"`
+	Node            string     `json:"node_id"`
+	Site            string     `json:"site_id"`
+	Request         string     `json:"request_id"`
+	Task            string     `json:"task_id"`
+	State           string     `json:"state"`
+	Version         int        `json:"resource_version"`
+	Expires         string     `json:"certificate_not_after,omitempty"`
+	Blocker         string     `json:"blocker,omitempty"`
+	Reconcile       bool       `json:"reconciliation_required"`
+	CanContinue     bool       `json:"can_continue"`
+	CanCancel       bool       `json:"can_cancel"`
+	Claimed         bool       `json:"-"`
+	BaselineVersion int        `json:"-"`
+	Installed       string     `json:"installed_revision,omitempty"`
+	PreviousSHA     string     `json:"-"`
+	ImportDigest    string     `json:"-"`
+	LeafSHA         string     `json:"certificate_sha256,omitempty"`
 }
 
 type RenewCertificateBackend interface {

@@ -129,6 +129,11 @@ func (e *Engine) inspectSitePermissions(ctx context.Context, r model.Resource) (
 		if dev != device {
 			return errors.New("项目目录包含其他挂载点")
 		}
+		// A Unix listener can remain after switching to TCP. It is owned by
+		// the process and is never a permission migration target.
+		if st.Mode()&os.ModeSocket != 0 {
+			return nil
+		}
 		if st.Mode()&os.ModeSymlink != 0 {
 			target, er := filepath.EvalSymlinks(filepath.Join(root, p))
 			if er != nil || !pathContains(root, target) {

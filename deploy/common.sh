@@ -3,7 +3,10 @@
 deploy_error() { printf 'OpsView: %s\n失败阶段：%s\n安装日志：%s\n' "$*" "${OPSVIEW_STAGE:-环境检查}" "${OPSVIEW_INSTALL_LOG:-未创建}" >&2; exit 1; }
 
 deploy_preflight() {
-  if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then deploy_error '仅支持 Linux amd64。'; fi
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64|Linux-amd64|Linux-aarch64|Linux-arm64) ;;
+    *) deploy_error '仅支持 Linux amd64 和 arm64。' ;;
+  esac
   [ "$(id -u)" -eq 0 ] || deploy_error '请以 root 执行。'
   # shellcheck source=/dev/null
   . /etc/os-release

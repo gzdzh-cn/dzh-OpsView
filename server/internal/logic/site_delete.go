@@ -27,6 +27,7 @@ func (a *App) SiteDeletePlan(ctx context.Context, items []model.SiteDeleteItem) 
 		byID[r.ID] = r
 	}
 	seen := map[string]bool{}
+	retiredSites := map[string]string{}
 	details := []model.Config{}
 	locks := map[string]bool{}
 	snapshots := []any{}
@@ -39,12 +40,24 @@ func (a *App) SiteDeletePlan(ctx context.Context, items []model.SiteDeleteItem) 
 		if site.Revision != item.Revision {
 			return nil, errors.New("站点已修改，请重新预览")
 		}
+		_, retired, er := a.retiredSiteDeletion(ctx, site)
+		if er != nil {
+			return nil, fmt.Errorf("%s：%w", site.Name, er)
+		}
 		inspection, er := a.Executor.Execute(ctx, model.Operation{Name: "site.delete-preview", Resource: site, Params: model.Config{}}, func(string) {})
 		if er != nil {
 			return nil, fmt.Errorf("%s：%w", site.Name, er)
 		}
 		root := inspection.String("directory")
 		dirReason := inspection.String("directoryReason")
+		if retired != "" {
+			retiredSites[site.ID] = retired
+			dirReason = "已回收的 SaaS 站点保留归档和私有数据"
+			if item.DeleteLogs {
+				return nil, fmt.Errorf("%s：已回收的 SaaS 站点保留原日志，请取消勾选日志", site.Name)
+			}
+			inspection["phase"] = "已回收，删除时将核验原归档并撤下公网入口"
+		}
 		dbReason := ""
 		dbName := ""
 		dbID := site.Config.String("databaseId")
@@ -116,8 +129,24 @@ func (a *App) SiteDeletePlan(ctx context.Context, items []model.SiteDeleteItem) 
 		}
 	}
 	sort.Strings(keys)
-	raw, _ := json.Marshal([]any{items, snapshots})
-	return model.Config{"items": details, "fingerprint": security.Hash(string(raw)), "lockIds": keys}, nil
+	raw, _ := json.Marshal([]any{items, snapshots, retiredSites})
+	return model.Config{"items": details, "fingerprint": security.Hash(string(raw)), "lockIds": keys, "retiredSites": retiredSites}, nil
+}
+
+func (a *App) retiredSiteDeletion(ctx context.Context, site model.Resource) (model.Operation, string, error) {
+	allowlist := ""
+	policy := a.saasSiteLifecycle.Load()
+	if policy != nil {
+		allowlist = policy.Allowlist
+	}
+	op, task, err := a.Store.RetiredSiteDeletion(ctx, site, allowlist)
+	if err != nil {
+		return op, "", fmt.Errorf("SaaS 回收状态或原连接归属未通过核验：%w", err)
+	}
+	if task != "" {
+		op.Params["saasNodeAddresses"] = policy.Addresses
+	}
+	return op, task, nil
 }
 func sitePathContains(parent, child string) bool {
 	parent = filepath.Clean(parent)
@@ -144,7 +173,11 @@ func (a *App) QueueSiteDeletion(ctx context.Context, items []model.SiteDeleteIte
 	if fingerprint != "" && plan.String("fingerprint") != fingerprint {
 		return model.Task{}, errors.New("关联资源或文件已变化，请重新预览")
 	}
-	return a.Store.Enqueue(model.Operation{Name: "sites.delete", Resource: model.Resource{ID: "site-delete-" + security.ID(), Kind: "system", Name: "网站删除"}, Params: model.Config{"items": items, "fingerprint": plan.String("fingerprint"), "lockIds": plan["lockIds"]}})
+	allowlist := ""
+	if policy := a.saasSiteLifecycle.Load(); policy != nil {
+		allowlist = policy.Allowlist
+	}
+	return a.Store.EnqueueSiteDeletion(ctx, model.Operation{Name: "sites.delete", Resource: model.Resource{ID: "site-delete-" + security.ID(), Kind: "system", Name: "网站删除"}, Params: model.Config{"items": items, "fingerprint": plan.String("fingerprint"), "lockIds": plan["lockIds"]}}, plan["retiredSites"].(map[string]string), allowlist)
 }
 
 func (a *App) deleteSites(ctx context.Context, op model.Operation, log func(string)) (model.Config, error) {
@@ -181,6 +214,10 @@ func (a *App) deleteSites(ctx context.Context, op model.Operation, log func(stri
 		}
 		log(fmt.Sprintf("%d/%d 处理站点 %s", n+1, len(items), site.Name))
 		er = func() error {
+			deleteOp, retired, e := a.retiredSiteDeletion(ctx, site)
+			if e != nil || retired != plan["retiredSites"].(map[string]string)[site.ID] {
+				return errors.Join(errors.New("回收确认已变化，请重新预览"), e)
+			}
 			for _, id := range details[n]["scheduleIds"].([]string) {
 				schedule, e := a.Store.Resource(id)
 				if e != nil {
@@ -194,8 +231,11 @@ func (a *App) deleteSites(ctx context.Context, op model.Operation, log func(stri
 				}
 			}
 			a.ReloadSchedules()
-			params := model.Config{"deleteDirectory": item.DeleteDirectory, "deleteDatabase": item.DeleteDatabase, "deleteLogs": item.DeleteLogs}
-			data, e := a.Executor.Execute(ctx, model.Operation{Name: "site.delete", Resource: site, Params: params}, log)
+			if retired == "" {
+				params := model.Config{"deleteDirectory": item.DeleteDirectory, "deleteDatabase": item.DeleteDatabase, "deleteLogs": item.DeleteLogs}
+				deleteOp = model.Operation{Name: "site.delete", Resource: site, Params: params}
+			}
+			data, e := a.Executor.Execute(ctx, deleteOp, log)
 			if data != nil {
 				if rs, ok := data["resources"]; ok {
 					raw, _ := json.Marshal(rs)
@@ -212,6 +252,9 @@ func (a *App) deleteSites(ctx context.Context, op model.Operation, log func(stri
 			if e != nil {
 				return e
 			}
+			if retired != "" && data.String("state") != "deleted" {
+				return errors.New("旧站公网入口尚未确认撤下")
+			}
 			// Backups remain usable after the target is removed: preserve a display snapshot.
 			backups, e := a.Store.Resources("backup")
 			if e != nil {
@@ -227,6 +270,13 @@ func (a *App) deleteSites(ctx context.Context, op model.Operation, log func(stri
 			}
 			if e = a.Store.Set("deleted-site:"+site.ID, model.Resource{ID: site.ID, Kind: "site", Name: site.Name, Config: model.Config{}}); e != nil {
 				return e
+			}
+			if retired != "" {
+				policy := a.saasSiteLifecycle.Load()
+				if policy == nil {
+					return errors.New("SaaS 回收配置已变化，请重新预览")
+				}
+				return a.Store.DeleteRetiredSite(ctx, site, retired, policy.Allowlist)
 			}
 			return a.Store.Delete(site.ID)
 		}()

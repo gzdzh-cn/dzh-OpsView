@@ -26,12 +26,13 @@ func (s DomainSwitchSpec) Valid() bool {
 }
 
 type DomainSwitchRecord struct {
-	Node    string `json:"node_id"`
-	Site    string `json:"site_id"`
-	Request string `json:"request_id"`
-	Task    string `json:"task_id"`
-	State   string `json:"state"`
-	Phase   string `json:"phase"`
+	Fault   *TaskFault `json:"fault,omitempty"`
+	Node    string     `json:"node_id"`
+	Site    string     `json:"site_id"`
+	Request string     `json:"request_id"`
+	Task    string     `json:"task_id"`
+	State   string     `json:"state"`
+	Phase   string     `json:"phase"`
 	DomainSwitchSpec
 	Previous      string `json:"previous_domain"`
 	ResultVersion int    `json:"result_resource_version,omitempty"`

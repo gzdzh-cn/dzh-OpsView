@@ -1,0 +1,586 @@
+#!/usr/bin/python3 -I
+"""Maintenance entry point for the independent OpsView on Weilai-FranceWebSite."""
+
+import contextlib
+import filecmp
+import fcntl
+import getpass
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import signal
+import sqlite3
+import ssl
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+import warnings
+
+
+BASE = Path("/srv/opsview-saas-public-test")
+DATA = BASE / "panel"
+DB = DATA / "opsview.db"
+CONFIG = BASE / "panel.json"
+BIN = BASE / "opsview-linux-amd64" / "bin"
+PANEL = "opsview-saas-public-test-panel.service"
+EXECUTOR = "opsview-saas-public-test-executor.service"
+SOCKET = Path("/run/opsview-saas-public-test/executor.sock")
+MANAGED = BASE / "managed"
+RELEASES = "https://github.com/gzdzh-cn/dzh-OpsView/releases"
+TAG = r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?"
+PACKAGE = "opsview-linux-amd64.tar.gz"
+PROGRAMS = ("opsview", "opsview-executor", "opsview-pack", "opsview-plugin-worker", "opsview-saas-site")
+MENU = {
+    "1": ("status", "查看服务状态"),
+    "2": ("start", "启动面板服务"),
+    "3": ("stop", "停止面板服务"),
+    "4": ("restart", "重启面板服务"),
+    "5": ("username", "修改管理员用户名"),
+    "6": ("password", "修改或重置密码"),
+    "7": ("port", "修改面板端口"),
+    "8": ("info", "查看登录链接和用户名"),
+    "9": ("recover-access", "清除面板 IP 访问限制"),
+    "10": ("reset-2fa", "关闭双因素认证"),
+    "11": ("logs", "查看服务日志"),
+    "12": ("backup", "备份面板配置"),
+    "13": ("diagnose", "导出诊断信息"),
+    "14": ("update", "升级面板"),
+    "15": ("ssl off", "关闭 SSL 证书（切换 HTTP）"),
+    "16": ("entry on", "开启安全入口（重新生成）"),
+    "17": ("entry off", "关闭安全入口"),
+    "18": ("uninstall", "卸载 OpsView"),
+    "19": ("repair", "修复面板"),
+}
+
+
+def run(*args, capture=False):
+    result = subprocess.run([str(x) for x in args], check=True, text=True,
+                            stdout=subprocess.PIPE if capture else None)
+    return result.stdout.strip() if capture else None
+
+
+def systemctl(*args, capture=False):
+    return run("/usr/bin/systemctl", *args, capture=capture)
+
+
+def show(unit, field):
+    return systemctl("show", unit, "-p", field, "--value", capture=True)
+
+
+def installed():
+    for name, unit in (("opsview", PANEL), ("opsview-executor", EXECUTOR)):
+        exe = BIN / name
+        if not show(unit, "ExecStart").startswith(f"{{ path={exe} ;"):
+            raise RuntimeError(f"{unit} 的程序路径与已登记实例不一致")
+        pid = int(show(unit, "MainPID"))
+        if pid and Path(f"/proc/{pid}/exe").readlink() != exe:
+            raise RuntimeError(f"{unit} 的运行程序与已登记实例不一致")
+        if exe.exists():
+            path = exe
+            while path != Path("/"):
+                st = path.lstat()
+                if st.st_uid != 0 or st.st_mode & 0o022 or path.is_symlink():
+                    raise RuntimeError(f"程序路径须由 root 独立控制：{path}")
+                path = path.parent
+    version = run(BIN / "opsview", "version", capture=True)
+    if not re.fullmatch(TAG, "v" + version):
+        raise RuntimeError("无法识别当前面板版本")
+    return "v" + version
+
+
+@contextlib.contextmanager
+def locked():
+    with (BASE / ".panel-upgrade.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def read_config():
+    return json.loads(CONFIG.read_text())
+
+
+def address(local, config=None):
+    if config is None:
+        config = read_config()
+    if local:
+        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(config["listenHost"], config["listenHost"])
+    else:
+        host = config.get("allowedHost") or config.get("publicHost") or "8.211.42.29"
+    if ":" in host:
+        host = f"[{host}]"
+    port = int(config["port"])
+    scheme = config.get("protocol") or "https"
+    return f"{scheme}://{host}:{port}"
+
+
+def health(tag, attempts=20):
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(context=ssl._create_unverified_context()),
+    )
+    for _ in range(attempts):
+        try:
+            with opener.open(address(True) + "/api/v1/health", timeout=2) as response:
+                payload = json.load(response)
+            if (payload == {"status": "ok", "version": tag[1:]} and SOCKET.is_socket()
+                    and systemctl("is-active", EXECUTOR, capture=True) == "active"):
+                return
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            pass
+        time.sleep(1)
+    raise RuntimeError(f"面板或执行器健康检查失败，预期版本 {tag}")
+
+
+def fetch(url, output):
+    return run("/usr/bin/curl", "--fail", "--silent", "--show-error", "--location",
+               "--proto", "=https", "--proto-redir", "=https", "--retry", "2",
+               "--connect-timeout", "10", "--max-time", "150",
+               "--output", output, "--write-out", "%{url_effective}", url, capture=True)
+
+
+def latest():
+    effective = fetch(RELEASES + "/latest", "/dev/null")
+    prefix = RELEASES + "/tag/"
+    if not effective.startswith(prefix) or not re.fullmatch(TAG, effective[len(prefix):]):
+        raise RuntimeError("无法解析 GitHub 最新正式版")
+    tag = effective[len(prefix):]
+    if "-" in tag:
+        raise RuntimeError("GitHub 最新正式版返回了预发布标签")
+    return tag
+
+
+def stage_release(tag, stage):
+    private = BASE / ".ov-private" / tag
+    private_build = private.exists() or private.is_symlink()
+    base_url = f"{RELEASES}/download/{tag}"
+    if private_build:
+        for path in (private.parent, private, private / "SHA256SUMS", private / PACKAGE):
+            st = path.lstat()
+            if stat.S_ISLNK(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+                raise RuntimeError("私有制品须由 root 独立控制")
+        if not (private / "SHA256SUMS").is_file() or not (private / PACKAGE).is_file():
+            raise RuntimeError("私有制品或校验文件不完整")
+        shutil.copyfile(private / "SHA256SUMS", stage / "SHA256SUMS")
+    else:
+        fetch(f"{base_url}/SHA256SUMS", stage / "SHA256SUMS")
+    entries = [line.split() for line in (stage / "SHA256SUMS").read_text().splitlines()]
+    digests = [row[0] for row in entries if len(row) == 2 and row[1] == PACKAGE]
+    if len(digests) != 1 or not re.fullmatch("[a-f0-9]{64}", digests[0]):
+        raise RuntimeError("公开制品的 SHA-256 清单不完整")
+    archive = stage / PACKAGE
+    if private_build:
+        shutil.copyfile(private / PACKAGE, archive)
+    else:
+        fetch(f"{base_url}/{PACKAGE}", archive)
+    with archive.open("rb") as content:
+        digest = hashlib.file_digest(content, "sha256").hexdigest()
+    if digest != digests[0]:
+        raise RuntimeError("安装包校验失败")
+    with tarfile.open(archive, "r:gz") as package:
+        for name in PROGRAMS:
+            entry = package.getmember(f"opsview-linux-amd64/bin/{name}")
+            if not entry.isfile():
+                raise RuntimeError(f"制品缺少常规程序文件 {name}")
+            with package.extractfile(entry) as source, (stage / name).open("wb") as output:
+                shutil.copyfileobj(source, output)
+            (stage / name).chmod(0o755)
+    if run(stage / "opsview", "version", capture=True) != tag[1:]:
+        raise RuntimeError("制品程序版本与发布标签不一致")
+
+
+def sqlite_backup(dest, require_idle):
+    with contextlib.closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True, timeout=8)) as source:
+        if require_idle and source.execute("SELECT 1 FROM tasks WHERE state='running' LIMIT 1").fetchone():
+            raise RuntimeError("有任务正在执行，请等待完成后重试")
+        with contextlib.closing(sqlite3.connect(dest)) as target:
+            source.backup(target)
+            if target.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise RuntimeError("面板 SQLite 备份未通过完整性检查")
+
+
+def snapshot(tag, require_idle=False):
+    path = Path(tempfile.mkdtemp(prefix=f".rollback-{tag}.", dir=BASE))
+    for item in (CONFIG, DATA / "master.key", DATA / "panel.pem"):
+        copy = path / item.name
+        shutil.copy2(item, copy)
+        if not filecmp.cmp(item, copy, shallow=False):
+            raise RuntimeError(f"回退备份校验失败：{item.name}")
+    sqlite_backup(path / DB.name, require_idle)
+    return path
+
+
+def restore_db(backup):
+    staging = DATA / ".opsview.db.restore"
+    stat = DB.stat()
+    shutil.copy2(backup / DB.name, staging)
+    os.chown(staging, stat.st_uid, stat.st_gid)
+    staging.chmod(stat.st_mode & 0o777)
+    for suffix in ("-wal", "-shm", "-journal"):
+        DB.with_name(DB.name + suffix).unlink(missing_ok=True)
+    staging.replace(DB)
+
+
+def install_release(current, tag):
+    with tempfile.TemporaryDirectory(prefix=f".ov-{tag}.", dir=BASE) as tmp:
+        stage = Path(tmp)
+        print(f"读取并校验 OpsView {tag} 制品…", flush=True)
+        stage_release(tag, stage)
+        health(current, attempts=3)
+        backup = snapshot(current, require_idle=True)
+        for name in PROGRAMS:
+            if (BIN / name).is_file():
+                shutil.copy2(BIN / name, backup / name)
+                if not filecmp.cmp(BIN / name, backup / name, shallow=False):
+                    raise RuntimeError(f"回退备份校验失败：{name}")
+        print(f"回退备份已校验：{backup}", flush=True)
+        replaced = []
+        started = False
+        try:
+            systemctl("stop", PANEL, EXECUTOR)
+            # Refresh the backup after both writers have stopped.
+            sqlite_backup(backup / DB.name, require_idle=True)
+            for name in PROGRAMS:
+                (stage / name).replace(BIN / name)
+                replaced.append(name)
+            started = True
+            systemctl("start", EXECUTOR, PANEL)
+            health(tag)
+        except BaseException:
+            try:
+                systemctl("stop", PANEL, EXECUTOR)
+                for name in replaced:
+                    previous = backup / name
+                    if previous.exists():
+                        shutil.copy2(previous, stage / name)
+                        (stage / name).replace(BIN / name)
+                    else:
+                        (BIN / name).unlink(missing_ok=True)
+                if started:
+                    restore_db(backup)
+                systemctl("start", EXECUTOR, PANEL)
+                health(current)
+                print(f"已恢复到 {current}，服务健康检查通过", file=sys.stderr, flush=True)
+            except Exception as recovery_error:
+                print(f"自动回退未通过：{recovery_error}；备份 {backup}", file=sys.stderr, flush=True)
+            raise
+        print(f"OpsView {tag} 已生效，面板和执行器健康检查通过")
+
+
+def stable_version(tag):
+    core, separator, _ = tag[1:].partition("-")
+    return tuple(map(int, core.split("."))), not separator
+
+
+def change_version(mode, args):
+    with locked():
+        current = installed()
+        if mode == "update":
+            if args:
+                if len(args) != 2 or args[0] != "--version" or not re.fullmatch(TAG, args[1]):
+                    raise RuntimeError("用法：ov update [--version vX.Y.Z]")
+                target = args[1]
+            else:
+                target = latest()
+                if stable_version(target) < stable_version(current):
+                    health(current, attempts=3)
+                    print(f"当前版本 {current} 高于公开版 {target}，无需升级。")
+                    return
+            if current == target:
+                health(current, attempts=3)
+                print(f"当前独立面板已是 {current}，无需升级。")
+                return
+        else:
+            if args not in ([], ["--yes"]):
+                raise RuntimeError("用法：ov repair [--yes]")
+            target = current
+            if not args and (not sys.stdin.isatty() or input(
+                    f"确认重装 {current}？面板和执行器将短暂中断 [y/N]：").strip().lower() != "y"):
+                print("已取消。")
+                return
+        install_release(current, target)
+
+
+def metadata(command, payload=None):
+    user = show(PANEL, "User")
+    if user != "opsview-saas-test":
+        raise RuntimeError("面板服务账号与已登记实例不一致")
+    return subprocess.run(
+        ["/usr/sbin/runuser", "-u", user, "--", str(BIN / "opsview"), command,
+         "--data", str(DATA), "--root", str(MANAGED), "--socket", str(SOCKET)],
+        input=json.dumps(payload) if payload is not None else "",
+        check=True, text=True)
+
+
+def confirmed(prompt, args, command):
+    if args == ["--yes"]:
+        return True
+    if args or not sys.stdin.isatty():
+        raise RuntimeError(f"用法：ov {command} [--yes]")
+    if input(f"{prompt} [y/N]：").strip().lower() == "y":
+        return True
+    print("已取消。")
+    return False
+
+
+def account_change(command, args):
+    if command == "username":
+        if not args and sys.stdin.isatty():
+            name = input("新用户名（留空取消）：").strip()
+            if not name:
+                print("已取消。")
+                return
+        elif len(args) == 1:
+            name = args[0]
+        else:
+            raise RuntimeError("用法：ov username <新用户名>")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{2,40}", name):
+            raise RuntimeError("用户名须为 2–40 位字母、数字、横线或下划线")
+        with locked():
+            installed()
+            metadata("admin-change", {"username": name})
+        print("用户名已修改，旧会话已失效，双因素配置保留。")
+        return
+    if command == "reset-2fa":
+        if confirmed("确认关闭管理员双因素认证并使旧会话失效？", args, command):
+            with locked():
+                installed()
+                metadata("admin-change", {"resetTOTP": True})
+            print("双因素认证已关闭，旧会话已失效。")
+        return
+
+    generated = args == ["--generate"]
+    if args == ["--stdin"]:
+        password = sys.stdin.buffer.read(75).decode("utf-8").removesuffix("\n").removesuffix("\r")
+    elif generated:
+        password = ""
+    elif not args and sys.stdin.isatty():
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            password = getpass.getpass("新密码（留空生成随机密码）：")
+            if password and password != getpass.getpass("再次输入新密码："):
+                raise RuntimeError("两次密码不一致")
+        generated = not password
+    else:
+        raise RuntimeError("用法：ov password [--generate | --stdin]")
+    if generated:
+        password = secrets.token_urlsafe(24)
+    if not 12 <= len(password.encode("utf-8")) <= 72:
+        raise RuntimeError("密码须为 12–72 字节")
+    with locked():
+        installed()
+        metadata("admin-change", {"password": password})
+    print("密码已修改，旧会话已失效，双因素配置保留。")
+    if generated:
+        print(f"新密码：{password}\n密码仅显示一次，请立即保存。")
+
+
+@contextlib.contextmanager
+def access_lock():
+    with locked():
+        installed()
+        start = show(PANEL, "ExecStart")
+        if f" serve --config {CONFIG} " not in start or " --listen " in start:
+            raise RuntimeError("在用面板未使用登记的访问配置")
+        with CONFIG.with_suffix(CONFIG.suffix + ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if any(os.path.lexists(path / "panel-pending.json") for path in (BASE, MANAGED)):
+                raise RuntimeError("访问设置正在等待确认，请先确认或回退")
+            yield
+
+
+def write_config(payload):
+    original = CONFIG.lstat()
+    if not stat.S_ISREG(original.st_mode) or original.st_uid != 0 or original.st_mode & 0o022:
+        raise RuntimeError("访问配置须为 root 管理的常规文件")
+    with tempfile.NamedTemporaryFile(dir=CONFIG.parent, prefix=".ov-panel-", delete=False) as staging:
+        path = Path(staging.name)
+        try:
+            staging.write(payload)
+            staging.flush()
+            os.fchown(staging.fileno(), original.st_uid, original.st_gid)
+            os.fchmod(staging.fileno(), stat.S_IMODE(original.st_mode))
+            os.fsync(staging.fileno())
+            path.replace(CONFIG)
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def recover_access(args):
+    if not confirmed("确认清除面板 IP 限制并使旧会话失效？宿主机防火墙规则保留。", args, "recover-access"):
+        return
+    with access_lock():
+        previous = CONFIG.read_bytes()
+        current = json.loads(previous)
+        changed = current.get("allowedCIDRs") != ""
+        if changed:
+            current["allowedCIDRs"] = ""
+            write_config((json.dumps(current, indent=2) + "\n").encode())
+        try:
+            metadata("recover-access")
+        except Exception:
+            if changed:
+                write_config(previous)
+            raise
+
+
+def change_entry(args):
+    if len(args) not in (1, 2) or args[0] not in ("on", "off"):
+        raise RuntimeError("用法：ov entry on|off [--yes]")
+    enabled = args[0] == "on"
+    prompt = ("确认重新生成安全入口？旧链接将失效。" if enabled
+              else "确认关闭安全入口？可通过面板根路径访问登录页。")
+    if not confirmed(prompt, args[1:], f"entry {args[0]}"):
+        return
+    with access_lock():
+        config = read_config()
+        token = secrets.token_hex(16) if enabled else ""
+        config["entry"] = token
+        write_config((json.dumps(config, indent=2) + "\n").encode())
+    url = address(False, config)
+    if enabled:
+        print(f"安全入口已开启，旧入口已失效。\n登录地址：{url}/{token}")
+    else:
+        print(f"安全入口已关闭。\n登录地址：{url}/")
+
+
+def retire_preflight():
+    with locked():
+        installed()
+        with contextlib.closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True, timeout=8)) as source:
+            sites = source.execute("SELECT count(*) FROM resources WHERE kind = 'site'").fetchone()[0]
+            tasks = source.execute("SELECT count(*) FROM tasks WHERE state IN ('queued', 'running')").fetchone()[0]
+    raise RuntimeError(f"独立实例有 {sites} 条网站记录、{tasks} 条排队或运行任务。"
+                       "请先核对 SaaS 站点迁移、机器连接及业务备份，再按独立节点流程退役。")
+
+
+def dispatch(command, args):
+    if command in ("update", "repair"):
+        change_version(command, args)
+        return
+    if command in ("username", "password", "reset-2fa"):
+        account_change(command, args)
+        return
+    if command == "recover-access":
+        recover_access(args)
+        return
+    if command == "entry":
+        change_entry(args)
+        return
+    if command == "ssl":
+        if args in ([], ["status"]):
+            print(f"当前面板协议：{read_config().get('protocol') or 'https'}")
+            return
+        if args == ["off"]:
+            raise RuntimeError("独立实例的公网面板保留 HTTPS。切换协议需先配置备用入口并验证连接与回退。")
+        raise RuntimeError("用法：ov ssl status|off")
+    if args:
+        raise RuntimeError(f"ov {command} 不接受额外参数")
+    if command in ("version", "--version", "-v"):
+        print(installed())
+    elif command == "status":
+        version = installed()
+        print(f"OpsView {version}（独立实例）", flush=True)
+        systemctl("--no-pager", "--lines=0", "status", PANEL, EXECUTOR)
+    elif command == "diagnose":
+        version = installed()
+        report = {"version": version}
+        for unit in (PANEL, EXECUTOR):
+            report[unit] = {field: show(unit, field) for field in ("ActiveState", "SubState", "MainPID")}
+        try:
+            health(version, attempts=3)
+            report["health"] = "ok"
+        except RuntimeError:
+            report["health"] = "failed"
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=BASE,
+                                         prefix="ov-diagnose-", suffix=".json", delete=False) as output:
+            json.dump(report, output, ensure_ascii=False, indent=2)
+            output.write("\n")
+        print(f"诊断信息已导出：{output.name}（健康检查：{report['health']}）")
+    elif command in ("start", "stop", "restart"):
+        with locked():
+            installed()
+            if command == "start":
+                systemctl("start", EXECUTOR)
+            systemctl(command, PANEL)
+    elif command == "info":
+        version = installed()
+        entry = read_config().get("entry")
+        url = address(False) + ("/" + entry if entry else "")
+        print(f"OpsView {version}\n登录地址：{url}", flush=True)
+        metadata("admin-info")
+    elif command == "port":
+        config = read_config()
+        print(f"当前公网面板端口：{config['port']}。", flush=True)
+        raise RuntimeError("变更端口需先核对宿主机防火墙、云安全组和备用入口，并验证回退。")
+    elif command == "uninstall":
+        retire_preflight()
+    elif command == "logs":
+        run("/usr/bin/journalctl", "--no-pager", "-n", "100", "-u", PANEL, "-u", EXECUTOR)
+    elif command == "backup":
+        with locked():
+            print(f"面板配置及数据库备份：{snapshot(installed())}")
+    elif command in ("help", "--help", "-h"):
+        print_menu()
+    else:
+        raise RuntimeError("此终端入口仅管理当前独立实例。运行 ov help 查看可用命令。")
+
+
+def print_menu():
+    print(f"\nOpsView {installed()} 终端管理")
+    labels = ["退出"] + [label for _, label in MENU.values()]
+    for number in range(10):
+        left = f"{number:2d}. {labels[number]}"
+        width = sum(2 if ord(char) > 127 else 1 for char in left)
+        right = f"{number + 10:2d}. {labels[number + 10]}"
+        print(left + " " * max(2, 40 - width) + right)
+
+
+def main():
+    if os.geteuid() != 0:
+        raise RuntimeError("请使用 sudo ov")
+    os.umask(0o077)
+    if len(sys.argv) > 1:
+        dispatch(sys.argv[1], sys.argv[2:])
+        return
+    if not sys.stdin.isatty():
+        print_menu()
+        return
+    while True:
+        print_menu()
+        try:
+            choice = input("请输入编号：").strip()
+            if choice == "0":
+                return
+            if choice not in MENU:
+                print("无效编号。")
+                continue
+            if choice == "14" and input(
+                    "确认检查并升级到最新稳定版？如需升级，面板和执行器将短暂中断 [y/N]：").strip().lower() != "y":
+                print("已取消。")
+                return
+            command, *args = MENU[choice][0].split()
+            dispatch(command, args)
+        except EOFError:
+            return
+        return
+
+
+def interrupted(signum, _frame):
+    raise InterruptedError(f"操作收到信号 {signum}")
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupted)
+    try:
+        main()
+    except (Exception, KeyboardInterrupt) as error:
+        print(f"OpsView：{error or '操作已中断'}", file=sys.stderr)
+        sys.exit(1)

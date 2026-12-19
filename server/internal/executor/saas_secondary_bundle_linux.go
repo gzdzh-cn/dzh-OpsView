@@ -31,6 +31,17 @@ func (e *Engine) saasSecondaryForRelease(ctx context.Context, workspace *os.Root
 	if err := saasCheckVersion(ctx, workspace, version.Manifest, layout); err != nil {
 		return saasSecondarySnapshot{}, err
 	}
+	return e.saasSecondaryForVerifiedLayout(workspace, registry, version, layout, addresses)
+}
+
+func (e *Engine) saasSecondaryForVerifiedLayout(workspace *os.Root, registry saasSecondaryRegistryState,
+	version saasActivated, layout saasLayout, addresses []netip.Addr) (saasSecondarySnapshot, error) {
+	if len(registry.Registry.Items) == 0 {
+		return saasSecondarySnapshot{}, nil
+	}
+	if layout.Runtime == nil {
+		return saasSecondarySnapshot{}, errSaaSConflict
+	}
 	base := filepath.Join("versions", version.Manifest)
 	data, err := saasRead(workspace, filepath.Join(base, "runtime.json"), layout.Runtime.Size)
 	if err != nil || saasHash(data) != layout.Runtime.SHA256 {
@@ -172,7 +183,13 @@ func (e *Engine) saasVerifyActiveSecondary(ctx context.Context, ref model.Resour
 	if err != nil || !registry.matchesActivation(plans) {
 		return errors.Join(errSaaSConflict, err)
 	}
-	expected, err := e.saasSecondaryForRelease(ctx, workspace, registry, active.Version, addresses)
+	// The caller already checked every blob in this release under siteMu
+	// through saasVerifyManagedLive. The alias uses the same sealed version.
+	layout, err := saasLoadLayout(workspace, active.Version.Manifest)
+	if err != nil {
+		return err
+	}
+	expected, err := e.saasSecondaryForVerifiedLayout(workspace, registry, active.Version, layout, addresses)
 	if err != nil {
 		return err
 	}

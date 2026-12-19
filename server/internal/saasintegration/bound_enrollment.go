@@ -333,7 +333,7 @@ func (e *Enrollment) ConfirmBoundEnvironment(id, request, code string, environme
 
 func newBoundGrant(c boundConnection) access {
 	return access{Principal: c.Principal, Binding: c.ID, AutomaticDomains: true, ProvisionAutoEnroll: true, ReleaseOwnedSites: true,
-		Scopes: []string{"node.read", "site.read", "site.health", "site.provision", ProvisionAbandonScope, SiteEditScope,
+		Scopes: []string{"metrics.read", "node.read", "site.read", "site.health", "site.provision", ProvisionAbandonScope, SiteEditScope,
 			"release.read", "release.write", "release.cancel", candidateScope, activationScope, preparedCertificateScope,
 			RenewCertificateScope, ImportCertificateScope, SitePolicyReadScope, SitePolicyWriteScope, SiteDiagnosticsScope,
 			DomainPreflightScope, DomainSwitchScope, SiteAliasScope, SiteRecyclePreflightScope, SiteRecycleScope, SiteRestoreScope,
@@ -663,4 +663,44 @@ func IsBoundPrincipal(path, principal string) bool {
 		}
 	}
 	return false
+}
+
+// RetiredSiteOwner checks that the recorded owner can no longer access the
+// node and that no connection is configured to take over the site.
+func RetiredSiteOwner(path string, owner ActivationKey, resource string) bool {
+	policy, err := readAllowlist(path)
+	if err != nil || policy.NodeID != owner.Node || !idPattern.MatchString(owner.Principal) ||
+		!idPattern.MatchString(owner.Site) || !idPattern.MatchString(resource) || policy.Enrollment == nil {
+		return false
+	}
+	conflicts := func(grant access) bool {
+		if grant.Principal == owner.Principal || slices.Contains(grant.ProvisionSites, owner.Site) {
+			return true
+		}
+		for site, id := range grant.ManagedSites {
+			if site == owner.Site || id == resource {
+				return true
+			}
+		}
+		return false
+	}
+	for _, grant := range policy.Clients {
+		if conflicts(grant) {
+			return false
+		}
+	}
+	if policy.Enrollment.Identities[owner.Principal] {
+		return false
+	}
+	for _, connection := range policy.Enrollment.Connections {
+		if !connection.Revoked && (connection.Principal == owner.Principal || connection.AdoptPrincipal == owner.Principal) {
+			return false
+		}
+	}
+	for _, ticket := range policy.Enrollment.Tickets {
+		if ticket.Expires > time.Now().Unix() && conflicts(ticket.Grant) {
+			return false
+		}
+	}
+	return true
 }

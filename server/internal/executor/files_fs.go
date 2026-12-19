@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"opsview/internal/model"
+	"opsview/internal/saasruntime"
 	"opsview/internal/security"
 	"os"
 	"os/user"
@@ -21,6 +22,8 @@ import (
 	"time"
 	"unicode/utf8"
 )
+
+const managedDirectoryOwner = ".opsview-site.json"
 
 const fileTextLimit = 10 << 20
 const fileUploadLimit int64 = 2 << 30
@@ -74,7 +77,40 @@ func (e *Engine) filePrivatePaths() []string {
 	}
 	return paths
 }
-func (e *Engine) checkFilePath(path string, write bool) error { return e.checkFilePolicy(path, false) }
+func (e *Engine) checkFilePath(path string, write bool) error {
+	if write && siteProjectReadOnly(path) {
+		return errors.New("SaaS 发布目录为只读")
+	}
+	return e.checkFilePolicy(path, false)
+}
+
+func siteProjectRoot(path string) string {
+	for p := filepath.Clean(path); strings.HasPrefix(p, saasruntime.SiteWebRoot+"/"); p = filepath.Dir(p) {
+		if saasruntime.ValidSiteProjectRoot(p) {
+			info, err := os.Lstat(filepath.Join(p, managedDirectoryOwner))
+			if err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0022 == 0 {
+				return p
+			}
+			break
+		}
+	}
+	return ""
+}
+
+func siteProjectReadOnly(path string) bool { return siteProjectRoot(path) != "" }
+
+func containsSiteProject(path string) bool {
+	if path != filepath.Dir(path) && filepath.Dir(path) == saasruntime.SiteWebRoot {
+		entries, _ := os.ReadDir(path)
+		for _, entry := range entries {
+			if entry.IsDir() && siteProjectReadOnly(filepath.Join(path, entry.Name())) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (e *Engine) checkFilePolicy(path string, internal bool) error {
 	return checkFilePolicyPaths(path, internal, e.filePrivatePaths())
 }
@@ -87,9 +123,21 @@ func checkFilePolicyPaths(path string, internal bool, private []string) error {
 			return errors.New("运行时及设备目录不开放文件管理")
 		}
 	}
+	if suffix, ok := strings.CutPrefix(filepath.Clean(path), saasruntime.SiteWebRoot+"/"); ok {
+		_, relative, _ := strings.Cut(suffix, "/")
+		if strings.HasPrefix(relative, ".install-") || strings.HasPrefix(relative, ".retired-") || strings.HasPrefix(relative, ".project-upload-") {
+			return errors.New("受保护的项目临时目录")
+		}
+	}
 	for _, component := range strings.Split(filepath.Clean(path), "/") {
 		if component == ".opsview-trash" || (!internal && ((strings.HasPrefix(component, ".opsview-upload-") || strings.HasPrefix(component, ".opsview-write-")) || strings.HasPrefix(component, ".opsview-copy-") || strings.HasPrefix(component, ".opsview-extract-") || strings.HasPrefix(component, "nginx-stage-"))) {
 			return errors.New("受保护的回收站或临时文件")
+		}
+	}
+	if root := siteProjectRoot(path); root != "" && path != root {
+		name, _, _ := strings.Cut(strings.TrimPrefix(path, root+"/"), "/")
+		if name == managedDirectoryOwner || name == ".engine" || name == ".kiri-owner" || strings.HasPrefix(name, ".opsview-site-") {
+			return errors.New("此路径包含受保护的网站运行数据")
 		}
 	}
 	for _, protected := range private {
@@ -100,7 +148,7 @@ func checkFilePolicyPaths(path string, internal bool, private []string) error {
 	return nil
 }
 func (e *Engine) criticalFilePath(path string) bool {
-	if path == "/www" || path == "/www/wwwroot" {
+	if path == "/www" || path == saasruntime.SiteWebRoot || siteProjectReadOnly(path) || containsSiteProject(path) {
 		return true
 	}
 	for _, p := range []string{"/", "/boot", "/etc", "/home", "/root", "/usr", "/usr/bin", "/usr/sbin", "/usr/lib", "/bin", "/sbin", "/lib", "/lib64", "/var", "/var/lib", "/opt", "/srv", "/tmp", "/mnt", "/media", e.Root} {
@@ -119,8 +167,12 @@ func (e *Engine) filePath(path string, follow bool) (*managedFile, error) {
 	return e.checkedFilePath(path, follow, false)
 }
 func (e *Engine) checkedFilePath(path string, follow, internal bool) (*managedFile, error) {
+	return resolveFilePath(path, follow, internal, e.filePrivatePaths())
+}
+func resolveFilePath(path string, follow, internal bool, private []string) (*managedFile, error) {
+	originalPath := path
 	path = filepath.Clean(path)
-	if err := e.checkFilePolicy(path, internal); err != nil {
+	if err := checkFilePolicyPaths(path, internal, private); err != nil {
 		return nil, err
 	}
 	if follow {
@@ -140,7 +192,7 @@ func (e *Engine) checkedFilePath(path string, follow, internal bool) (*managedFi
 		return nil, err
 	}
 	path = filepath.Join(canonical, name)
-	if err = e.checkFilePolicy(path, internal); err != nil {
+	if err = checkFilePolicyPaths(path, internal, private); err != nil {
 		return nil, err
 	}
 	root, err := os.OpenRoot(canonical)
@@ -159,14 +211,27 @@ func (e *Engine) checkedFilePath(path string, follow, internal bool) (*managedFi
 		root.Close()
 		return nil, err
 	}
-	if err = e.checkFilePolicy(filepath.Join(actual, name), internal); err != nil {
+	if err = checkFilePolicyPaths(filepath.Join(actual, name), internal, private); err != nil {
 		root.Close()
 		return nil, err
 	}
-	return &managedFile{root: root, name: name, path: filepath.Join(actual, name)}, nil
+	resolved := filepath.Join(actual, name)
+	if siteProjectRoot(resolved) != siteProjectRoot(filepath.Clean(originalPath)) {
+		root.Close()
+		return nil, errors.New("禁止跨托管目录解析链接")
+	}
+	return &managedFile{root: root, name: name, path: resolved}, nil
 }
 func (e *Engine) openFile(path string, follow bool) (*os.File, error) {
-	f, err := e.filePath(path, follow)
+	return openCheckedFile(path, follow, e.filePrivatePaths(), e.privateFileIdentity)
+}
+
+func (v *fileVisibility) open(path string, follow bool) (*os.File, error) {
+	return openCheckedFile(path, follow, v.private, func(st os.FileInfo) bool { return v.identities[fileIdentity(st)] })
+}
+
+func openCheckedFile(path string, follow bool, private []string, protected func(os.FileInfo) bool) (*os.File, error) {
+	f, err := resolveFilePath(path, follow, false, private)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +245,7 @@ func (e *Engine) openFile(path string, follow bool) (*os.File, error) {
 		file.Close()
 		return nil, err
 	}
-	if err = e.checkFilePath(actual, false); err != nil {
+	if err = checkFilePolicyPaths(actual, false, private); err != nil {
 		file.Close()
 		return nil, err
 	}
@@ -197,7 +262,7 @@ func (e *Engine) openFile(path string, follow bool) (*os.File, error) {
 		file.Close()
 		return nil, errors.New("硬链接文件仅展示属性，请在服务器核对后操作")
 	}
-	if e.privateFileIdentity(st) {
+	if protected(st) || siteProjectRoot(actual) != siteProjectRoot(f.path) {
 		file.Close()
 		return nil, errors.New("此文件指向面板受保护数据")
 	}
@@ -253,6 +318,25 @@ func fileInfo(path string, st os.FileInfo) model.Config {
 			item["targetDirectory"] = resolved.IsDir()
 		}
 	}
+	managed := siteProjectReadOnly(path)
+	protected := managed || containsSiteProject(path)
+	item["protected"] = protected
+	item["readOnly"] = protected
+	item["canCalculate"] = st.IsDir()
+	item["canModify"] = !protected && !item.Bool("special")
+	if st.Mode()&os.ModeSocket != 0 {
+		item["fileType"] = "Unix Socket"
+	}
+	if managed && st.Mode().IsRegular() {
+		if protectedName.MatchString(st.Name()) {
+			item["attributesOnly"] = true
+		}
+		if strings.HasPrefix(path, siteProjectRoot(path)+"/site-state/bin/") && st.Mode().Perm()&0111 != 0 {
+			item["program"] = true
+			item["attributesOnly"] = true
+		}
+	}
+	item["canPreview"] = !item.Bool("special") && !item.Bool("attributesOnly")
 	return item
 }
 func (e *Engine) fileMetaDir() string { return filepath.Join(e.Root, "file-manager") }
@@ -281,19 +365,16 @@ func (e *Engine) listFiles(ctx context.Context, p model.Config) (model.Config, e
 	if path == "" {
 		path = "/"
 	}
-	dir, err := e.openFile(path, true)
+	visibility, err := e.fileVisibility(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := visibility.open(path, true)
 	if err != nil {
 		return nil, err
 	}
 	defer dir.Close()
 	actual, err := fileDescriptorPath(dir, path)
-	if err != nil {
-		return nil, err
-	}
-	if err = e.checkFilePath(actual, false); err != nil {
-		return nil, err
-	}
-	visibility, err := e.fileVisibility(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -322,8 +403,6 @@ func (e *Engine) listFiles(ctx context.Context, p model.Config) (model.Config, e
 			}
 			item := fileInfo(full, st)
 			item["note"] = notes[full]
-			item["protected"] = false
-			item["browsable"] = st.IsDir()
 			entries = append(entries, item)
 		}
 		if len(entries) > fileWalkLimit {
@@ -371,7 +450,7 @@ func (e *Engine) listFiles(ctx context.Context, p model.Config) (model.Config, e
 	}
 	start := min((page-1)*limit, total)
 	end := min(start+limit, total)
-	return model.Config{"items": entries[start:end], "total": total, "path": actual, "root": "/", "page": page, "pageSize": limit, "readOnly": false}, nil
+	return model.Config{"items": entries[start:end], "total": total, "path": actual, "root": "/", "page": page, "pageSize": limit, "readOnly": siteProjectReadOnly(actual) || containsSiteProject(actual)}, nil
 }
 func (e *Engine) readFileText(p model.Config) (model.Config, error) {
 	f, err := e.openFile(p.String("path"), true)
@@ -383,17 +462,14 @@ func (e *Engine) readFileText(p model.Config) (model.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !st.Mode().IsRegular() || st.Size() > fileTextLimit {
-		return nil, errors.New("文本编辑仅支持不超过 10 MiB 的普通文件，请使用下载")
+	if !st.Mode().IsRegular() {
+		return nil, errors.New("仅支持普通文本文件")
 	}
-	b, err := io.ReadAll(io.LimitReader(f, fileTextLimit+1))
+	text, readOnly, err := filePreview(f, p.String("path"), st)
 	if err != nil {
 		return nil, err
 	}
-	if len(b) > fileTextLimit || !utf8.Valid(b) || strings.IndexByte(string(b), 0) >= 0 {
-		return nil, errors.New("不是可编辑的 UTF-8 文本，请下载查看")
-	}
-	return model.Config{"text": string(b), "revision": fileRevision(st), "size": st.Size()}, nil
+	return model.Config{"text": text, "revision": fileRevision(st), "size": st.Size(), "readOnly": readOnly}, nil
 }
 func (e *Engine) writeFileText(p model.Config) (model.Config, error) {
 	text := p.String("text")
@@ -405,6 +481,9 @@ func (e *Engine) writeFileText(p model.Config) (model.Config, error) {
 		return nil, err
 	}
 	defer target.close()
+	if err := e.checkFilePath(target.path, true); err != nil {
+		return nil, err
+	}
 	mode := os.FileMode(0644)
 	uid, gid := -1, -1
 	if old, er := e.openFile(target.path, false); er == nil {
@@ -500,7 +579,13 @@ func (e *Engine) walkFiles(ctx context.Context, path string, visit func(string, 
 	if err != nil {
 		return err
 	}
-	start, err := e.filePath(path, false)
+	return visibility.walk(ctx, path, visit)
+}
+
+// Keep the policy and inode set local to this operation. Each directory is
+// still opened no-follow and its actual descriptor checked before traversal.
+func (visibility *fileVisibility) walk(ctx context.Context, path string, visit func(string, os.FileInfo) error) error {
+	start, err := resolveFilePath(path, false, false, visibility.private)
 	if err != nil {
 		return err
 	}
@@ -520,7 +605,7 @@ func (e *Engine) walkFiles(ctx context.Context, path string, visit func(string, 
 		if count > fileWalkLimit {
 			return errors.New("递归操作超过 100000 项")
 		}
-		f, err := e.filePath(path, false)
+		f, err := resolveFilePath(path, false, false, visibility.private)
 		if err != nil {
 			return err
 		}
@@ -548,7 +633,7 @@ func (e *Engine) walkFiles(ctx context.Context, path string, visit func(string, 
 		if !st.IsDir() {
 			return nil
 		}
-		dir, err := e.openFile(f.path, false)
+		dir, err := visibility.open(f.path, false)
 		if err != nil {
 			return err
 		}
@@ -557,7 +642,7 @@ func (e *Engine) walkFiles(ctx context.Context, path string, visit func(string, 
 			batch, er := dir.ReadDir(128)
 			for _, item := range batch {
 				child := filepath.Join(f.path, item.Name())
-				if e.checkFilePath(child, false) != nil {
+				if checkFilePolicyPaths(child, false, visibility.private) != nil {
 					continue
 				}
 				if err = walk(child); err != nil && !errors.Is(err, fs.SkipDir) {
@@ -583,22 +668,26 @@ func (e *Engine) fileSearch(ctx context.Context, p model.Config, log func(string
 	}
 	results := []model.Config{}
 	var bytes int64
-	err := e.walkFiles(ctx, path, func(path string, st os.FileInfo) error {
+	visibility, err := e.fileVisibility(ctx)
+	if err != nil {
+		return nil, err
+	}
+	err = visibility.walk(ctx, path, func(path string, st os.FileInfo) error {
 		match := strings.Contains(strings.ToLower(st.Name()), query)
 		if p.Bool("content") {
 			match = false
 			if st.Mode().IsRegular() && st.Size() <= fileTextLimit {
-				f, er := e.openFile(path, false)
+				f, er := visibility.open(path, false)
 				if er != nil {
 					return nil
 				}
-				b, er := io.ReadAll(io.LimitReader(f, fileTextLimit+1))
+				text, _, er := filePreview(f, path, st)
 				f.Close()
-				bytes += int64(len(b))
+				bytes += st.Size()
 				if bytes > 256<<20 {
 					return errors.New("内容搜索已达到 256 MiB 扫描上限，请缩小目录")
 				}
-				match = er == nil && utf8.Valid(b) && strings.Contains(strings.ToLower(string(b)), query)
+				match = er == nil && strings.Contains(strings.ToLower(text), query)
 			}
 		}
 		if match {

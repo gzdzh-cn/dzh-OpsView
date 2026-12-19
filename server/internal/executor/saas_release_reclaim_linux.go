@@ -78,6 +78,12 @@ func saasReclaimTree(ctx context.Context, root *os.Root, service saasService, la
 		return err
 	}
 	expected := map[string]os.FileMode{"routes.json": 0640, "runtime.json": 0640}
+	if layout.SiteRuntime != nil {
+		expected[siteEngineArchiveName] = 0600
+		expected[siteEngineInstalledProof] = 0640
+		expected["site-engine"] = os.ModeDir | 0750
+	}
+
 	for _, f := range layout.Files {
 		if !f.CDN {
 			expected[f.SHA256] = 0444
@@ -98,6 +104,12 @@ func saasReclaimTree(ctx context.Context, root *os.Root, service saasService, la
 		if err != nil || mode == 0 || info.Mode() != mode {
 			return errSaaSConflict
 		}
+		if entry.IsDir() {
+			if err := verifyInstalledSiteEngineTree(root, dir+"/site-engine", service.GID); err != nil {
+				return err
+			}
+			continue
+		}
 		raw := info.Sys().(*syscall.Stat_t)
 		gid := uint32(0)
 		if mode == 0640 {
@@ -111,7 +123,7 @@ func saasReclaimTree(ctx context.Context, root *os.Root, service saasService, la
 }
 
 func saasReclaimUnit(root *os.Root, service saasService) error {
-	expected, err := service.config(saasRuntimeExecutable)
+	expected, err := service.registeredConfig()
 	if err != nil || !saasProtectedFile(filepath.Join(root.Name(), service.unit()), false) {
 		return errSaaSConflict
 	}

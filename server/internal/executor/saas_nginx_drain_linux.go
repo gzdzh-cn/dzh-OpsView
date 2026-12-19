@@ -74,7 +74,8 @@ func saasNginxProcessGeneration(ctx context.Context, base string, exclusive bool
 	if err != nil || master <= 1 {
 		return out, errSaaSConflict
 	}
-	binary, err := os.Stat(filepath.Join(base, "runtime/sbin/nginx"))
+	binaryPath := filepath.Join(base, "runtime/sbin/nginx")
+	binary, err := os.Stat(binaryPath)
 	if err != nil || !binary.Mode().IsRegular() {
 		return out, errSaaSConflict
 	}
@@ -99,6 +100,15 @@ func saasNginxProcessGeneration(ctx context.Context, base string, exclusive bool
 			return out, err
 		}
 		title := string(bytes.SplitN(cmd, []byte{0}, 2)[0])
+		translated := false
+		if title == binaryPath && translatedProgram(path, binaryPath, "opsview-instance-"+filepath.Base(base)) {
+			translated = true
+			if pid == master {
+				title = "nginx: master process " + strings.ReplaceAll(string(cmd), "\x00", " ")
+			} else {
+				title = "nginx: worker process"
+			}
+		}
 		if pid != master && !strings.HasPrefix(title, "nginx: ") {
 			continue
 		}
@@ -118,7 +128,7 @@ func saasNginxProcessGeneration(ctx context.Context, base string, exclusive bool
 		}
 		if pid == master {
 			exe, err := os.Stat(filepath.Join(path, "exe"))
-			if err != nil || !os.SameFile(binary, exe) || !strings.HasPrefix(title, "nginx: master process ") ||
+			if err != nil || (!translated && !os.SameFile(binary, exe)) || !strings.HasPrefix(title, "nginx: master process ") ||
 				!strings.Contains(" "+title+" ", " -c "+baseConf+" ") {
 				return out, errSaaSConflict
 			}
@@ -213,6 +223,10 @@ func (e *Engine) saasWebReclaimSafe(ctx context.Context, instance model.Resource
 // Reload unchanged configuration without stopping the ingress. A successful
 // new probe alone is insufficient: an older worker may still hold a request.
 func (e *Engine) saasDrainReclaimWeb(ctx context.Context, inst model.Resource, blocked []string) error {
+	return e.saasDrainReclaimWebWithin(ctx, inst, blocked, 10*time.Second)
+}
+
+func (e *Engine) saasDrainReclaimWebWithin(ctx context.Context, inst model.Resource, blocked []string, nginxTimeout time.Duration) error {
 	if inst.Config.String("software") == "caddy" {
 		check, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -221,7 +235,7 @@ func (e *Engine) saasDrainReclaimWeb(ctx context.Context, inst model.Resource, b
 		}
 		return e.saasCaddyReclaimSafe(check, inst, blocked)
 	}
-	check, cancel := context.WithTimeout(ctx, 10*time.Second)
+	check, cancel := context.WithTimeout(ctx, nginxTimeout)
 	defer cancel()
 	base := filepath.Join(e.Root, "instances", inst.ID)
 	if err := e.saasWebReclaimSafe(check, inst, blocked); err != nil {

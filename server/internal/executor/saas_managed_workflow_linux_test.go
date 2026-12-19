@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -650,10 +651,11 @@ func TestSaaSManagedWorkflowSystemd(t *testing.T) {
 		mysqlHandoff.setGrant = func(enabled bool) { allowMySQLHandoff = enabled; writePolicy(true) }
 	}
 	writePolicy(true)
-	boundPairing := os.Getenv("OPSVIEW_SAAS_TEST_BOUND_PAIRING") == "1"
+	runtimeQuickstart := os.Getenv("OPSVIEW_SAAS_RUNTIME_QUICKSTART") == "1"
+	boundPairing := runtimeQuickstart || os.Getenv("OPSVIEW_SAAS_TEST_BOUND_PAIRING") == "1"
 	var paired *saasintegration.Enrollment
-	if os.Getenv("OPSVIEW_SAAS_TEST_PAIRED_PUBLISH") == "1" {
-		if fixtureNode != "" || publicFixture || acme == "" || os.Getenv("OPSVIEW_SAAS_FOREIGN_CLIENT_FIXTURE") != "1" {
+	if runtimeQuickstart || os.Getenv("OPSVIEW_SAAS_TEST_PAIRED_PUBLISH") == "1" {
+		if fixtureNode != "" || publicFixture || acme == "" || !runtimeQuickstart && os.Getenv("OPSVIEW_SAAS_FOREIGN_CLIENT_FIXTURE") != "1" {
 			t.Fatal("paired publication requires the isolated SaaS client and test ACME")
 		}
 		paired, err = saasintegration.NewEnrollment(filepath.Join(p, "pairing"), allow, saasintegration.EnrollmentSettings{
@@ -850,12 +852,47 @@ func TestSaaSManagedWorkflowSystemd(t *testing.T) {
 	if paired != nil {
 		cfg.Enrollment, cfg.AdditionalClientCA = paired, paired.ClientCAPath()
 	}
+	if runtimeQuickstart {
+		if _, err := saasruntime.ReadSiteEngineKey(); err != nil {
+			t.Fatal(err)
+		}
+		cfg.SiteEngineArchitecture = runtime.GOARCH
+		cfg.SiteBuild = executor
+		cfg.Environment = runtimeQuickstartEnvironment{}
+		if err := store.Set("panel", model.Config{"certificateEmail": contact}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Set(logic.SaaSACMETermsSetting, true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	srv, err := saasintegration.Open(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	go func() { _ = srv.Run() }()
 	t.Cleanup(func() { _ = srv.Close() })
+	if runtimeQuickstart {
+		defer func() {
+			if !t.Failed() {
+				return
+			}
+			tasks, err := store.Tasks()
+			if err != nil {
+				t.Log(err)
+				return
+			}
+			for _, task := range tasks {
+				events, err := store.Events(task.ID, 0)
+				t.Logf("OpsView task %s (%s): %v", task.Operation, task.State, err)
+				for _, event := range events {
+					t.Log(event.Message)
+				}
+			}
+		}()
+		runSaaSRuntimeQuickstart(t, ctx, paired, srv, domain, caForVerification, e.Root)
+		return
+	}
 	if fixtureNode != "" {
 		runtime := newQueueRuntimeFixture(t, ctx, e, store, node, principal)
 		runtime.changeAPI = func(enabled bool) error {

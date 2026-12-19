@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +54,7 @@ func TestReleaseInboxDiskPressure(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := Config{Allowlist: policyPath, inbox: inbox}
+	var offset int
 	call := func(method, siteID, request, suffix string, body []byte, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, "https://fixture.example"+prefix+"sites/"+siteID+"/uploads/"+request+suffix, bytes.NewReader(body))
@@ -60,7 +62,7 @@ func TestReleaseInboxDiskPressure(t *testing.T) {
 		r.Header.Set("SaaS-Node-ID", node)
 		if method == http.MethodPut && suffix != "" {
 			r.Header.Set("Content-Type", "application/octet-stream")
-			r.Header.Set("Upload-Offset", "0")
+			r.Header.Set("Upload-Offset", strconv.Itoa(offset))
 			r.Header.Set("Upload-SHA256", hashBytes(body))
 		} else if method == http.MethodPut {
 			r.Header.Set("Content-Type", "application/json")
@@ -74,18 +76,36 @@ func TestReleaseInboxDiskPressure(t *testing.T) {
 	}
 	body := []byte("existing sealed contents")
 	digest := hashBytes(body)
-	manifest := func(release string) []byte {
-		data, err := json.Marshal(releaseManifest{Schema: 1, ReleaseID: release, SourceSHA256: digest, Files: []releaseFile{
+	manifest := func(release string, assets ...releaseFile) []byte {
+		files := []releaseFile{
 			{URL: "/", Device: "mobile", SHA256: digest, Size: int64(len(body))},
 			{URL: "/", Device: "pc", SHA256: digest, Size: int64(len(body))},
-		}})
+		}
+		data, err := json.Marshal(releaseManifest{Schema: 1, ReleaseID: release, SourceSHA256: digest, Files: append(assets, files...)})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return data
 	}
 	oldRequest, newRequest := strings.Repeat("e", 32), strings.Repeat("f", 32)
-	call(http.MethodPut, neighbor, oldRequest, "", manifest(oldRequest), http.StatusOK)
+	var files []releaseFile
+	var contents [][]byte
+	for _, name := range []string{"one", "three", "two"} {
+		asset := make([]byte, 6<<20)
+		copy(asset, name)
+		contents = append(contents, asset)
+		files = append(files, releaseFile{URL: "/" + name + ".png", SHA256: hashBytes(asset), Size: int64(len(asset))})
+	}
+	call(http.MethodPut, neighbor, oldRequest, "", manifest(oldRequest, files...), http.StatusOK)
+	for i, asset := range contents {
+		for offset = 0; offset < len(asset); offset += maxChunkBytes {
+			call(http.MethodPut, neighbor, oldRequest, "/blobs/"+files[i].SHA256, asset[offset:offset+maxChunkBytes], http.StatusOK)
+		}
+	}
+	offset = 0
+	next := manifest(newRequest)
+	call(http.MethodPut, site, newRequest, "", next, http.StatusInsufficientStorage)
+	call(http.MethodGet, site, newRequest, "", nil, http.StatusNotFound)
 	call(http.MethodPut, neighbor, oldRequest, "/blobs/"+digest, body, http.StatusOK)
 	sealed := call(http.MethodPost, neighbor, oldRequest, "/verify", nil, http.StatusOK).Body.String()
 
@@ -100,7 +120,6 @@ func TestReleaseInboxDiskPressure(t *testing.T) {
 	if free := AvailableDisk(dir); free == nil || *free >= inboxMinFree {
 		t.Fatal("tmpfs free space did not fall below the release reserve")
 	}
-	next := manifest(newRequest)
 	rejected := call(http.MethodPut, site, newRequest, "", next, http.StatusInsufficientStorage)
 	if !strings.Contains(rejected.Body.String(), `"RELEASE_STAGING_FULL"`) {
 		t.Fatal("the machine API did not identify the staging capacity error")
@@ -112,8 +131,11 @@ func TestReleaseInboxDiskPressure(t *testing.T) {
 	if err := os.Remove(filler.Name()); err != nil {
 		t.Fatal(err)
 	}
+	if free := AvailableDisk(dir); free == nil || *free < inboxMinFree+uint64(len(next)+len(body)) || *free >= inboxMinFree+(18<<20) {
+		t.Fatal("expected room for the new upload and reserve only when existing verified bytes are counted once")
+	}
 	call(http.MethodPut, site, newRequest, "", next, http.StatusOK)
 	call(http.MethodPut, site, newRequest, "/blobs/"+digest, body, http.StatusOK)
 	call(http.MethodPost, site, newRequest, "/verify", nil, http.StatusOK)
-	t.Log("Linux tmpfs pressure rejected a new upload without a receipt; the neighbor's verified receipt survived and the original request completed after freeing space")
+	t.Log("Linux tmpfs pressure rejected a new upload without a receipt; the neighbor's verified receipt survived and the original request completed without counting verified packages twice")
 }

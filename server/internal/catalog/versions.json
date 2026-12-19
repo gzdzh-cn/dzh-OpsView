@@ -5,7 +5,8 @@
     "version": "1.30.6",
     "source": "https://nginx.org/download/nginx-1.30.6.tar.gz",
     "platforms": [
-      "linux/amd64"
+      "linux/amd64",
+      "linux/arm64"
     ],
     "description": "官方固定版本；安装前验证 SHA-256。",
     "recipeRevision": "2",

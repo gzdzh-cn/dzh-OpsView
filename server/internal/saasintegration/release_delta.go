@@ -37,7 +37,7 @@ type releaseDeltaBackend interface {
 
 func (d ReleaseDelta) valid(m releaseManifest, blobs map[string]int64) bool {
 	if !idPattern.MatchString(d.Revision) || !certPattern.MatchString(d.Manifest) || d.ResourceVersion < 1 ||
-		m.Runtime == nil || len(d.Reuse) > len(blobs) {
+		m.Runtime == nil || m.SiteRuntime != nil || len(d.Reuse) > len(blobs) {
 		return false
 	}
 	last := ""

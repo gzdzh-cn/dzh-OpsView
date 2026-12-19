@@ -53,20 +53,21 @@ func (in ActivationSpec) Valid() bool {
 // Recorded is panel metadata. The external success response requires fresh
 // executor/live reconciliation in addition to this persisted record.
 type ActivationRecord struct {
-	Node                string `json:"node_id"`
-	Site                string `json:"site_id"`
-	Request             string `json:"request_id"`
-	Task                string `json:"task_id"`
-	State               string `json:"state"`
-	ResourceVersion     int    `json:"resource_version"`
-	Manifest            string `json:"manifest_sha256,omitempty"`
-	CanCancel           bool   `json:"can_cancel"`
-	TargetHandoff       string `json:"target_handoff_receipt_id,omitempty"`
-	AccessMode          string `json:"access_mode,omitempty"`
-	AccessPolicyVersion int    `json:"access_policy_version,omitempty"`
-	MySQLContent        string `json:"mysql_content_sha256,omitempty"`
-	Started             bool   `json:"-"`
-	DomainSwitch        bool   `json:"-"`
+	Fault               *TaskFault `json:"fault,omitempty"`
+	Node                string     `json:"node_id"`
+	Site                string     `json:"site_id"`
+	Request             string     `json:"request_id"`
+	Task                string     `json:"task_id"`
+	State               string     `json:"state"`
+	ResourceVersion     int        `json:"resource_version"`
+	Manifest            string     `json:"manifest_sha256,omitempty"`
+	CanCancel           bool       `json:"can_cancel"`
+	TargetHandoff       string     `json:"target_handoff_receipt_id,omitempty"`
+	AccessMode          string     `json:"access_mode,omitempty"`
+	AccessPolicyVersion int        `json:"access_policy_version,omitempty"`
+	MySQLContent        string     `json:"mysql_content_sha256,omitempty"`
+	Started             bool       `json:"-"`
+	DomainSwitch        bool       `json:"-"`
 }
 
 type VersionChanges struct {

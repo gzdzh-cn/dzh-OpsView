@@ -67,6 +67,19 @@ tar -C "$fixture/source" -czf "$fixture/download/$OPSVIEW_ASSET" opsview-linux-a
 (cd "$fixture/download" && checksum "$OPSVIEW_ASSET" > SHA256SUMS)
 
 (
+  OPSVIEW_ASSET=opsview-linux-arm64.tar.gz
+  mkdir -p "$fixture/arm64/source/opsview-linux-arm64/deploy" "$fixture/arm64/download"
+  cp "$fixture/source/opsview-linux-amd64/deploy/"*.sh "$fixture/arm64/source/opsview-linux-arm64/deploy/"
+  tar -C "$fixture/arm64/source" -czf "$fixture/arm64/download/$OPSVIEW_ASSET" opsview-linux-arm64
+  (cd "$fixture/arm64/download" && checksum "$OPSVIEW_ASSET" > SHA256SUMS)
+  verify_package "$fixture/arm64/download"
+  tar -C "$fixture/source" -czf "$fixture/arm64/download/$OPSVIEW_ASSET" opsview-linux-amd64
+  (cd "$fixture/arm64/download" && checksum "$OPSVIEW_ASSET" > SHA256SUMS)
+  expect_failure 'reject an amd64 archive selected for arm64' verify_package "$fixture/arm64/download"
+)
+echo 'PASS: arm64 release checksum and matching archive root'
+
+(
   latest_release_tag() { return 1; }
   download() {
     [ "$1" = "https://api.github.com/repos/$OPSVIEW_REPOSITORY/releases/latest" ] || return 1

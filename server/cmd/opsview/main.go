@@ -157,6 +157,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer store.DB.Close()
+
 	if command == "admin-init" {
 		username, password, e := account.RandomCredentials()
 		if e != nil {
@@ -336,6 +337,7 @@ func main() {
 	defer app.Stop()
 	var integration *saasSettings
 	if !*dev {
+		reconcileProjectOwners(app)
 		integration, err = openSaaSSettings(app, *saasIntegration, *data, *addr, boundPairing)
 		if err != nil {
 			log.Printf("SaaS 集成监听未启动：%v", err)

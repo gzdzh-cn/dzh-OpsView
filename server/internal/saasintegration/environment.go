@@ -48,16 +48,17 @@ type EnvironmentReceipt struct {
 }
 
 type EnvironmentStatus struct {
-	Node          string              `json:"node_id"`
-	Binding       string              `json:"binding"`
-	Allowed       bool                `json:"allowed"`
-	Ready         bool                `json:"ready"`
-	Checks        []EnvironmentCheck  `json:"checks"`
-	WebServer     string              `json:"web_server,omitempty"`
-	WebOptions    []EnvironmentOption `json:"web_options,omitempty"`
-	HasEmail      bool                `json:"has_email"`
-	TermsAccepted bool                `json:"terms_accepted"`
-	Receipt       *EnvironmentReceipt `json:"receipt,omitempty"`
+	ManagedProject bool                `json:"managed_project,omitempty"`
+	Node           string              `json:"node_id"`
+	Binding        string              `json:"binding"`
+	Allowed        bool                `json:"allowed"`
+	Ready          bool                `json:"ready"`
+	Checks         []EnvironmentCheck  `json:"checks"`
+	WebServer      string              `json:"web_server,omitempty"`
+	WebOptions     []EnvironmentOption `json:"web_options,omitempty"`
+	HasEmail       bool                `json:"has_email"`
+	TermsAccepted  bool                `json:"terms_accepted"`
+	Receipt        *EnvironmentReceipt `json:"receipt,omitempty"`
 }
 
 type EnvironmentBackend interface {
@@ -134,7 +135,14 @@ func serveEnvironment(cfg Config, node string, w http.ResponseWriter, r *http.Re
 		var status EnvironmentStatus
 		status, err = cfg.Environment.EnvironmentStatus(r.Context(), id)
 		status.Node, status.Binding = node, id.Binding
-		if !deploymentPreflightAllowed(cfg, client) {
+		permitted := deploymentPreflightAllowed(cfg, client)
+		if status.ManagedProject {
+			permitted = cfg.Project != nil && client.ProvisionAutoEnroll && client.ReleaseOwnedSites && (client.AutomaticDomains || len(client.ProvisionDomains)+len(client.ProvisionExact) > 0)
+			for _, action := range []string{"install", "sync", "status", "commit", "disable", "backup", "restore"} {
+				permitted = permitted && slices.Contains(client.Scopes, projectScope(action))
+			}
+		}
+		if !permitted {
 			code := "DEPLOYMENT_CAPABILITIES_REQUIRED"
 			for _, check := range status.Checks {
 				if check.Code == "INGRESS_ADDRESS_REQUIRED" {

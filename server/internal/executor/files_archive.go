@@ -58,6 +58,9 @@ func (e *Engine) compressFiles(ctx context.Context, p model.Config, log func(str
 		return nil, err
 	}
 	defer f.close()
+	if err := e.checkFilePath(f.path, true); err != nil {
+		return nil, err
+	}
 	tmp := ".opsview-copy-" + security.ID()
 	out, err := f.root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -123,7 +126,7 @@ func (e *Engine) compressFiles(ctx context.Context, p model.Config, log func(str
 				writer = tw
 			}
 			if st.Mode().IsRegular() {
-				in, er := e.openFile(path, false)
+				in, er := e.exportFile(path, false)
 				if er != nil {
 					return er
 				}
@@ -168,7 +171,7 @@ func archiveName(name string) (string, error) {
 	return clean, nil
 }
 func (e *Engine) extractFiles(ctx context.Context, p model.Config, log func(string)) (model.Config, error) {
-	source, err := e.openFile(p.String("path"), true)
+	source, err := e.exportFile(p.String("path"), true)
 	if err != nil {
 		return nil, err
 	}
@@ -188,6 +191,9 @@ func (e *Engine) extractFiles(ctx context.Context, p model.Config, log func(stri
 	target, err = fileDescriptorPath(dest, target)
 	dest.Close()
 	if err != nil {
+		return nil, err
+	}
+	if err := e.checkFilePath(target, true); err != nil {
 		return nil, err
 	}
 	root, err := os.OpenRoot(target)

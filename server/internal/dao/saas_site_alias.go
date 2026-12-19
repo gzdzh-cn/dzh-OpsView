@@ -73,14 +73,14 @@ func (s *Store) migrateV31() error {
 
 func readSaaSSiteAliasRequest(ctx context.Context, q queryRower, key api.ActivationKey, resource string) (api.SiteAliasReservation, error) {
 	out := api.SiteAliasReservation{Node: key.Node, Site: key.Site, Request: key.Request}
-	var phase string
+	var phase, updated string
 	err := q.QueryRowContext(ctx, `SELECT a.canonical_domain,a.base_version,a.active_revision,a.manifest_sha256,a.previous_domain,
- a.binding_version,a.domain,a.redirect_http,a.previous_certificate_sha256,a.state,a.task_id,a.result_version,t.state
+ a.binding_version,a.domain,a.redirect_http,a.previous_certificate_sha256,a.state,a.task_id,a.result_version,t.state,t.updated_at
  FROM saas_site_alias_requests a JOIN tasks t ON t.id=a.task_id AND t.resource_id=a.resource_id AND t.operation=?
  WHERE a.node_id=? AND a.principal=? AND a.site_id=? AND a.request_id=? AND a.resource_id=?`,
 		saasSiteAliasOperation, key.Node, key.Principal, key.Site, key.Request, resource).
 		Scan(&out.Canonical, &out.Version, &out.Active, &out.Manifest, &out.Previous, &out.BindingVersion, &out.Domain,
-			&out.RedirectHTTP, &out.RenewSHA, &phase, &out.Task, &out.ResultVersion, &out.State)
+			&out.RedirectHTTP, &out.RenewSHA, &phase, &out.Task, &out.ResultVersion, &out.State, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return api.SiteAliasReservation{}, api.ErrActivationMissing
 	}
@@ -95,6 +95,7 @@ func readSaaSSiteAliasRequest(ctx context.Context, q queryRower, key api.Activat
 	} else if phase == "applied" || out.State == "succeeded" || out.ResultVersion != 0 {
 		return out, api.ErrActivationConflict
 	}
+	out.Fault = api.NewTaskFault(out.Task, out.State, "domain_alias", "DOMAIN_BINDING_FAILED", "", updated)
 	return out, nil
 }
 

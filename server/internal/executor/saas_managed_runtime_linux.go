@@ -3,6 +3,7 @@
 package executor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"opsview/internal/saasruntime"
+	"opsview/siteservice"
 )
 
 const saasRuntimeExecutable = "/opt/opsview/bin/opsview-saas-site"
@@ -42,7 +44,7 @@ func (s saasService) unit() string {
 	return "opsview-saas-" + s.Resource + "-" + s.Manifest + ".service"
 }
 
-func (s saasService) config(binary string) ([]byte, error) {
+func (s saasService) config(binary string, project ...string) ([]byte, error) {
 	if !saasID.MatchString(s.Resource) || !saasDigest.MatchString(s.Manifest) ||
 		!saasSafeAbs(s.Directory) || !saasSafeAbs(s.SockDir) || !saasSafeAbs(binary) || len(s.socket()) >= 108 ||
 		s.UID < 100 || s.GID < 100 || s.NginxGID < 1 || s.GID == s.NginxGID {
@@ -66,6 +68,15 @@ func (s saasService) config(binary string) ([]byte, error) {
 		}
 		families = "AF_UNIX AF_INET AF_INET6"
 	}
+	working, writable := "", ""
+	command := fmt.Sprintf("%s --site-directory %s --manifest %s --socket-directory %s --socket-group %d%s", binary, s.Directory, s.Manifest, s.SockDir, s.NginxGID, flag)
+	if len(project) != 0 {
+		if !saasSafeAbs(project[0]) || binary != filepath.Join(project[0], siteservice.Executable) {
+			return nil, errors.New("invalid site project runtime path")
+		}
+		command = binary + " serve"
+		working, writable = "WorkingDirectory="+project[0]+"\n", " "+project[0]
+	}
 	return fmt.Appendf(nil, `[Unit]
 Description=OpsView managed website %s
 After=local-fs.target
@@ -74,7 +85,7 @@ After=local-fs.target
 Type=simple
 User=%d
 Group=%d
-ExecStart=%s --site-directory %s --manifest %s --socket-directory %s --socket-group %d%s
+%sExecStart=%s
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2s
@@ -89,11 +100,11 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictAddressFamilies=%s
-%sReadWritePaths=%s/state %s
+%sReadWritePaths=%s/state %s%s
 
 [Install]
 WantedBy=multi-user.target
-`, s.Resource, s.UID, s.GID, binary, s.Directory, s.Manifest, s.SockDir, s.NginxGID, flag, families, extra, s.Directory, s.SockDir), nil
+`, s.Resource, s.UID, s.GID, working, command, families, extra, s.Directory, s.SockDir, writable), nil
 }
 
 // The executor-owned registration binds the mode to the installed bytes,
@@ -132,13 +143,31 @@ func saasSafeAbs(p string) bool {
 	return saasConfigRoot.MatchString(p) && filepath.Clean(p) == p && filepath.IsAbs(p)
 }
 
+func (s saasService) registeredConfig() ([]byte, error) {
+	root, err := os.OpenRoot(s.Directory)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	layout, err := saasLoadLayout(root, s.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	if layout.SiteRuntime != nil && layout.SiteRuntime.Directory != nil {
+		project := layout.SiteRuntime.Directory.Root()
+		binary := filepath.Join(project, siteservice.Executable)
+		if !saasProtectedFile(binary, true) {
+			return nil, errors.New("managed site executable is missing")
+		}
+		return s.config(binary, project)
+	}
+	return s.config(saasRuntimeExecutable)
+}
+
 // Start a registered version independently of the executor. A repeated start
 // never replaces a unit which has different bytes or belongs to someone else.
 func (s saasService) start(ctx context.Context, def saasruntime.Definition, authority string) error {
-	if !saasProtectedFile(saasRuntimeExecutable, true) {
-		return errors.New("managed site runtime is not installed")
-	}
-	unit, err := s.config(saasRuntimeExecutable)
+	unit, err := s.registeredConfig()
 	if err != nil {
 		return err
 	}
@@ -163,6 +192,68 @@ func (s saasService) start(ctx context.Context, def saasruntime.Definition, auth
 		return err
 	}
 	return s.probe(ctx, def, authority)
+}
+
+// Retained service files remain available for rollback. Stop the other
+// registered versions once the ingress probe confirms the replacement.
+func (s saasService) retireSiteVersions(ctx context.Context, workspace *os.Root, layout saasLayout, site string) error {
+	if layout.SiteRuntime == nil {
+		return nil
+	}
+	versions, err := workspace.Open("versions")
+	if err != nil {
+		return err
+	}
+	names, err := versions.Readdirnames(-1)
+	versions.Close()
+	if err != nil {
+		return err
+	}
+	units, err := os.OpenRoot("/etc/systemd/system")
+	if err != nil {
+		return err
+	}
+	defer units.Close()
+	for _, manifest := range names {
+		if manifest == s.Manifest || !saasDigest.MatchString(manifest) {
+			continue
+		}
+		prior := s
+		prior.Manifest = manifest
+		prior.SockDir = filepath.Join(filepath.Dir(s.SockDir), saasHash([]byte(s.Resource + ":" + manifest))[:32])
+		name := prior.unit()
+		actual, err := saasRead(units, name, 16<<10)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !saasProtectedFile(filepath.Join(units.Name(), name), false) {
+			return errors.New("retained site service registration unavailable")
+		}
+		expected, err := prior.registeredConfig()
+		if err != nil || !bytes.Equal(actual, expected) {
+			return errors.New("retained site service configuration has drifted")
+		}
+		if _, err := saasUnitProperties(ctx, prior); err != nil {
+			return err
+		}
+		if _, err := output(ctx, "systemctl", "disable", "--now", "--", name); err != nil {
+			return err
+		}
+	}
+	if layout.SiteRuntime.PageMode != "static" {
+		return nil
+	}
+	if dir := layout.SiteRuntime.Directory; dir != nil {
+		root, err := s.openSiteProject(dir.Root(), site)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		if err := root.RemoveAll("runtime"); err != nil {
+			return err
+		}
+	}
+	return workspace.RemoveAll("state/runtime")
 }
 
 func saasProtectedFile(p string, executable bool) bool {
