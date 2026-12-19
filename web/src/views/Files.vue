@@ -1038,7 +1038,7 @@ onUnmounted(() => {
         <el-button :disabled="!clipboard || readOnly || taskBusy" @click="paste">
           粘贴 {{ clipboard?.paths.length || '' }}
         </el-button>
-        <el-dropdown>
+        <el-dropdown trigger="click">
           <el-button>更多操作</el-button>
           <template #dropdown>
             <el-dropdown-menu>

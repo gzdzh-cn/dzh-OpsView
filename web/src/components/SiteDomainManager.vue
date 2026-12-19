@@ -159,7 +159,7 @@ async function remove(keys: string[]) {
     <div v-if="managed" class="managed-domains">
       <div v-for="row in rows" :key="row.key" class="managed-domain">
         <div>
-          <a v-if="link(row)" :href="link(row)" target="_blank" rel="noopener noreferrer" :title="link(row)">{{ row.host }} ↗</a>
+          <a v-if="link(row)" :href="link(row)" target="_blank" rel="noopener noreferrer" :title="link(row)">{{ row.host }}<span aria-hidden="true"> ↗</span></a>
           <span v-else>{{ row.host }}</span>
           <el-tag v-if="row.primary" size="small" type="info">主域名</el-tag>
         </div>
@@ -176,7 +176,7 @@ async function remove(keys: string[]) {
       <el-table-column type="selection" width="42" :selectable="(row: Config) => !row.primary" />
       <el-table-column label="域名" min-width="170" show-overflow-tooltip>
         <template #default="{ row }">
-          <a v-if="link(row)" :href="link(row)" target="_blank" rel="noopener noreferrer" :title="link(row)">{{ row.host }} ↗</a>
+          <a v-if="link(row)" :href="link(row)" target="_blank" rel="noopener noreferrer" :title="link(row)">{{ row.host }}<span aria-hidden="true"> ↗</span></a>
           <span v-else :title="'请使用实际绑定的子域名访问'">{{ row.host }}</span>
           <el-tag v-if="row.primary" size="small" type="info">主域名</el-tag>
         </template>
