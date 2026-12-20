@@ -328,7 +328,7 @@ func (engine *Engine) handleManagedProject(w http.ResponseWriter, r *http.Reques
 				return err
 			}
 		}
-		if err := engine.projectStage(p, "reserved"); err != nil {
+		if err := engine.writeProjectStage(p, "reserved", started.UnixMilli(), model.Resource{}); err != nil {
 			return err
 		}
 		if err := web.installManagedProject(ctx, p, meta, cfg, raw, tr, call, source); err != nil {

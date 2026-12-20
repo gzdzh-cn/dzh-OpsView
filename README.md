@@ -6,7 +6,7 @@
 
 使用 GoFrame 2、Vue 3、TypeScript 和 Vite 构建的中文单机服务器运维面板。面板服务与特权执行器分离，元数据存放 SQLite，前端随 Go 二进制发布。
 
-本版本为 **v0.1.46**。标准版首次安装默认显示新版 SaaS 对接列表。默认安装和 `ov update` 获取 GitHub 最新正式版。详见 [发布说明](docs/releases/v0.1.46.md)。
+本版本为 **v0.1.47**。标准版首次安装默认显示新版 SaaS 对接列表。已安装的节点可以使用 `ov update --version v0.1.47` 更新，也可以手动上传对应架构的压缩包和校验文件。详见 [发布说明](docs/releases/v0.1.47.md)。
 
 本轮增加概览右上角主题下拉（跟随系统、亮色、黑色），亮色侧栏采用浅灰蓝背景。设置点击当前值行内保存，复杂认证就地展开，隐藏面板名称、侧栏标题及界面设置标签；修正告警子标签布局。登录仅在密码验证后按需显示验证码。新安装生成随机安全入口；`ov` 使用双列菜单，支持入口开关、轮换及脱敏登录信息。
 
@@ -41,40 +41,10 @@ make build
 
 目标系统为全新 Ubuntu 22.04/24.04、Debian 12/13，发行包含 Linux amd64 和 arm64。现有服务只检测，不自动覆盖或导入其数据。
 
-在服务器使用 **root** 执行以下命令，自动下载 GitHub 最新正式 Release、校验发布包、安装依赖并启动服务，无需安装 Go、Node.js 或 Git：
+从 [v0.1.47 发布页](https://github.com/gzdzh-cn/dzh-OpsView/releases/tag/v0.1.47) 下载对应架构的压缩包和 `SHA256SUMS`，或按[本地构建手册](docs/releasing.md)生成。将本机架构包和清单手动上传到服务器独立空目录，核验后以 root 运行包内脚本。
 
-```bash
-if command -v curl >/dev/null 2>&1; then curl -fL --retry 3 -o install_opsview.sh https://github.com/gzdzh-cn/dzh-OpsView/releases/latest/download/install.sh; else wget -O install_opsview.sh https://github.com/gzdzh-cn/dzh-OpsView/releases/latest/download/install.sh; fi && bash install_opsview.sh
-```
-
-固定安装本版（root 执行；通常直接使用上面的最新版命令）：
-
-```bash
-if command -v curl >/dev/null 2>&1; then curl -fL --retry 3 -o install_opsview.sh https://github.com/gzdzh-cn/dzh-OpsView/releases/download/v0.1.19/install.sh; else wget -O install_opsview.sh https://github.com/gzdzh-cn/dzh-OpsView/releases/download/v0.1.19/install.sh; fi && bash install_opsview.sh --version v0.1.19
-# 已安装面板：
-ov update --version v0.1.19
-```
-
-成功后终端显示实际登录地址、随机用户名和随机强密码，可直接登录；密码仅显示一次，不保存明文。输入 `ov` 打开中文维护菜单，忘记密码使用 `ov password`。安装脚本需要联网访问 GitHub 和发行版软件源。GitHub 无法连接时可以使用下方离线传包方式。
-
-固定版本、更新已有安装：
-
-```bash
-bash install_opsview.sh --version v0.1.1
-bash install_opsview.sh --update                   # 更新至最新正式 Release
-bash install_opsview.sh --update --version v0.1.1  # 指定目标版本，先备份后更新
-```
-
-重复安装会被拒绝。更新前会备份面板数据、二进制及 systemd 单元；更新失败尝试恢复旧版本。自定义 systemd 配置请使用 drop-in 文件。版本降级不保证数据格式兼容，不应绕过健康检查或手动覆盖数据目录。
-
-开发者也可以自行构建并上传发布包：
-
-```bash
-make release
-# 将 dist/opsview-linux-amd64.tar.gz 上传到目标服务器
-# 在目标服务器解压后执行：
-sudo bash opsview-linux-amd64/deploy/install.sh
-```
+- 首次安装使用 `deploy/install.sh`，及时保存首次登录地址、账号和密码。输入 `ov` 打开维护菜单，忘记密码使用 `ov password`。
+- 已安装的节点先备份，再使用 `deploy/update.sh`。详见[手动更新与回退](docs/releases/v0.1.47.md)。更新脚本会保存面板数据、二进制和 systemd 单元，失败时尝试恢复旧版本。自定义 systemd 配置请使用 drop-in 文件。
 
 面板使用独立 HTTPS 端口 **18790**，首次生成自签名证书。需要时放行此端口并配置云厂商安全组，然后使用终端显示的随机账号直接登录。`ov info` 查看地址和用户名，`ov info --public-host panel.example.com` 修正访问地址，`ov port` 修改端口。可以在“面板设置”上传受信任的面板证书。
 
@@ -137,7 +107,7 @@ make release                       # Linux amd64、arm64 包与 SHA256SUMS
 ./scripts/test-installer.sh         # 下载、版本固定、摘要、归档及失败阻断检查
 ```
 
-仓库推送 `vX.Y.Z` 标签后，GitHub Actions 自动测试、构建并发布包含 `install.sh`、`opsview-linux-amd64.tar.gz`、`opsview-linux-arm64.tar.gz`、`SHA256SUMS` 的 Release；`vX.Y.Z-rc.1` 等版本发布为预发布，不进入默认安装入口。详见 [发布手册](docs/releasing.md)。
+日常交付使用[本地构建与手动更新](docs/releasing.md)流程。
 
 [插件与自定义版本规范](packages/README.md) · [运维手册](docs/operations.md) · [验收记录与发布门槛](docs/acceptance.md)
 

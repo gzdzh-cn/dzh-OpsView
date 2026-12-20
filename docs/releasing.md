@@ -1,8 +1,24 @@
-# GitHub 发布与一键安装
+# 本地构建与手动更新
 
-仓库为公开的 `gzdzh-cn/dzh-OpsView`。部署机器从 GitHub Releases 下载对应 amd64 或 arm64 架构的 Linux 包，安装器按主机架构选择制品。
+日常版本由开发机完成测试和构建，管理员手动上传、更新和验收。每次使用单独的输出目录，保留上一份验收通过的包和摘要。以下以 v0.1.47 为例，后续版本同步替换版本号。
 
-## 首次发布及后续版本
+```bash
+set -eu
+export DOCKER_CONTEXT=kiri
+export OPSVIEW_RELEASE_DIR="$PWD/dist/local/v0.1.47-manual"
+test ! -e "$OPSVIEW_RELEASE_DIR"
+make check
+./scripts/test-installer.sh
+make release
+cd "$OPSVIEW_RELEASE_DIR"
+shasum -a 256 -c SHA256SUMS
+```
+
+Linux 开发机也可通过 `sha256sum -c SHA256SUMS` 校验。交付两种架构的 `opsview-linux-*.tar.gz` 和同批 `SHA256SUMS`。服务器仅需上传匹配架构的包和清单。首次安装见[安装教程](../安装教程.md)，更新与回退见[节点手动更新](releases/v0.1.47.md)。
+
+## GitHub 公开发布流程
+
+仅在明确安排公开发布时执行以下步骤。主分支检查和发布任务都要核对提交 SHA。公开后核验下载清单、双架构制品与安装测试。
 
 从 GitHub 最新的 `main` 开始开发。需要隔离验证时，从最新的 `main` 创建测试分支。测试通过后，将拟发布的功能、版本号和发行说明合入 `main`。测试分支生成的包用于候选验收。
 

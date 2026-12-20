@@ -26,6 +26,33 @@ type projectFailure struct {
 func (e *projectFailure) Error() string { return fmt.Sprintf("%s: %v", e.code, e.cause) }
 func (e *projectFailure) Unwrap() error { return e.cause }
 
+// The journal status names the last completed checkpoint. Failures occur
+// while preparing the next one, except for the legacy startup probe marker.
+func failedInstallStage(status string) string {
+	switch status {
+	case "reserved":
+		return "directory"
+	case "directory", "probe_failed":
+		return "program"
+	case "program":
+		return "files"
+	case "files":
+		return "service"
+	case "service":
+		return "runtime_ready"
+	case "runtime_ready":
+		return "homepage_ready"
+	case "homepage_ready":
+		return "web_ready"
+	case "web_ready":
+		return "https_ready"
+	case "https_ready":
+		return "ready"
+	default:
+		return "reserved"
+	}
+}
+
 // Only send allowlisted codes over the paired connection. The executor journal
 // retains the system error, never the HTTP body returned by a website.
 func (e *Engine) recordInstallFailure(call saasintegration.ProjectCall, cause error, started time.Time) {
@@ -45,6 +72,23 @@ func (e *Engine) recordInstallFailure(call saasintegration.ProjectCall, cause er
 	case strings.Contains(cause.Error(), "invalid initial database"), strings.Contains(cause.Error(), "installed snapshot mismatch"):
 		code = "SITE_SNAPSHOT_INVALID"
 	}
+	failed := "reserved"
+	since, _ := strconv.ParseInt(item.Config.String("started_ms"), 10, 64)
+	elapsed := time.Since(started).Milliseconds()
+	if since >= started.UnixMilli() {
+		failed = failedInstallStage(item.Status)
+		elapsed = max(0, time.Now().UnixMilli()-since)
+		if item.Status == "probe_failed" {
+			elapsed = int64(item.Config.Int("elapsed_ms"))
+		}
+	}
+	durations, _ := item.Config["stage_ms"].(map[string]any)
+	if durations == nil || failed == "reserved" {
+		durations = make(map[string]any)
+	}
+	durations[failed] = elapsed
+	item.Config["stage_ms"] = durations
+	item.Config["failed_stage"] = failed
 	item.Config["error_code"] = code
 	item.Config["elapsed_ms"] = time.Since(started).Milliseconds()
 	item.Config["retryable"] = code != "SITE_IDENTITY_CONFLICT"

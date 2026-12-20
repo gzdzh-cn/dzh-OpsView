@@ -25,7 +25,7 @@ for arch in amd64 arm64; do
   cp packages/README.md "$release_dir/packages/README.md"
   cp -R packages/examples "$release_dir/packages/"
   cp install.sh "$release_dir/bin/opsview-install.sh"
-  tar -C "$stage" -czf "$stage/$name.tar.gz" "$name"
+  tar --no-xattrs -C "$stage" -czf "$stage/$name.tar.gz" "$name"
 done
 cp install.sh "$stage/install.sh"
 (

@@ -90,7 +90,14 @@ func (web projectWeb) repairInstall(ctx context.Context, old, next projectRecord
 		if e = installApplicationBytes(rollback, old, raw, old.Digest); e != nil {
 			return e
 		}
-		if e = web.engine.projectStage(old, item.Status); e != nil {
+		// Roll back the executable identity without discarding the failed
+		// attempt's checkpoint and timings before recordInstallFailure runs.
+		current, e := web.engine.load(item.ID)
+		if e != nil {
+			return e
+		}
+		current.Config["digest"] = old.Digest
+		if e = web.engine.save(current); e != nil {
 			return e
 		}
 		if hadService {

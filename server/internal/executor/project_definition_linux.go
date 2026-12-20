@@ -220,19 +220,40 @@ func (e *Engine) attachDefinition(p *projectRecord, digest string) error {
 	return p.application().validate()
 }
 func (e *Engine) projectStage(p projectRecord, stage string) error {
+	last, err := e.load("project-task-" + p.Request)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	since, _ := strconv.ParseInt(last.Config.String("started_ms"), 10, 64)
+	return e.writeProjectStage(p, stage, since, last)
+}
+
+// Keep one bounded set of timings per attempt. A retry starts at reserved,
+// excluding the time the administrator spent resolving the previous failure.
+func (e *Engine) writeProjectStage(p projectRecord, stage string, since int64, last model.Resource) error {
 	now := time.Now().UnixMilli()
 	var elapsed int64
+	durations, _ := last.Config["stage_ms"].(map[string]any)
+	if durations == nil {
+		durations = make(map[string]any)
+	}
 	lastSuccess := stage
-	if last, err := e.load("project-task-" + p.Request); err == nil {
-		if stage == "probe_failed" {
-			lastSuccess = last.Status
-		}
-		if since, err := strconv.ParseInt(last.Config.String("started_ms"), 10, 64); err == nil {
-			elapsed = max(0, now-since)
+	if stage == "probe_failed" {
+		lastSuccess = last.Status
+	}
+	if since > 0 {
+		elapsed = max(0, now-since)
+		if stage != "probe_failed" && stage != "removing" && stage != "removed" {
+			durations[stage] = elapsed
 		}
 	}
-	return e.save(model.Resource{Kind: "project-task", ID: "project-task-" + p.Request, Name: p.Domain, Status: stage, Config: model.Config{"last_success": lastSuccess, "started_ms": strconv.FormatInt(now, 10), "elapsed_ms": elapsed, "node": p.Node, "resource": p.Site, "owner": p.Principal, "digest": p.Digest, "code": filepath.Base(p.Root), "definition": saasHash([]byte(p.Definition))}})
+	return e.save(model.Resource{Kind: "project-task", ID: "project-task-" + p.Request, Name: p.Domain, Status: stage, Config: model.Config{
+		"last_success": lastSuccess, "started_ms": strconv.FormatInt(now, 10), "elapsed_ms": elapsed, "stage_ms": durations,
+		"node": p.Node, "resource": p.Site, "owner": p.Principal, "digest": p.Digest,
+		"code": filepath.Base(p.Root), "definition": saasHash([]byte(p.Definition)),
+	}})
 }
+
 func (e *Engine) projectTask(w http.ResponseWriter, call saasintegration.ProjectCall) error {
 	item, err := e.load("project-task-" + call.Request)
 	if errors.Is(err, os.ErrNotExist) {
@@ -247,7 +268,13 @@ func (e *Engine) projectTask(w http.ResponseWriter, call saasintegration.Project
 	if old, e := e.readProject("repair-" + call.Request); e == nil && old.Site == call.Site && old.Principal == call.Principal && old.Node == call.Node && old.Request == call.Request && old.Domain == item.Name {
 		previous = old.Digest
 	}
-	return json.NewEncoder(w).Encode(model.Config{"repair_api": 1, "previous_digest": previous, "error_code": item.Config.String("error_code"), "retryable": item.Config["retryable"], "elapsed_ms": item.Config["elapsed_ms"], "last_success": item.Config.String("last_success"), "stage": item.Status, "site_id": call.Site, "node": call.Node, "request": call.Request, "digest": item.Config.String("digest"), "definition": item.Config.String("definition")})
+	return json.NewEncoder(w).Encode(model.Config{
+		"repair_api": 1, "previous_digest": previous, "error_code": item.Config.String("error_code"),
+		"retryable": item.Config["retryable"], "elapsed_ms": item.Config["elapsed_ms"], "stage_ms": item.Config["stage_ms"],
+		"failed_stage": item.Config.String("failed_stage"), "last_success": item.Config.String("last_success"),
+		"stage": item.Status, "site_id": call.Site, "node": call.Node, "request": call.Request,
+		"digest": item.Config.String("digest"), "definition": item.Config.String("definition"),
+	})
 }
 
 func (web projectWeb) directoryInfo(w http.ResponseWriter, r *http.Request, p projectRecord, call saasintegration.ProjectCall) error {
