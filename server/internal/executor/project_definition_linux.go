@@ -204,6 +204,11 @@ func (e *Engine) projectStage(p projectRecord, stage string) error {
 }
 func (e *Engine) projectTask(w http.ResponseWriter, call saasintegration.ProjectCall) error {
 	item, err := e.load("project-task-" + call.Request)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, projectErr := e.readProject("project-" + call.Code); errors.Is(projectErr, os.ErrNotExist) {
+			return json.NewEncoder(w).Encode(model.Config{"stage": "absent", "site_id": call.Site, "node": call.Node, "request": call.Request})
+		}
+	}
 	if err != nil || item.Kind != "project-task" || !call.AllowsDomain(projectPolicy, item.Name) || item.Config.String("node") != call.Node || item.Config.String("resource") != call.Site || item.Config.String("owner") != call.Principal || item.Config.String("code") != call.Code {
 		return errSaaSConflict
 	}

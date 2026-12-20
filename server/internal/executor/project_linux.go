@@ -368,6 +368,31 @@ func (engine *Engine) handleManagedProject(w http.ResponseWriter, r *http.Reques
 	_, err = io.Copy(w, resp.Body)
 	return err
 }
+
+// The executor runs with UMask=0027. Both the site process and the web
+// server need search access even when resuming a partially installed site.
+func prepareProjectParent(ctx context.Context, parent string, uid int) error {
+	if err := os.Mkdir(parent, 0750); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	real, err := filepath.EvalSymlinks(parent)
+	if err != nil || real != parent || uid < 100 {
+		return errSaaSConflict
+	}
+	st, err := os.Lstat(parent)
+	if err != nil || !st.IsDir() || st.Sys().(*syscall.Stat_t).Uid != 0 || st.Mode().Perm()&0022 != 0 {
+		return errSaaSConflict
+	}
+	// Preserve the existing read mask and other sites' ACL entries. Grant
+	// traversal only, never a directory listing or permission to create files.
+	mask := "--x"
+	if st.Mode().Perm()&0040 != 0 {
+		mask = "r-x"
+	}
+	acl := fmt.Sprintf("u:%d:--x,u:www-data:--x,m::%s", uid, mask)
+	return projectCommand(ctx, "setfacl", "-n", "-m", acl, parent)
+}
+
 func (web projectWeb) installManagedProject(ctx context.Context, p projectRecord, m projectInstall, cfg projectProfile, raw []byte, tr *tar.Reader, call saasintegration.ProjectCall, source []byte) error {
 	account := "cms-" + m.Code
 	state := p.Root + "/site-state"
@@ -390,11 +415,8 @@ func (web projectWeb) installManagedProject(ctx context.Context, p projectRecord
 		return errSaaSConflict
 	}
 	parent := filepath.Dir(p.Root)
-	if err := os.Mkdir(parent, 0755); err != nil && !errors.Is(err, os.ErrExist) {
+	if err := prepareProjectParent(ctx, parent, uid); err != nil {
 		return err
-	}
-	if real, err := filepath.EvalSymlinks(parent); err != nil || real != parent {
-		return errSaaSConflict
 	}
 	if err := os.Mkdir(p.Root, 0700); err == nil {
 		if err = os.Chown(p.Root, 0, gid); err != nil {
@@ -418,6 +440,9 @@ func (web projectWeb) installManagedProject(ctx context.Context, p projectRecord
 	config := state + "/config/site.json"
 	if _, err := os.Lstat(config); errors.Is(err, os.ErrNotExist) {
 		if err := installApplicationBytes(ctx, p, source, cfg.Digest); err != nil {
+			if errors.Is(err, errProjectStartupProbe) {
+				return errors.Join(err, web.engine.projectStage(p, "probe_failed"))
+			}
 			return err
 		}
 		if err := projectCommand(ctx, "install", "-d", "-m", "2750", "-o", account, "-g", "www-data", state+"/socket", state+"/socket/control"); err != nil {

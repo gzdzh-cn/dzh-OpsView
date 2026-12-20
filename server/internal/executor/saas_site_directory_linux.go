@@ -21,6 +21,8 @@ import (
 	"opsview/siteservice"
 )
 
+var errProjectStartupProbe = errors.New("project program startup probe failed")
+
 type managedDirectoryBinding struct {
 	Site     string `json:"site"`
 	Resource string `json:"resource"`
@@ -303,7 +305,7 @@ func (s saasService) installProgram(ctx context.Context, root *os.Root, raw []by
 		command.Dir = root.Name()
 		command.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(s.UID), Gid: uint32(s.GID)}}
 		if err := command.Run(); err != nil {
-			return errors.New("project program startup probe failed")
+			return errors.Join(errProjectStartupProbe, err)
 		}
 	}
 	if old == nil {
