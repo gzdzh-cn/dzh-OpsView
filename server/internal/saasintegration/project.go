@@ -26,7 +26,7 @@ func projectScope(action string) string {
 		return SiteEditScope
 	case "platform", "capabilities", "task", "inspect", "directories", "checksum":
 		return "site.read"
-	case "preflight", "install", "upgrade", "reserve":
+	case "preflight", "repair-install", "install", "upgrade", "reserve":
 		return "site.provision"
 	case "status", "history":
 		return "site.read"
@@ -38,7 +38,7 @@ func projectScope(action string) string {
 		return SiteRecycleScope
 	case "disable", "clear", "restart", "start", "stop":
 		return SitePolicyWriteScope
-	case "backup", "remove":
+	case "backup", "remove", "cancel-install":
 		return SiteRecycleScope
 	case "restore", "reserve-restore":
 		return SiteRestoreScope

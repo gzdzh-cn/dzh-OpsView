@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"opsview/internal/model"
 	"opsview/internal/saasintegration"
@@ -86,6 +87,18 @@ func (p projectRecord) application() applicationDefinition {
 	// Compatibility adapter for installations registered by v0.1.41.
 	return applicationDefinition{Program: "cms-site", Arguments: []string{"serve"}, Probe: []string{"serve-site", "--check"}, Visitor: "site.sock", Control: "site.sock", Index: "replica.json", Payload: "content.sqlite", Private: []string{"site-state", "runtime", "template"}, Writable: []string{"uploads"}, Healthy: "</html>", Suspended: "网站暂不可用"}
 }
+
+// Original cms-site projects used a built-in definition. A later client
+// may present the equivalent explicit definition when resuming them.
+func (p projectRecord) legacyApplication() bool {
+	app := p.application()
+	legacy := projectRecord{}.application()
+	legacy.Config = json.RawMessage(`{"root":"${root}","socket_directory":"${root}/site-state/socket","socket_group":"${socket_gid}","replica":{"site_id":"${resource}","tenant_id":"${owner}","host":"${host}","origin":"${origin}","cache_key":"${nonce}"}}`)
+	got, err := json.Marshal(app)
+	want, _ := json.Marshal(legacy)
+	return err == nil && bytes.Equal(got, want)
+}
+
 func (p projectRecord) standalone() bool { return p.application().Profile == "service" }
 
 func (p projectRecord) executable() string {
@@ -99,7 +112,14 @@ func (p projectRecord) socket() string {
 }
 func (p projectRecord) dataPath() string { return p.Root + "/site-state/data/" + p.application().Index }
 func (p projectRecord) blockedPaths() string {
-	dirs := []string{"site-state", "runtime", "template"}
+	dirs := []string{"site-state", "runtime"}
+	// Only the CMS visitor can validate a theme asset. Never serve the
+	// template tree directly from nginx or expose it for other applications.
+	if p.standalone() || p.application().Program != "cms-site" || p.Theme == "" {
+		dirs = append(dirs, "template")
+	} else {
+		dirs = append(dirs, `template(?!/`+regexp.QuoteMeta(p.Theme)+`/[^?]+\.(?:css|m?js|png|jpe?g|gif|webp|ico|svg|avif|bmp|tiff?|cur|woff2?|ttf|otf|eot|mp[34]|webm|ogg|wav)$)`)
+	}
 	for _, dir := range p.application().Private {
 		if dir != "site-state" && dir != "runtime" && dir != "template" {
 			dirs = append(dirs, dir)
@@ -200,19 +220,34 @@ func (e *Engine) attachDefinition(p *projectRecord, digest string) error {
 	return p.application().validate()
 }
 func (e *Engine) projectStage(p projectRecord, stage string) error {
-	return e.save(model.Resource{Kind: "project-task", ID: "project-task-" + p.Request, Name: p.Domain, Status: stage, Config: model.Config{"node": p.Node, "resource": p.Site, "owner": p.Principal, "digest": p.Digest, "code": filepath.Base(p.Root), "definition": saasHash([]byte(p.Definition))}})
+	now := time.Now().UnixMilli()
+	var elapsed int64
+	lastSuccess := stage
+	if last, err := e.load("project-task-" + p.Request); err == nil {
+		if stage == "probe_failed" {
+			lastSuccess = last.Status
+		}
+		if since, err := strconv.ParseInt(last.Config.String("started_ms"), 10, 64); err == nil {
+			elapsed = max(0, now-since)
+		}
+	}
+	return e.save(model.Resource{Kind: "project-task", ID: "project-task-" + p.Request, Name: p.Domain, Status: stage, Config: model.Config{"last_success": lastSuccess, "started_ms": strconv.FormatInt(now, 10), "elapsed_ms": elapsed, "node": p.Node, "resource": p.Site, "owner": p.Principal, "digest": p.Digest, "code": filepath.Base(p.Root), "definition": saasHash([]byte(p.Definition))}})
 }
 func (e *Engine) projectTask(w http.ResponseWriter, call saasintegration.ProjectCall) error {
 	item, err := e.load("project-task-" + call.Request)
 	if errors.Is(err, os.ErrNotExist) {
 		if _, projectErr := e.readProject("project-" + call.Code); errors.Is(projectErr, os.ErrNotExist) {
-			return json.NewEncoder(w).Encode(model.Config{"stage": "absent", "site_id": call.Site, "node": call.Node, "request": call.Request})
+			return json.NewEncoder(w).Encode(model.Config{"stage": "absent", "repair_api": 1, "site_id": call.Site, "node": call.Node, "request": call.Request})
 		}
 	}
 	if err != nil || item.Kind != "project-task" || !call.AllowsDomain(projectPolicy, item.Name) || item.Config.String("node") != call.Node || item.Config.String("resource") != call.Site || item.Config.String("owner") != call.Principal || item.Config.String("code") != call.Code {
 		return errSaaSConflict
 	}
-	return json.NewEncoder(w).Encode(model.Config{"stage": item.Status, "site_id": call.Site, "node": call.Node, "request": call.Request, "digest": item.Config.String("digest"), "definition": item.Config.String("definition")})
+	previous := ""
+	if old, e := e.readProject("repair-" + call.Request); e == nil && old.Site == call.Site && old.Principal == call.Principal && old.Node == call.Node && old.Request == call.Request && old.Domain == item.Name {
+		previous = old.Digest
+	}
+	return json.NewEncoder(w).Encode(model.Config{"repair_api": 1, "previous_digest": previous, "error_code": item.Config.String("error_code"), "retryable": item.Config["retryable"], "elapsed_ms": item.Config["elapsed_ms"], "last_success": item.Config.String("last_success"), "stage": item.Status, "site_id": call.Site, "node": call.Node, "request": call.Request, "digest": item.Config.String("digest"), "definition": item.Config.String("definition")})
 }
 
 func (web projectWeb) directoryInfo(w http.ResponseWriter, r *http.Request, p projectRecord, call saasintegration.ProjectCall) error {

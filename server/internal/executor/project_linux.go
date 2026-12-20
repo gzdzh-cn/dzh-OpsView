@@ -173,12 +173,12 @@ func projectControl(r *http.Request, p projectRecord, action string, body io.Rea
 	req.Header.Set("Content-Type", r.Header.Get("Content-Type"))
 	return projectClient(socket).Do(req)
 }
-func (engine *Engine) handleManagedProject(w http.ResponseWriter, r *http.Request, call saasintegration.ProjectCall, cfg projectProfile) error {
+func (engine *Engine) handleManagedProject(w http.ResponseWriter, r *http.Request, call saasintegration.ProjectCall, cfg projectProfile) (result error) {
 	ctx := r.Context()
 	file := "project-" + call.Code
 	w.Header().Set("Content-Type", "application/json")
 	var web projectWeb
-	if call.Action == "upgrade" || call.Action == "preflight" || call.Action == "install" || call.Action == "restore" || call.Action == "remove" || call.Action == "restart" || call.Action == "start" || call.Action == "stop" || call.Action == "inspect" || call.Action == "certificate" || call.Action == "backup" || call.Action == "files" || call.Action == "directories" {
+	if call.Action == "cancel-install" || call.Action == "upgrade" || call.Action == "preflight" || call.Action == "install" || call.Action == "repair-install" || call.Action == "restore" || call.Action == "remove" || call.Action == "restart" || call.Action == "start" || call.Action == "stop" || call.Action == "inspect" || call.Action == "certificate" || call.Action == "backup" || call.Action == "files" || call.Action == "directories" {
 		projectLock.Lock()
 		defer projectLock.Unlock()
 		engine.siteMu.Lock()
@@ -190,12 +190,14 @@ func (engine *Engine) handleManagedProject(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	var source []byte
-	if call.Action == "install" || call.Action == "restore" || call.Action == "upgrade" || call.Action == "preflight" {
+	var from string
+	if call.Action == "install" || call.Action == "repair-install" || call.Action == "restore" || call.Action == "upgrade" || call.Action == "preflight" {
 		_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if err != nil {
 			return err
 		}
 		cfg.Digest = params["digest"]
+		from = params["from"]
 		cfg.Definition = params["definition"]
 		if !saasDigest.MatchString(cfg.Digest) {
 			return errSaaSConflict
@@ -210,7 +212,7 @@ func (engine *Engine) handleManagedProject(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
-	if call.Action == "preflight" || call.Action == "install" || call.Action == "restore" {
+	if call.Action == "preflight" || call.Action == "install" || call.Action == "repair-install" || call.Action == "restore" {
 		if err := engine.checkInstallation(call); err != nil {
 			return err
 		}
@@ -243,17 +245,46 @@ func (engine *Engine) handleManagedProject(w http.ResponseWriter, r *http.Reques
 		if call.Action != "preflight" && (indexName != p.application().Index || !p.standalone() && meta.Theme == "") {
 			return errSaaSConflict
 		}
+		started := time.Now()
+		defer func() {
+			if result != nil && call.Action != "preflight" {
+				engine.recordInstallFailure(call, result, started)
+			}
+		}()
+		repairing := call.Action == "repair-install"
+		var rollback func() error
 		existing, err := engine.readProject(file)
 		if err == nil {
-			if call.Action == "preflight" {
+			if call.Action == "preflight" || existing.Definition == "" && p.legacyApplication() {
 				p.Definition = existing.Definition
 			}
-			if existing != p {
-				return errors.New("project ownership conflict")
+			if repairing && existing == p {
+				original, readErr := engine.readProject("repair-" + p.Request)
+				expected := p
+				expected.Digest = from
+				if readErr != nil || original != expected || from == p.Digest {
+					return errSaaSConflict
+				}
+			}
+			if row, e := engine.load("project-task-" + p.Request); e == nil && row.Status == "ready" {
+				if existing != p {
+					return errSaaSConflict
+				}
+				raw, _ := json.Marshal(p)
+				w.Header().Set("OpsView-Registration", projectRegistration(raw))
+				if call.Action != "preflight" {
+					return web.verifyManagedProject(ctx, p, cfg, meta, w, call.Action == "restore" && !p.standalone())
+				}
+			}
+			if !repairing && existing != p {
+				return errSaaSConflict
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		} else {
+			if repairing {
+				return errSaaSConflict
+			}
 			for _, n := range []string{p.Root, web.config(call.Code), "/etc/systemd/system/opsview-saas-" + call.Code + ".service"} {
 				if _, e := os.Lstat(n); !errors.Is(e, os.ErrNotExist) {
 					return errors.New("existing project resource")
@@ -281,8 +312,21 @@ func (engine *Engine) handleManagedProject(w http.ResponseWriter, r *http.Reques
 		if call.Action == "preflight" {
 			return json.NewEncoder(w).Encode(map[string]any{"site_id": p.Site, "node": p.Node, "port": cfg.Port, "digest": p.Digest})
 		}
-		if err := engine.saveProject(file, p); err != nil {
-			return err
+		if repairing && existing != p {
+			rollback, err = web.repairInstall(ctx, existing, p, from, source)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				if result != nil && rollback != nil {
+					result = errors.Join(result, rollback())
+				}
+			}()
+		}
+		if !repairing {
+			if err := engine.saveProject(file, p); err != nil {
+				return err
+			}
 		}
 		if err := engine.projectStage(p, "reserved"); err != nil {
 			return err
@@ -296,13 +340,22 @@ func (engine *Engine) handleManagedProject(w http.ResponseWriter, r *http.Reques
 		if err := web.verifyManagedProject(ctx, p, cfg, meta, &verified, call.Action == "restore" && !p.standalone()); err != nil {
 			return err
 		}
+		if err := engine.projectStage(p, "https_ready"); err != nil {
+			return err
+		}
+		if repairing {
+			if err := engine.saveProject(file, p); err != nil {
+				return err
+			}
+			rollback = nil
+		}
 		if err := engine.projectStage(p, "ready"); err != nil {
 			return err
 		}
 		_, err = w.Write(verified.Bytes())
 		return err
 	}
-	if call.Action == "remove" {
+	if call.Action == "remove" || call.Action == "cancel-install" {
 		return web.removeProject(w, r, file, call)
 	}
 	p, err := engine.readProject(file)
@@ -568,19 +621,21 @@ WantedBy=multi-user.target
 		return err
 	}
 	if err := projectCommand(ctx, "systemctl", "enable", "--now", unit); err != nil {
-		return err
+		return &projectFailure{"SITE_PROGRAM_START_FAILED", err}
 	}
 	if err := web.engine.projectStage(p, "service"); err != nil {
 		return err
 	}
-	socket := p.socket()
-	if err := projectHealth(ctx, projectClient(socket), "http://"+p.Domain+"/", p, call.Action == "restore" && !p.standalone()); err != nil {
+	if err := web.checkInstalledHome(ctx, p, call.Action == "restore" && !p.standalone()); err != nil {
 		return err
 	}
 	if !call.Authorized(projectPolicy) {
 		return errSaaSConflict
 	}
-	return web.apply(ctx, p)
+	if err := web.apply(ctx, p); err != nil {
+		return &projectFailure{"SITE_NGINX_FAILED", err}
+	}
+	return web.engine.projectStage(p, "web_ready")
 }
 func unpackProject(p projectRecord, m projectInstall, raw []byte, tr *tar.Reader, uid, gid int, restore bool) error {
 	stage, err := os.MkdirTemp(filepath.Dir(p.Root), ".install-")
@@ -758,32 +813,6 @@ func verifyInstalledTree(expected, actual string) error {
 	return nil
 }
 
-func projectHealth(ctx context.Context, client *http.Client, url string, p projectRecord, disabled bool) error {
-	ctx, cancel := context.WithTimeout(ctx, 22*time.Second)
-	defer cancel()
-	var last error
-	for ctx.Err() == nil {
-		req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-		if err != nil {
-			return err
-		}
-		resp, err := client.Do(req)
-		last = err
-		if err == nil {
-			data, e := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-			resp.Body.Close()
-			if disabled && e == nil && resp.StatusCode == 503 && strings.Contains(string(data), p.application().Suspended) {
-				return nil
-			}
-			if !disabled && e == nil && resp.StatusCode == 200 && strings.Contains(strings.ToLower(string(data)), strings.ToLower(p.application().Healthy)) {
-				return nil
-			}
-			last = fmt.Errorf("HTTPS %s response %d", p.Domain, resp.StatusCode)
-		}
-		time.Sleep(300 * time.Millisecond)
-	}
-	return fmt.Errorf("site health: %w", last)
-}
 func (web projectWeb) verifyManagedProject(ctx context.Context, p projectRecord, cfg projectProfile, m projectInstall, w io.Writer, disabled bool) error {
 	_, roots, err := web.engine.projectTLS(p)
 	if err != nil {
@@ -852,6 +881,9 @@ func restartPanelProject(engine *Engine, ctx context.Context, resource model.Res
 		return nil, err
 	}
 	if err = projectCommand(ctx, "systemctl", "restart", "opsview-saas-"+code); err != nil {
+		return nil, err
+	}
+	if err = waitRuntime(ctx, p, disabled); err != nil {
 		return nil, err
 	}
 	if err = projectHealth(ctx, projectClient(p.socket()), "http://"+p.Domain+"/", p, disabled); err != nil {

@@ -82,6 +82,9 @@ func (web projectWeb) upgradeManagedProject(w http.ResponseWriter, r *http.Reque
 		if err := projectCommand(ctx, "systemctl", "restart", unit); err != nil {
 			return err
 		}
+		if err := waitRuntime(ctx, p, false); err != nil {
+			return err
+		}
 		return web.verifyManagedProject(ctx, p, profile, meta, io.Discard, false)
 	}
 	// The exchange commits current before staging is promoted to previous.
@@ -107,6 +110,9 @@ func (web projectWeb) upgradeManagedProject(w http.ResponseWriter, r *http.Reque
 	next := p
 	next.Digest = cfg.Digest
 	if err = restart(r.Context(), cfg); err == nil {
+		err = web.apply(r.Context(), next)
+	}
+	if err == nil {
 		err = web.engine.saveProject(file, next)
 	}
 	if err != nil {

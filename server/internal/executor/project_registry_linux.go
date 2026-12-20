@@ -210,5 +210,5 @@ func (e *Engine) platformInfo(w http.ResponseWriter, node string) error {
 	if err := syscall.Statfs(saasruntime.SiteWebRoot, &disk); err != nil {
 		return err
 	}
-	return json.NewEncoder(w).Encode(model.Config{"node": node, "os": runtime.GOOS, "arch": runtime.GOARCH, "cpus": runtime.NumCPU(), "protocol": 1, "project_api": 2, "public_https_port": publicProjectPort(), "memory_bytes": memory.Totalram * uint64(memory.Unit), "disk_free_bytes": disk.Bavail * uint64(disk.Bsize)})
+	return json.NewEncoder(w).Encode(model.Config{"node": node, "os": runtime.GOOS, "arch": runtime.GOARCH, "cpus": runtime.NumCPU(), "protocol": 1, "project_api": 3, "public_https_port": publicProjectPort(), "memory_bytes": memory.Totalram * uint64(memory.Unit), "disk_free_bytes": disk.Bavail * uint64(disk.Bsize)})
 }

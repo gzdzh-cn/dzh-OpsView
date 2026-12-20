@@ -25,8 +25,9 @@ import (
 // A lifecycle request identifies both the current installation and the new
 // operation. A delayed remove from a previous incarnation cannot remove a restore.
 type projectOperation struct {
-	Installation string
-	Task         string
+	Installation                       string
+	Task                               string
+	Tenant, TenantCode, Domain, Digest string
 }
 
 func lifecycleRequest(r *http.Request, call saasintegration.ProjectCall) (projectOperation, error) {
@@ -125,7 +126,14 @@ func (web projectWeb) backupProject(w http.ResponseWriter, r *http.Request, p pr
 	if e != nil || op.Installation != p.Request {
 		return errSaaSConflict
 	}
-	if e = web.projectOwned(p, call.Code); e != nil {
+	if op.Digest != "" {
+		if !web.installMatches(p, op) {
+			return errSaaSConflict
+		}
+		if e = web.partialOwned(p, call.Code); e != nil {
+			return e
+		}
+	} else if e = web.projectOwned(p, call.Code); e != nil {
 		return e
 	}
 	unit := "opsview-saas-" + call.Code
@@ -273,6 +281,9 @@ func (web projectWeb) removeProject(w http.ResponseWriter, r *http.Request, file
 		return json.NewEncoder(w).Encode(map[string]string{"site_id": p.Site, "node": p.Node, "request": call.Request, "installation": p.Request})
 	}
 	if e := load(receipt); e == nil {
+		if call.Action == "cancel-install" && !web.installMatches(p, op) {
+			return errSaaSConflict
+		}
 		return done()
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return e
@@ -280,13 +291,42 @@ func (web projectWeb) removeProject(w http.ResponseWriter, r *http.Request, file
 	unit := "opsview-saas-" + call.Code + ".service"
 	ctx := r.Context()
 	if e := load(marker); errors.Is(e, os.ErrNotExist) {
+		cancelInstall := call.Action == "cancel-install"
 		if e = load(file); e != nil {
+			if !cancelInstall || !errors.Is(e, os.ErrNotExist) {
+				return e
+			}
+			p, e = web.absentInstallation(call, op)
+			if e != nil {
+				return e
+			}
+			if e = web.engine.projectStage(p, "removed"); e != nil {
+				return e
+			}
+			if e = web.engine.saveProject(receipt, p); e != nil {
+				return e
+			}
+			return done()
+		}
+		partial := false
+		if cancelInstall {
+			if !web.installMatches(p, op) {
+				return errSaaSConflict
+			}
+			row, readErr := web.engine.load("project-task-" + op.Installation)
+			if readErr != nil || row.Kind != "project-task" || row.Config.String("resource") != p.Site || row.Config.String("owner") != p.Principal || row.Config.String("node") != p.Node || row.Config.String("code") != call.Code || row.Status == "removed" || row.Status == "removing" {
+				return errSaaSConflict
+			}
+			partial = row.Status != "ready"
+		}
+		if partial {
+			if e = web.partialOwned(p, call.Code); e != nil {
+				return e
+			}
+		} else if e = web.projectOwned(p, call.Code); e != nil {
 			return e
 		}
-		if e = web.projectOwned(p, call.Code); e != nil {
-			return e
-		}
-		if !p.standalone() {
+		if !partial && !p.standalone() {
 			if e = disableProject(r, p); e != nil {
 				return e
 			}
@@ -297,6 +337,16 @@ func (web projectWeb) removeProject(w http.ResponseWriter, r *http.Request, file
 	} else if e != nil {
 		return e
 	}
+	if call.Action == "cancel-install" && !web.installMatches(p, op) {
+		return errSaaSConflict
+	}
+	if _, e := os.Lstat(p.Root); e == nil {
+		if e = web.partialOwned(p, call.Code); e != nil {
+			return e
+		}
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return e
+	}
 	if err = web.engine.projectStage(p, "removing"); err != nil {
 		return err
 	}
@@ -304,15 +354,12 @@ func (web projectWeb) removeProject(w http.ResponseWriter, r *http.Request, file
 		if current != p {
 			return errSaaSConflict
 		}
-		if e = web.engine.forget(file); e != nil {
-			return e
-		}
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return e
 	}
 	service := "/etc/systemd/system/" + unit
 	if _, e := os.Lstat(service); e == nil {
-		if !saasProtectedFile(service, false) {
+		if raw, err := os.ReadFile(service); err != nil || !saasProtectedFile(service, false) || !strings.Contains(string(raw), "\nExecStart="+p.command()+"\n") {
 			return errSaaSConflict
 		}
 		if e = projectCommand(ctx, "systemctl", "disable", "--now", unit); e != nil {
@@ -343,7 +390,7 @@ func (web projectWeb) removeProject(w http.ResponseWriter, r *http.Request, file
 	if !call.Authorized(projectPolicy) {
 		return errSaaSConflict
 	}
-	if real, e := filepath.EvalSymlinks(filepath.Dir(p.Root)); e != nil || real != filepath.Dir(p.Root) {
+	if real, e := filepath.EvalSymlinks(filepath.Dir(p.Root)); !errors.Is(e, os.ErrNotExist) && (e != nil || real != filepath.Dir(p.Root)) {
 		return errSaaSConflict
 	}
 	retired := filepath.Join(filepath.Dir(p.Root), ".retired-"+call.Request)
@@ -362,19 +409,30 @@ func (web projectWeb) removeProject(w http.ResponseWriter, r *http.Request, file
 	}
 	// Only the copies deployed to this project belong to the removal. The certificate library may be shared.
 	base := filepath.Join(web.engine.Root, "sites")
-	if real, err := filepath.EvalSymlinks(base); err != nil || real != base {
+	if real, err := filepath.EvalSymlinks(base); !errors.Is(err, os.ErrNotExist) && (err != nil || real != base) {
 		return errSaaSConflict
 	}
 	if err := os.RemoveAll(filepath.Join(base, "project-"+call.Code)); err != nil {
 		return err
 	}
 	account := "cms-" + call.Code
-	if _, e := user.Lookup(account); e == nil {
+	if u, e := user.Lookup(account); e == nil {
+		if uid, err := strconv.Atoi(u.Uid); err != nil || uid < 100 {
+			return errSaaSConflict
+		}
+		if _, err := os.Stat(filepath.Dir(p.Root)); err == nil {
+			if e = projectCommand(ctx, "setfacl", "-x", "u:"+u.Uid, filepath.Dir(p.Root)); e != nil {
+				return e
+			}
+		}
 		if e = projectCommand(ctx, "userdel", account); e != nil {
 			return e
 		}
 	} else if _, ok := e.(user.UnknownUserError); !ok {
 		return e
+	}
+	if err = web.engine.forget(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	if err = web.engine.projectStage(p, "removed"); err != nil {
 		return err
@@ -383,4 +441,43 @@ func (web projectWeb) removeProject(w http.ResponseWriter, r *http.Request, file
 		return err
 	}
 	return errors.Join(web.engine.forget(marker), done())
+}
+
+func (web projectWeb) installMatches(p projectRecord, op projectOperation) bool {
+	if p.Request != op.Installation || p.Domain != op.Domain || p.Tenant != op.Tenant || filepath.Base(filepath.Dir(p.Root)) != op.TenantCode || !saasDigest.MatchString(op.Digest) {
+		return false
+	}
+	if p.Digest == op.Digest {
+		return true
+	}
+	original, err := web.engine.readProject("repair-" + op.Installation)
+	p.Digest = op.Digest
+	return err == nil && p == original
+}
+
+func (web projectWeb) absentInstallation(call saasintegration.ProjectCall, op projectOperation) (projectRecord, error) {
+	p := projectRecord{Site: call.Site, Node: call.Node, Request: op.Installation, Principal: call.Principal, Domain: op.Domain, Tenant: op.Tenant, Root: filepath.Join(saasruntime.SiteWebRoot, op.TenantCode, call.Code), Digest: op.Digest}
+	if !projectCode.MatchString(op.TenantCode) || !saasID.MatchString(op.Tenant) || !projectHost.MatchString(op.Domain) || !call.AllowsDomain(projectPolicy, p.Domain) || !saasDigest.MatchString(op.Digest) {
+		return p, errSaaSConflict
+	}
+	for _, id := range []string{"definition-" + op.Installation, "project-task-" + op.Installation} {
+		row, err := web.engine.load(id)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || row.Name != op.Domain || row.Config.String("resource") != p.Site || row.Config.String("owner") != p.Principal || row.Config.String("node") != p.Node || row.Config.String("code") != call.Code || row.Kind == "project-task" && row.Status != "removed" {
+			return p, errSaaSConflict
+		}
+	}
+	for _, path := range []string{p.Root, web.config(call.Code), "/etc/systemd/system/opsview-saas-" + call.Code + ".service", filepath.Join(web.engine.Root, "sites", "project-"+call.Code)} {
+		if _, e := os.Lstat(path); !errors.Is(e, os.ErrNotExist) {
+			return p, errSaaSConflict
+		}
+	}
+	if _, e := user.Lookup("cms-" + call.Code); e == nil {
+		return p, errSaaSConflict
+	} else if _, ok := e.(user.UnknownUserError); !ok {
+		return p, e
+	}
+	return p, nil
 }

@@ -30,7 +30,7 @@ func projectHandler(store *dao.Store) func(http.ResponseWriter, *http.Request, s
 			return
 		}
 		switch call.Action {
-		case "preflight", "install", "restore", "upgrade", "backup", "remove", "restart", "start", "stop", "inspect", "certificate", "files", "directories":
+		case "preflight", "install", "repair-install", "restore", "upgrade", "backup", "remove", "cancel-install", "restart", "start", "stop", "inspect", "certificate", "files", "directories":
 			instance, err := projectNginxID(store)
 			if err != nil {
 				w.WriteHeader(http.StatusConflict)
@@ -39,7 +39,7 @@ func projectHandler(store *dao.Store) func(http.ResponseWriter, *http.Request, s
 			req.Header.Set("OpsView-Web-Instance", instance)
 		}
 		switch call.Action {
-		case "preflight", "install", "restore", "certificate":
+		case "preflight", "install", "repair-install", "restore", "certificate":
 			var panel model.Config
 			var accepted bool
 			if store.Setting(logic.SaaSACMETermsSetting, &accepted) == nil && accepted && store.Setting("panel", &panel) == nil && saasintegration.ValidACMEContact(panel.String("certificateEmail")) {
@@ -60,9 +60,9 @@ func projectHandler(store *dao.Store) func(http.ResponseWriter, *http.Request, s
 			return
 		}
 		switch call.Action {
-		case "install", "restore":
+		case "install", "repair-install", "restore":
 			err = registerSiteProject(store, call.Code, []byte(resp.Header.Get("OpsView-Registration")))
-		case "remove":
+		case "remove", "cancel-install":
 			resources, e := store.Resources("site")
 			err = e
 			if err == nil {
